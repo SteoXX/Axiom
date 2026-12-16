@@ -42,4 +42,4 @@ Use Tokio for cancellable I/O, Serde for versioned messages, SQLx with SQLite mi
 
 The M0 desktop reads an in-memory `WorkspaceSnapshot` through `Engine::workspace()`. The [headless integration test](../crates/engine/tests/workspace.rs) calls the same interface without a renderer or database. Only the desktop and engine crates are needed for this slice. Closing the window exits the process.
 
-Add T3 discovery and a real thread, then a single isolated change with test evidence and PR reconciliation. The detailed lifecycle is in [orchestration](ORCHESTRATION.md).
+M1 adds the [discovery port](../crates/engine/src/provider.rs) and its [local T3 CLI adapter](../crates/providers/src/lib.rs). The desktop composes the adapter and displays a read-only snapshot. A real thread and then a single isolated change with test evidence and PR reconciliation follow separately. The detailed lifecycle is in [orchestration](ORCHESTRATION.md).

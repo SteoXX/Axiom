@@ -1,5 +1,6 @@
 //! In-process application boundary for the local workspace.
 
+pub mod provider;
 #[derive(Default)]
 pub struct Engine {
     workspace: WorkspaceSnapshot,

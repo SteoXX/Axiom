@@ -31,7 +31,7 @@ Use Nextest for parallel suites once installed and retain doctest coverage separ
 
 ## Native CI
 
-The [native workflow](../.github/workflows/native.yml) runs formatting, Clippy, locked tests and a locked build on Ubuntu 24.04 x64, Windows Server 2025 x64 and macOS 15 arm64. It runs on pull requests and pushes to `main` with read-only repository access. The smoke step opens the built desktop in the runner's graphical session (Xvfb on Ubuntu). It requires a nonzero layout rectangle from the empty workspace heading in the WebView, matching WebView metadata before and after a language switch, the expected OS and CPU architecture, and a clean exit within 30 seconds. It prints captured desktop output in the job log.
+The [native workflow](../.github/workflows/native.yml) runs formatting, Clippy, locked tests and a locked build on Ubuntu 24.04 x64, Windows Server 2025 x64 and macOS 15 arm64. It runs on pull requests and pushes to `main` with read-only repository access. The smoke step opens the built desktop in the runner's graphical session (Xvfb on Ubuntu). It requires a nonzero layout rectangle from the empty workspace heading in the WebView, matching WebView metadata and missing-CLI setup guidance before and after a language switch, the expected OS and CPU architecture, and a clean exit within 30 seconds. The smoke script sets `AXIOM_T3_PATH` to an absent file in a temporary directory, so no installed T3 is queried. It prints captured desktop output in the job log.
 
 To reproduce after building, use the commands below. On Linux, install `xvfb` and `xauth` or run from an existing graphical session without `xvfb-run`.
 
@@ -51,9 +51,13 @@ The automated launch exercises layout, metadata and shutdown. Use the manual che
 ## Manual desktop smoke check
 
 1. Build with `cargo build --workspace --locked`. From a graphical session, run `cargo run --offline --locked -p axiom-desktop`. To check runtime isolation, launch the built executable from an empty directory in a fresh user profile with external networking disconnected. Keep loopback available for Dioxus Desktop's local WebView connection. Cargo's `--offline` flag only affects dependency access.
-2. Expect zero projects and no setup prompt. Inspect the [English window](images/shell-en.png) and [Italian window with keyboard focus](images/shell-it.png). The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
+2. Expect zero projects. With no T3 CLI installed, expect inline setup guidance without a blocking prompt. Inspect the [English window](images/shell-en.png) and [Italian window with keyboard focus](images/shell-it.png). The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
 3. Tab to the language button and press Enter. Check the translated text, switch away from the window and return. Confirm focus remains visible. Repeat at a narrow width and 200% display scale.
 4. Tab to **Close Axiom** or **Chiudi Axiom** and press Enter. Expect the process to exit with status 0. Repeat with the native window close control.
+
+## Discovery checks
+
+Run `cargo test --locked -p axiom-providers` for the [synthetic transcript](../crates/providers/tests/fixtures/t3-0.1.16.json), missing executable, Unicode path, unsupported command, timeout and malformed output cases. These checks do not require a T3 installation or desktop libraries. Use the [live procedure](PROVIDERS.md#local-discovery) separately.
 
 ## Deterministic suite
 

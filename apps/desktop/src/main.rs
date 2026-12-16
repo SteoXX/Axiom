@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod discovery;
 mod messages;
 
 use std::env::{self, consts};
@@ -8,6 +9,7 @@ use axiom_engine::{Engine, WorkspaceSnapshot};
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, LogicalSize, WindowBuilder, launch};
 use dioxus_document as document;
+use discovery::DiscoveryPanel;
 use messages::Language;
 
 fn main() {
@@ -62,6 +64,7 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
                     "{messages.close}"
                 }
             }
+            DiscoveryPanel { language: language() }
         }
     }
 }
