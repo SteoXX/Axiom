@@ -161,10 +161,10 @@ fn valid_status(reply: Result<Reply, DiscoveryError>) -> bool {
 // v0.1.16 prints diagnostics on stderr even with --json.
 const NIL_PROJECT: &str = "00000000-0000-0000-0000-000000000000";
 
-fn nil_project_missing(error: &str) -> bool {
+fn project_missing(error: &str, identifier: &str) -> bool {
     error
         == format!(
-            "No T3 Code project matches '{NIL_PROJECT}'. Pass a project id or a path inside a project."
+            "No T3 Code project matches '{identifier}'. Pass a project id or a path inside a project."
         )
 }
 
@@ -182,7 +182,7 @@ async fn server_readiness(cli: &impl Probe) -> Readiness {
         }
         Ok(Reply::Failure(error)) => {
             let error = error.trim();
-            if nil_project_missing(error) {
+            if project_missing(error, NIL_PROJECT) {
                 Readiness::Ready
             } else if error.starts_with("No running T3 Code server uses ")
                 && error.ends_with(". Start T3 Code, then retry.")

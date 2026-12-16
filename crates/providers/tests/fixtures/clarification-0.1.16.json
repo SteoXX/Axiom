@@ -17,5 +17,6 @@
     {"role": "user", "runId": "run:thread:mcp%3A82f3adb5-10a2-4aa3-88dc-cfe364151c28:ordinal:1", "text": "Axiom e286e9b4-9a65-448c-ad64-49564c133c76\nfixture"},
     {"role": "assistant", "runId": "run:thread:mcp%3A82f3adb5-10a2-4aa3-88dc-cfe364151c28:ordinal:1", "text": "{\"question\":\"Fixture?\"}"}
   ],
+  "missingThreadDiagnostic": "Thread mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28 is no longer available. Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one.",
   "error": null
 }

@@ -4,7 +4,7 @@ use crate::{
     smoke_test_heading,
 };
 use axiom_engine::clarification::{
-    Clarification, Error, Journal, Phase, ProjectId, Run, valid_input,
+    Clarification, Error, Journal, Phase, Profile, ProjectId, Run, valid_input,
 };
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::{LocalCli, T3};
@@ -17,6 +17,27 @@ struct View {
     run: Option<Run>,
     text: Option<String>,
     error: Option<Error>,
+}
+
+#[derive(Default)]
+struct AnswerDraft {
+    generation: u64,
+    text: String,
+}
+
+impl AnswerDraft {
+    // Drop both the text and the DOM control before every inspection.
+    // Ignore late input from an editor for a previous decision.
+    fn reset(&mut self) {
+        self.generation += 1;
+        self.text.clear();
+    }
+
+    fn edit(&mut self, generation: u64, text: String) {
+        if self.generation == generation {
+            self.text = text;
+        }
+    }
 }
 
 enum Action {
@@ -122,10 +143,14 @@ pub fn Canvas(language: Language) -> Element {
     let view = use_signal(View::default);
     let mut project = use_signal(String::new);
     let mut brief = use_signal(String::new);
-    let mut answer = use_signal(String::new);
+    let mut answer = use_signal(AnswerDraft::default);
+    let mut inspect = move || {
+        answer.write().reset();
+        begin(view, launcher(discovery), Action::Inspect);
+    };
     use_effect(move || {
         if discovery.read().is_some() {
-            begin(view, launcher(discovery), Action::Inspect);
+            inspect();
         }
     });
     let data = view.read();
@@ -134,12 +159,11 @@ pub fn Canvas(language: Language) -> Element {
     let offline = launcher(discovery).is_none();
     let disabled =
         data.busy || offline || matches!(data.error, Some(Error::NewerSchema | Error::Storage));
-    let t = |en, it| language.translated(en, it);
-    let request = t("Request", "Richiesta");
-    let decision = t("Clarification", "Chiarimento");
-    let result = t("Result", "Risultato");
+    let generation = answer.read().generation;
+    let labels = language.messages();
+    let model = Profile::MODEL;
     let step = match phase {
-        None | Some(Phase::Launching | Phase::Asking) => 0,
+        None | Some(Phase::Launching | Phase::Asking | Phase::Rejected) => 0,
         Some(Phase::Waiting | Phase::Sending) => 1,
         _ => 2,
     };
@@ -147,20 +171,20 @@ pub fn Canvas(language: Language) -> Element {
         div { class: "canvas",
             div { class: "rail",
                 strong { "T3 Code" }
-                span { "{t(\"Local project\", \"Progetto locale\")}" }
+                span { "{labels.local_project}" }
                 if let Some(run) = run {
                     code { "{run.project}" }
-                    span { "Thread" }
+                    if run.phase != Phase::Rejected { span { "Thread" } }
                     if let Some(thread) = run.thread {
                         code { id: "thread", "{thread}" }
-                    } else {
+                    } else if run.phase != Phase::Rejected {
                         code { "Axiom {run.id}" }
                     }
                 }
             }
             div { class: "pipeline",
                 ol {
-                    for (index, label) in [request, decision, result].into_iter().enumerate() {
+                    for (index, label) in [labels.request, labels.decision, labels.result].into_iter().enumerate() {
                         li { aria_current: if step == index { "step" } else { "false" },
                             span { "0{index + 1}" }
                             strong { "{label}" }
@@ -169,55 +193,77 @@ pub fn Canvas(language: Language) -> Element {
                 }
             }
             div { class: "inspector",
-                h1 { onmounted: smoke_test_heading, "{decision}" }
-                span { "Codex · gpt-6.2-sol · {t(\"Medium effort\", \"Impegno medio\")}" }
+                h1 { onmounted: smoke_test_heading, "{labels.decision}" }
+                span { "Codex · {model} · {labels.effort}" }
                 div { role: "status", id: "status",
                     if let Some(phase) = phase { strong { "{language.phase(phase)}" } }
                     if data.busy || discovery.read().is_none() {
-                        p { "{t(\"Contacting T3…\", \"Connessione a T3…\")}" }
+                        p { "{labels.contacting}" }
                     }
                     if let Some(error) = data.error {
                         p { class: "notice", "{language.problem(error)}" }
                     }
                 }
-                if let Some(text) = &data.text {
+                if let Some(text) = data.text.as_ref().filter(|_| !data.busy) {
                     if phase == Some(Phase::Waiting) {
-                        label { r#for: "answer", id: "question", "{text}" }
-                        textarea { id: "answer", rows: 3, initial_value: "{answer}", disabled,
-                            oninput: move |event| answer.set(event.value()) }
-                        button { class: "primary", id: "send", disabled: disabled || !valid_input(&answer()),
+                        label { key: "{generation}", r#for: "answer", id: "question", "{text}" }
+                        textarea { id: "answer", rows: 3, disabled,
+                            oninput: move |event| answer.write().edit(generation, event.value()) }
+                        button { class: "primary", id: "send", disabled: disabled || !valid_input(&answer.read().text),
                             onclick: move |_| {
-                                begin(view, launcher(discovery), Action::Answer(answer()));
-                                answer.set(String::new());
+                                if generation == answer.peek().generation {
+                                    let text = answer.peek().text.clone();
+                                    answer.write().reset();
+                                    begin(view, launcher(discovery), Action::Answer(text));
+                                }
                             },
-                            "{t(\"Send answer\", \"Invia risposta\")}"
+                            "{labels.send}"
                         }
                     } else {
                         p { id: "result", "{text}" }
                     }
                 }
                 if run.is_none() || phase.is_some_and(Phase::terminal) {
-                    label { r#for: "project", "{t(\"T3 project ID (UUID)\", \"ID progetto T3 (UUID)\")}" }
+                    label { r#for: "project", "{labels.project_id}" }
                     input { id: "project", initial_value: "{project}", oninput: move |event| project.set(event.value()) }
-                    label { r#for: "brief", "{request}" }
+                    label { r#for: "brief", "{labels.request}" }
                     textarea { id: "brief", rows: 3, initial_value: "{brief}", oninput: move |event| brief.set(event.value()) }
-                    small { "{t(\"T3 may run with full access. Use only an isolated disposable project. Check Codex billing in T3.\", \"T3 può avere accesso completo. Usa solo un progetto di prova isolato. Verifica i costi di Codex in T3.\")}" }
+                    small { "{labels.access_warning}" }
                     button { class: "primary", id: "start",
                         disabled: disabled || ProjectId::parse(&project()).is_err() || !valid_input(&brief()),
                         onclick: move |_| {
                             begin(view, launcher(discovery), Action::Start(project(), brief()));
                         },
-                        "{t(\"Start thread\", \"Avvia thread\")}"
+                        "{labels.start}"
                     }
                 }
-                if run.is_some() {
+                if run.is_some() && phase != Some(Phase::Rejected) {
                     button { id: "inspect", disabled,
-                        onclick: move |_| begin(view, launcher(discovery), Action::Inspect),
-                        "{t(\"Check thread\", \"Verifica thread\")}"
+                        onclick: move |_| inspect(),
+                        "{labels.inspect}"
                     }
                 }
             }
         }
         DiscoveryPanel { language, discovery, busy: data.busy }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reinspection_discards_drafts_and_late_edits_from_the_old_question() {
+        let mut answer = AnswerDraft::default();
+        let initial = answer.generation;
+        answer.edit(initial, "draft".into());
+        assert!(valid_input(&answer.text));
+        answer.reset();
+        assert_ne!(initial, answer.generation);
+        answer.edit(initial, "late input".into());
+        assert!(!valid_input(&answer.text));
+        answer.edit(answer.generation, "new".into());
+        assert_eq!(answer.text, "new");
     }
 }

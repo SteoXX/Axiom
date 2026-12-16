@@ -19,6 +19,9 @@ struct Fixture {
     launches: Cell<u8>,
     sends: Cell<u8>,
     lost_ack: Cell<bool>,
+    reject: Cell<bool>,
+    invalid_reply: Cell<bool>,
+    absent: Cell<bool>,
     failure: Cell<Option<Error>>,
 }
 
@@ -31,15 +34,20 @@ impl LocalThreads for &Fixture {
     async fn launch(&self, run: &Run, _: &str) -> Result<(ThreadId, TurnId), Error> {
         assert_eq!(run.phase, Phase::Launching);
         self.launches.set(self.launches.get() + 1);
+        if self.reject.get() {
+            return Err(Error::ModelUnavailable);
+        }
         if self.lost_ack.get() {
             return Err(Error::Timeout);
         }
         Ok((thread(), turn(1)))
     }
 
-    async fn find(&self, run: &Run) -> Result<ThreadId, Error> {
+    async fn find(&self, run: &Run) -> Result<Option<ThreadId>, Error> {
         assert_eq!(run.phase, Phase::Launching);
-        self.failure.get().map_or(Ok(thread()), Err)
+        self.failure
+            .get()
+            .map_or(Ok((!self.absent.get()).then(thread)), Err)
     }
 
     async fn inspect(&self, run: &Run, id: ThreadId) -> Result<Observation, Error> {
@@ -55,7 +63,11 @@ impl LocalThreads for &Fixture {
         } else {
             Ok(Observation {
                 turn: turn(1),
-                status: Status::Reply("fixture-question".into()),
+                status: if self.invalid_reply.get() {
+                    Status::InvalidReply
+                } else {
+                    Status::Reply("fixture-question".into())
+                },
             })
         }
     }
@@ -201,4 +213,122 @@ async fn lost_launch_and_answer_acks_survive_restart_without_replay() {
     assert_eq!(done.second, Some(turn(2)));
     assert_eq!(reopen().await.inspect().await.unwrap().unwrap().0, done);
     assert_eq!((fake.launches.get(), fake.sends.get()), (1, 1));
+}
+
+#[tokio::test]
+async fn model_rejection_needs_proof_of_absence_before_a_new_request() {
+    for absent in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fixture::default();
+        fake.reject.set(true);
+        fake.absent.set(absent);
+        let reopen = || async {
+            Clarification {
+                journal: SqliteJournal::open(dir.path()).await.unwrap(),
+                threads: &fake,
+            }
+        };
+        let outcome = reopen().await.start(0, project(), "draft").await;
+        let engine = reopen().await;
+        let run = engine.journal.current().await.unwrap().unwrap();
+        fake.reject.set(false);
+        assert_eq!(fake.launches.get(), 1);
+        if absent {
+            assert_eq!(outcome, Err(Error::ModelUnavailable));
+            assert_eq!(run.phase, Phase::Rejected);
+            assert_eq!(engine.inspect().await.unwrap().unwrap().0, run);
+            assert_eq!(fake.launches.get(), 1);
+            let next = engine
+                .start(run.revision, project(), "fresh")
+                .await
+                .unwrap();
+            assert_ne!(run.id, next.id);
+            assert_eq!(fake.launches.get(), 2);
+        } else {
+            assert_eq!(outcome, Err(Error::Uncertain));
+            assert_eq!(run.phase, Phase::Launching);
+            assert_eq!(
+                engine.start(run.revision, project(), "fresh").await,
+                Err(Error::Stale)
+            );
+            assert_eq!(fake.launches.get(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn restored_profile_keeps_an_unresolved_answer_blocked_and_never_replays_it() {
+    let original = tempfile::tempdir().unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    let fake = Fixture::default();
+    let engine = Clarification {
+        journal: SqliteJournal::open(original.path()).await.unwrap(),
+        threads: &fake,
+    };
+    engine.start(0, project(), "draft").await.unwrap();
+    let (waiting, question) = engine.inspect().await.unwrap().unwrap();
+    fake.lost_ack.set(true);
+    assert_eq!(
+        engine
+            .answer(waiting.revision, &question.unwrap(), "choice")
+            .await,
+        Err(Error::Timeout)
+    );
+    let sending = engine.journal.current().await.unwrap().unwrap();
+    engine.journal.close().await;
+    for entry in std::fs::read_dir(original.path()).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), restored.path().join(entry.file_name())).unwrap();
+    }
+    let engine = Clarification {
+        journal: SqliteJournal::open(restored.path()).await.unwrap(),
+        threads: &fake,
+    };
+    for error in [
+        Error::Uncertain,
+        Error::Unexpected,
+        Error::Denied,
+        Error::Missing,
+    ] {
+        fake.failure.set(Some(error));
+        assert_eq!(engine.inspect().await, Err(error));
+        assert_eq!(engine.journal.current().await.unwrap().unwrap(), sending);
+        assert_eq!(
+            engine.start(sending.revision, project(), "new").await,
+            Err(Error::Stale)
+        );
+        assert_eq!(
+            engine
+                .answer(sending.revision, "fixture-question", "choice")
+                .await,
+            Err(Error::Stale)
+        );
+    }
+    fake.failure.set(None);
+    let (done, _) = engine.inspect().await.unwrap().unwrap();
+    assert_eq!(done.phase, Phase::Completed);
+    assert_eq!(done.thread, waiting.thread);
+    assert_eq!((fake.launches.get(), fake.sends.get()), (1, 1));
+}
+
+#[tokio::test]
+async fn verified_invalid_output_ends_the_turn_without_resending() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fixture::default();
+    let engine = Clarification {
+        journal: SqliteJournal::open(dir.path()).await.unwrap(),
+        threads: &fake,
+    };
+    engine.start(0, project(), "first").await.unwrap();
+    fake.invalid_reply.set(true);
+    let (run, text) = engine.inspect().await.unwrap().unwrap();
+    assert_eq!(run.phase, Phase::InvalidReply);
+    assert!(text.is_none());
+    assert_eq!(engine.inspect().await.unwrap().unwrap().0, run);
+    assert_eq!((fake.launches.get(), fake.sends.get()), (1, 0));
+    let next = engine
+        .start(run.revision, project(), "another")
+        .await
+        .unwrap();
+    assert_ne!(next.id, run.id);
 }

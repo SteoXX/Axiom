@@ -15,6 +15,8 @@ use tokio::{
 };
 
 const MAX_BYTES: u64 = 64 * 1024;
+// The host CLI prints every page of the project's thread list at once.
+const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -77,13 +79,13 @@ fn resolve(
         .ok_or(DiscoveryError::Missing)
 }
 
-async fn read_pipe(pipe: impl AsyncRead + Unpin) -> Result<Vec<u8>, DiscoveryError> {
+async fn read_pipe(pipe: impl AsyncRead + Unpin, limit: u64) -> Result<Vec<u8>, DiscoveryError> {
     let mut bytes = Vec::new();
-    pipe.take(MAX_BYTES + 1)
+    pipe.take(limit + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| DiscoveryError::Failed)?;
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() as u64 > limit {
         return Err(DiscoveryError::InvalidOutput);
     }
     Ok(bytes)
@@ -138,7 +140,10 @@ pub(super) async fn execute(
         .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
         .wrap(process_wrap::tokio::JobObject);
 
-    let mut child = ProbeChild(command.spawn().map_err(|_| DiscoveryError::Launch)?);
+    let mut child = ProbeChild(command.spawn().map_err(|error| match error.kind() {
+        std::io::ErrorKind::PermissionDenied => DiscoveryError::Denied,
+        _ => DiscoveryError::Launch,
+    })?);
     let stdout = child.0.stdout().take().ok_or(DiscoveryError::Launch)?;
     let stderr = child.0.stderr().take().ok_or(DiscoveryError::Launch)?;
     // The first invocation of the npm launcher can be substantially slower.
@@ -161,7 +166,9 @@ pub(super) async fn execute(
             }
             Ok(())
         };
-        let (output, error, ()) = tokio::try_join!(read_pipe(stdout), read_pipe(stderr), write)?;
+        let list = matches!(args, ["thread","list","--project",id,"--json"] if *id != super::NIL_PROJECT && !id.starts_with("./"));
+        let limit = if list { MAX_LIST_BYTES } else { MAX_BYTES };
+        let (output, error, ()) = tokio::try_join!(read_pipe(stdout,limit), read_pipe(stderr, MAX_BYTES), write)?;
         let status = child.0.wait().await.map_err(|_| DiscoveryError::Failed)?;
         if status.success() {
             Ok(Reply::Success(
@@ -289,8 +296,9 @@ mod tests {
     #[tokio::test]
     async fn reject_truncated_output() {
         let large = vec![b'x'; MAX_BYTES as usize + 1];
+        assert_eq!(read_pipe(&large[..], MAX_LIST_BYTES).await.unwrap(), large);
         assert_eq!(
-            read_pipe(&large[..]).await,
+            read_pipe(&large[..], MAX_BYTES).await,
             Err(DiscoveryError::InvalidOutput)
         );
     }
@@ -316,6 +324,18 @@ mod tests {
         assert!(matches!(
             execute(&cli, &["-"], Some(&"x".repeat(8193))).await,
             Err(DiscoveryError::InvalidOutput)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn permission_denied_is_distinct_from_a_missing_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-executable");
+        fs::write(&path, "fixture").unwrap();
+        assert!(matches!(
+            execute(&path, &["--version"], None).await,
+            Err(DiscoveryError::Denied)
         ));
     }
 }

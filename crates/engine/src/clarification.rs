@@ -82,6 +82,8 @@ impl TryFrom<String> for TurnId {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Phase {
+    Rejected,
+    InvalidReply,
     Launching,
     Asking,
     Waiting,
@@ -94,7 +96,14 @@ pub enum Phase {
 
 impl Phase {
     pub fn terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Interrupted | Self::Failed)
+        matches!(
+            self,
+            Self::Completed
+                | Self::Interrupted
+                | Self::Failed
+                | Self::Rejected
+                | Self::InvalidReply
+        )
     }
 }
 
@@ -103,6 +112,10 @@ impl Phase {
 pub enum Profile {
     #[serde(rename = "local/t3@0.1.16/codex/gpt-6.2-sol/medium")]
     LocalCodex,
+}
+
+impl Profile {
+    pub const MODEL: &'static str = "gpt-6.2-sol";
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -125,8 +138,10 @@ pub enum Error {
     InvalidInput,
     Stale,
     Unavailable,
+    Denied,
     ModelUnavailable,
     ProjectAmbiguous,
+    HistoryTooLarge,
     Missing,
     Timeout,
     Uncertain,
@@ -137,6 +152,7 @@ pub enum Error {
 pub enum Status {
     Running,
     Reply(String),
+    InvalidReply,
     Failed,
     Interrupted,
 }
@@ -159,7 +175,7 @@ pub trait LocalThreads {
         run: &Run,
         brief: &str,
     ) -> impl Future<Output = Result<(ThreadId, TurnId), Error>>;
-    fn find(&self, run: &Run) -> impl Future<Output = Result<ThreadId, Error>>;
+    fn find(&self, run: &Run) -> impl Future<Output = Result<Option<ThreadId>, Error>>;
     fn inspect(
         &self,
         run: &Run,
@@ -213,7 +229,20 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
             phase: Phase::Launching,
         };
         self.journal.append(&run).await?;
-        let (thread, turn) = self.threads.launch(&run, brief).await?;
+        let (thread, turn) = match self.threads.launch(&run, brief).await {
+            Err(Error::ModelUnavailable) => {
+                // Only a known rejection AND a successful lookup proving no
+                // matching thread allow a fresh, user-initiated request.
+                if self.threads.find(&run).await?.is_none() {
+                    run.phase = Phase::Rejected;
+                    run.revision += 1;
+                    self.journal.append(&run).await?;
+                    return Err(Error::ModelUnavailable);
+                }
+                return Err(Error::Uncertain);
+            }
+            result => result?,
+        };
         run.thread = Some(thread);
         run.first = Some(turn);
         run.phase = Phase::Asking;
@@ -228,10 +257,13 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
         let Some(previous) = self.journal.current().await? else {
             return Ok(None);
         };
+        if previous.phase == Phase::Rejected {
+            return Ok(Some((previous, None)));
+        }
         let mut run = previous.clone();
         let thread = match run.thread {
             Some(id) => id,
-            None => self.threads.find(&run).await?,
+            None => self.threads.find(&run).await?.ok_or(Error::Missing)?,
         };
         let observation = self.threads.inspect(&run, thread).await?;
         run.thread = Some(thread);
@@ -250,6 +282,7 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
             Status::Running => (Phase::Asking, None),
             Status::Reply(text) if answering => (Phase::Completed, Some(text)),
             Status::Reply(text) => (Phase::Waiting, Some(text)),
+            Status::InvalidReply => (Phase::InvalidReply, None),
             Status::Failed => (Phase::Failed, None),
             Status::Interrupted => (Phase::Interrupted, None),
         };

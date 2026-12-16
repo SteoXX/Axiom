@@ -10,6 +10,10 @@ use std::path::Path;
 pub struct SqliteJournal(SqlitePool);
 
 impl SqliteJournal {
+    pub async fn close(self) {
+        self.0.close().await;
+    }
+
     pub async fn open(directory: &Path) -> Result<Self, Error> {
         if !directory.is_absolute() {
             return Err(Error::Storage);

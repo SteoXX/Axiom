@@ -1,5 +1,5 @@
 use super::*;
-use axiom_engine::clarification::{Phase, Profile};
+use axiom_engine::clarification::Phase;
 use serde_json::{Value, json};
 
 fn fixture() -> (Run, Value) {
@@ -62,10 +62,11 @@ fn only_an_idle_matching_thread_can_prompt_for_an_answer() {
         "{\"question\":\"  \"}",
         "{\"result\":\"early\"}",
         "not JSON",
+        r#"["not an object"]"#,
     ] {
         let mut changed = report.clone();
         changed["messages"][1]["text"] = json!(text);
-        assert!(matches!(observe(&run, &changed), Err(Error::Unexpected)));
+        assert!(matches!(observe(&run, &changed), Ok(Status::InvalidReply)));
     }
 }
 
@@ -119,27 +120,98 @@ fn validate_thread_ids_before_they_become_cli_arguments() {
 }
 
 #[tokio::test]
-async fn reject_a_launcher_inside_an_empty_registered_project() {
-    struct Sibling;
-    impl crate::Probe for Sibling {
+async fn reject_a_uuid_resolving_to_an_empty_registered_directory() {
+    struct PathProbe {
+        nested: bool,
+    }
+    impl crate::Probe for PathProbe {
         async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {
-            assert_eq!(
-                args,
-                ["thread", "list", "--project", crate::NIL_PROJECT, "--json"]
-            );
-            Ok(Reply::Success("[]".to_owned()))
+            let relative = format!("./{}", fixture().0.project);
+            assert_eq!(args, ["thread", "list", "--project", &relative, "--json"]);
+            if self.nested {
+                return Ok(Reply::Success("[]".to_owned()));
+            }
+            Ok(Reply::Failure(format!(
+                "No T3 Code project matches '{relative}'. Pass a project id or a path inside a project."
+            )))
         }
     }
-    assert_eq!(check_sibling(&Sibling).await, Err(Error::ProjectAmbiguous));
+    let project = fixture().0.project;
+    assert_eq!(
+        exclude_path(&PathProbe { nested: true }, project).await,
+        Err(Error::ProjectAmbiguous)
+    );
+    assert_eq!(
+        exclude_path(&PathProbe { nested: false }, project).await,
+        Ok(())
+    );
 }
 
 #[test]
 fn unavailable_model_has_a_specific_redacted_error() {
+    let args = ["thread", "start"];
+    let rejected = "Model gpt-6.2-sol is not advertised by provider codex. Advertised models: private; orchestrator_capabilities with search finds them.";
+    assert_eq!(diagnostic(&args, rejected), Error::ModelUnavailable);
     assert_eq!(
         diagnostic(
-            "Model gpt-6.2-sol is not advertised by provider codex. Advertised models: private"
+            &args,
+            "Model gpt-6.2-sol is not advertised by provider codex."
         ),
-        Error::ModelUnavailable
+        Error::Unavailable
     );
-    assert_eq!(diagnostic("private"), Error::Unavailable);
+    assert_eq!(
+        diagnostic(&["thread", "send"], rejected),
+        Error::Unavailable
+    );
+    assert_eq!(diagnostic(&args, "private"), Error::Unavailable);
+}
+
+#[test]
+fn missing_thread_diagnostic_must_match_the_requested_id() {
+    let (run, report) = fixture();
+    let thread = run.thread.unwrap().to_string();
+    let message = report["missingThreadDiagnostic"].as_str().unwrap();
+    assert_eq!(
+        diagnostic(&["thread", "show", &thread, "--json"], message),
+        Error::Missing
+    );
+    assert_eq!(
+        diagnostic(&["thread", "show", "other", "--json"], message),
+        Error::Unavailable
+    );
+}
+
+#[test]
+fn terminal_status_with_an_active_run_is_unresolved() {
+    let (run, mut report) = fixture();
+    report["thread"]["activeRunId"] = report["thread"]["latestRunId"].clone();
+    for status in [
+        "completed",
+        "failed",
+        "interrupted",
+        "cancelled",
+        "rolled_back",
+    ] {
+        report["thread"]["status"] = json!(status);
+        assert!(
+            matches!(observe(&run, &report), Err(Error::Uncertain)),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_or_unknown_fields_are_rejected_in_both_protocol_messages() {
+    for data in [
+        r#"{"question":"one","question":"two"}"#,
+        r#"{"question":"one","unexpected":"two"}"#,
+    ] {
+        assert!(decode::<Question>(data).is_err());
+    }
+    for data in [
+        r#"{"result":"one","result":"two"}"#,
+        r#"{"result":"one","unexpected":"two"}"#,
+    ] {
+        assert!(decode::<ResultMessage>(data).is_err());
+    }
 }

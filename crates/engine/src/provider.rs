@@ -11,6 +11,7 @@ pub enum DiscoveryError {
     Missing,
     InvalidPath,
     Launch,
+    Denied,
     Timeout,
     Failed,
     InvalidOutput,

@@ -1,7 +1,9 @@
 //! Public host CLI v0.1.16. No linked targets and no fallback provider.
 use super::{Reply, T3, cli, discover};
 use axiom_engine::{
-    clarification::{Error, LocalThreads, Observation, ProjectId, Run, Status, ThreadId, TurnId},
+    clarification::{
+        Error, LocalThreads, Observation, Profile, ProjectId, Run, Status, ThreadId, TurnId,
+    },
     provider::{Discovery, DiscoveryError, Operation, Readiness},
 };
 use serde::Deserialize;
@@ -37,27 +39,48 @@ fn decode<T: serde::de::DeserializeOwned>(data: &str) -> Result<T, Error> {
     serde_json::from_str(data).map_err(|_| Error::Unexpected)
 }
 
-fn diagnostic(error: &str) -> Error {
-    if error.starts_with("Model gpt-6.2-sol is not advertised by provider codex.") {
-        Error::ModelUnavailable
-    } else if error.starts_with("No T3 Code project matches ") || error.contains("Thread not found")
-    {
-        Error::Missing
-    } else {
-        Error::Unavailable
+fn diagnostic(args: &[&str], error: &str) -> Error {
+    match args {
+        ["thread", "start", ..]
+            if error.starts_with(&format!(
+                "Model {} is not advertised by provider codex. Advertised models: ",
+                Profile::MODEL
+            )) && error.ends_with("; orchestrator_capabilities with search finds them.") =>
+        {
+            Error::ModelUnavailable
+        }
+        ["thread", "show", id, "--json"]
+            if error
+                == format!(
+                    "Thread {id} is no longer available. Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one."
+                ) =>
+        {
+            Error::Missing
+        }
+        _ if error.starts_with("No T3 Code project matches ") => Error::Missing,
+        _ => Error::Unavailable,
     }
 }
 
 impl LocalCli {
-    async fn call<T: serde::de::DeserializeOwned>(
+    async fn call<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         args: &[&str],
         input: Option<&str>,
     ) -> Result<T, Error> {
         match cli::execute(&self.0, args, input).await {
+            Ok(Reply::Success(text)) if args.starts_with(&["thread", "list"]) => {
+                tokio::task::spawn_blocking(move || decode(&text))
+                    .await
+                    .map_err(|_| Error::Unexpected)?
+            }
             Ok(Reply::Success(text)) => decode(&text),
-            Ok(Reply::Failure(error)) => Err(diagnostic(error.trim())),
+            Ok(Reply::Failure(error)) => Err(diagnostic(args, error.trim())),
             Err(DiscoveryError::Timeout) => Err(Error::Timeout),
+            Err(DiscoveryError::Denied) => Err(Error::Denied),
+            Err(DiscoveryError::InvalidOutput) if args.starts_with(&["thread", "list"]) => {
+                Err(Error::HistoryTooLarge)
+            }
             Err(DiscoveryError::InvalidOutput) => Err(Error::Unexpected),
             _ => Err(Error::Unavailable),
         }
@@ -135,6 +158,18 @@ struct Report {
     messages: Vec<Message>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Question {
+    question: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResultMessage {
+    result: String,
+}
+
 impl Report {
     fn observe(&self, run: &Run, thread: ThreadId) -> Result<Observation, Error> {
         let t = &self.thread;
@@ -142,7 +177,7 @@ impl Report {
             || t.listing.project_id != run.project
             || t.listing.title != title(run)
             || t.provider_instance_id != "codex"
-            || t.model != "gpt-6.2-sol"
+            || t.model != Profile::MODEL
             || t.archived
             || t.read_only
         {
@@ -182,20 +217,28 @@ impl Report {
         let status = match t.status.as_str() {
             "preparing" | "running" | "queued" | "starting" => Status::Running,
             "waiting" => return Err(Error::NativeRequest),
+            _ if t.active_run_id.is_some() => return Err(Error::Uncertain),
             "cancelled" | "interrupted" | "rolled_back" => Status::Interrupted,
             "failed" => Status::Failed,
-            "completed" if t.active_run_id.is_none() => {
+            "completed" => {
                 let last = current
                     .rfind(|msg| msg.role == "assistant")
                     .ok_or(Error::Unexpected)?;
-                let body: serde_json::Map<String, serde_json::Value> = decode(&last.text)?;
-                let field = if answering { "result" } else { "question" };
-                let text = body
-                    .get(field)
-                    .and_then(|v| v.as_str())
-                    .filter(|s| body.len() == 1 && !s.trim().is_empty())
-                    .ok_or(Error::Unexpected)?;
-                Status::Reply(text.to_owned())
+                // Only a verified, inactive turn with an actual assistant
+                // message can be considered a terminal protocol failure.
+                let text = if answering {
+                    decode::<ResultMessage>(&last.text).map(|body| body.result)
+                } else {
+                    decode::<Question>(&last.text).map(|body| body.question)
+                };
+                match text {
+                    Ok(text)
+                        if last.text.trim_start().starts_with('{') && !text.trim().is_empty() =>
+                    {
+                        Status::Reply(text)
+                    }
+                    _ => Status::InvalidReply,
+                }
             }
             _ => return Err(Error::Unexpected),
         };
@@ -203,26 +246,25 @@ impl Report {
     }
 }
 
-async fn check_sibling(cli: &impl super::Probe) -> Result<(), Error> {
+// v0.1.16 resolves by ID before falling back to a relative path. Force
+// path resolution of the *same* UUID first, in the same working directory.
+async fn exclude_path(cli: &impl super::Probe, project: ProjectId) -> Result<(), Error> {
+    let relative = format!("./{project}");
     let reply = cli
-        .run(&["thread", "list", "--project", super::NIL_PROJECT, "--json"])
+        .run(&["thread", "list", "--project", &relative, "--json"])
         .await;
     match reply {
-        Ok(Reply::Failure(error)) if super::nil_project_missing(error.trim()) => Ok(()),
+        Ok(Reply::Failure(error)) if super::project_missing(error.trim(), &relative) => Ok(()),
         Err(DiscoveryError::Timeout) => Err(Error::Timeout),
+        Err(DiscoveryError::Denied) => Err(Error::Denied),
         _ => Err(Error::ProjectAmbiguous),
     }
 }
 
 impl LocalThreads for LocalCli {
     async fn check_project(&self, project: ProjectId) -> Result<(), Error> {
-        // T3 treats an unrecognized UUID as a path relative to the launcher.
-        // An empty list cannot attest to the project. Reject the ambiguity
-        // unless a sibling lookup actually reports no project.
-        if self.list(project).await?.is_empty() {
-            check_sibling(&self.0).await?;
-        }
-        Ok(())
+        exclude_path(&self.0, project).await?;
+        self.list(project).await.map(|_| ())
     }
 
     async fn launch(&self, run: &Run, brief: &str) -> Result<(ThreadId, TurnId), Error> {
@@ -240,7 +282,7 @@ impl LocalThreads for LocalCli {
                     "--provider",
                     "codex",
                     "--model",
-                    "gpt-6.2-sol",
+                    Profile::MODEL,
                     "--option",
                     "reasoningEffort=medium",
                     "--title",
@@ -256,14 +298,14 @@ impl LocalThreads for LocalCli {
         Ok((reply.thread_id, reply.run_id))
     }
 
-    async fn find(&self, run: &Run) -> Result<ThreadId, Error> {
+    async fn find(&self, run: &Run) -> Result<Option<ThreadId>, Error> {
         let entries = self.list(run.project).await?;
         let mut matches = entries.iter().filter(|entry| entry.title == title(run));
-        let thread = matches.next().ok_or(Error::Missing)?;
+        let thread = matches.next();
         if matches.next().is_some() {
             return Err(Error::Uncertain);
         }
-        Ok(thread.thread_id)
+        Ok(thread.map(|entry| entry.thread_id))
     }
 
     async fn inspect(&self, run: &Run, thread: ThreadId) -> Result<Observation, Error> {
