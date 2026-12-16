@@ -1,0 +1,38 @@
+name: Initialize Axiom planning metadata
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/initialize-planning.yml']
+permissions:
+  issues: write
+jobs:
+  initialize:
+    if: github.repository == 'SteoXX/Axiom'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Create missing milestones and labels, then verify them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json, os, subprocess
+          base = 'repos/SteoXX/Axiom/'
+          def api(path, body=None):
+              args = ['gh', 'api', base + path]
+              if body:
+                  args += ['--method', 'POST', '--input', '-']
+              return json.loads(subprocess.check_output(args, input=json.dumps(body).encode() if body else None))
+          milestones = [{"title":"M0 · Native desktop foundation","description":"Build the Rust workspace on Linux, Windows and macOS. Review the primary screens before expanding the UI."},{"title":"M1 · T3 Code integration","description":"Run a real local thread and validate linked-machine execution through T3 alone. Document capability gaps."},{"title":"M2 · First verified pull request","description":"Deliver a real scoped feature from a desktop request through tests and diff to one GitHub PR."},{"title":"M3 · Projects and repositories","description":"Manage projects, multiple repositories, settings and per-project history without modifying user checkouts."},{"title":"M4 · Planning and decisions","description":"Turn a brief into a validated plan. Resolve missing requirements through the inbox and enforce autonomy settings."},{"title":"M5 · Parallel development","description":"Schedule independent tasks across projects in isolated worktrees and validate the integrated revision."},{"title":"M6 · Quality and delivery","description":"Apply configurable review limits, verify findings and authorize delivery against the tested commit."},{"title":"M7 · Desktop alpha and recovery","description":"Operate from the live pipeline, resume safely after interruptions and prove the alpha on real tasks."},{"title":"M8 · Agent profiles and routing","description":"Manage built-in and custom agents. Choose eligible models using capabilities, budget and measured outcomes."},{"title":"M9 · Direct local harnesses","description":"Run Codex, Claude Code and Google Antigravity locally without T3. Keep all remote execution exclusive to T3."},{"title":"M10 · Functional bugs and regressions","description":"Reproduce reported bugs, discover functional regressions and verify optional repairs."},{"title":"M11 · New software from a brief","description":"Plan, design, implement and package a new application in accepted increments."},{"title":"M12 · Release qualification","description":"Validate usability, recovery, cost and hands-on time against a baseline. Produce tested native packages."}]
+          labels = [{"name":"area: foundation","color":"295E92","description":"Rust workspace and platform support"},{"name":"area: desktop","color":"295E92","description":"Desktop UI and accessibility"},{"name":"area: engine","color":"295E92","description":"Orchestration and state"},{"name":"area: providers","color":"295E92","description":"Harness adapters and T3"},{"name":"area: git","color":"295E92","description":"Worktrees and GitHub delivery"},{"name":"area: quality","color":"295E92","description":"Validation and review"},{"name":"area: product","color":"295E92","description":"User workflows and decisions"},{"name":"area: release","color":"295E92","description":"Packaging and qualification"},{"name":"type: feature","color":"1B7761","description":"User facing capability"},{"name":"type: engineering","color":"4F46A5","description":"Engineering and infrastructure"},{"name":"type: validation","color":"D0AD35","description":"Acceptance experiment or qualification"},{"name":"type: design","color":"A64D79","description":"UX specification or design evaluation"},{"name":"priority: P0","color":"B42318","description":"Blocks the next product gate"},{"name":"priority: P1","color":"C8780D","description":"Required for the target milestone"},{"name":"priority: P2","color":"478976","description":"Refinement after the main path"}]
+          for endpoint, records, key in [('milestones', milestones, 'title'), ('labels', labels, 'name')]:
+              def read():
+                  return {row[key]:row for row in api(endpoint + '?per_page=100')}
+              existing = read()
+              for row in records:
+                  if row[key] not in existing:
+                      api(endpoint, row)
+              confirmed = read()
+              for row in records:
+                  item = confirmed[row[key]]
+                  print(item.get('number', ''), item[key])
