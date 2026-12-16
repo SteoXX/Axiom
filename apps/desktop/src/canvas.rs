@@ -1,0 +1,223 @@
+use crate::{
+    discovery::{DiscoveryPanel, Report},
+    messages::Language,
+    smoke_test_heading,
+};
+use axiom_engine::clarification::{
+    Clarification, Error, Journal, Phase, ProjectId, Run, valid_input,
+};
+use axiom_infrastructure::SqliteJournal;
+use axiom_providers::{LocalCli, T3};
+use dioxus::prelude::*;
+use std::time::Duration;
+
+#[derive(Default)]
+struct View {
+    busy: bool,
+    run: Option<Run>,
+    text: Option<String>,
+    error: Option<Error>,
+}
+
+enum Action {
+    Inspect,
+    Start(String, String),
+    Answer(String),
+}
+
+async fn journal() -> Result<SqliteJournal, Error> {
+    let dir = std::env::var_os("AXIOM_DATA_DIR")
+        .map(Into::into)
+        .or_else(|| dirs::data_local_dir().map(|dir| dir.join("Axiom")))
+        .ok_or(Error::Storage)?;
+    SqliteJournal::open(&dir).await
+}
+
+fn launcher(discovery: Report) -> Option<LocalCli> {
+    discovery.read().as_ref()?.as_ref().ok()?.1.clone()
+}
+
+fn begin(mut view: Signal<View>, cli: Option<LocalCli>, action: Action) {
+    if view.peek().busy {
+        return;
+    }
+    view.write().busy = true;
+    view.write().error = None;
+    spawn(async move {
+        match journal().await {
+            Err(error) => view.set(View {
+                error: Some(error),
+                ..View::default()
+            }),
+            Ok(journal) => {
+                if let Err(error) = drive(view, &journal, cli, action).await {
+                    let current = journal.current().await;
+                    view.set(View {
+                        error: Some(current.as_ref().err().copied().unwrap_or(error)),
+                        run: current.ok().flatten(),
+                        ..View::default()
+                    });
+                }
+            }
+        }
+        view.write().busy = false;
+    });
+}
+
+async fn drive(
+    mut view: Signal<View>,
+    journal: &SqliteJournal,
+    cli: Option<LocalCli>,
+    action: Action,
+) -> Result<(), Error> {
+    let Some(threads) = cli else {
+        return Err(Error::Unavailable);
+    };
+    let engine = Clarification {
+        journal: journal.clone(),
+        threads,
+    };
+    let revision = view.peek().run.as_ref().map_or(0, |run| run.revision);
+    let next = match action {
+        Action::Inspect => None,
+        Action::Start(project, brief) => Some(
+            engine
+                .start(revision, ProjectId::parse(&project)?, &brief)
+                .await?,
+        ),
+        Action::Answer(answer) => {
+            let question = view.peek().text.clone().ok_or(Error::Stale)?;
+            Some(engine.answer(revision, &question, &answer).await?)
+        }
+    };
+    if let Some(run) = next {
+        view.set(View {
+            run: Some(run),
+            busy: true,
+            ..View::default()
+        });
+    }
+    for _ in 0..30 {
+        let Some((run, text)) = engine.inspect().await? else {
+            return Ok(());
+        };
+        let polling = matches!(run.phase, Phase::Asking | Phase::Finishing);
+        view.set(View {
+            run: Some(run),
+            text,
+            busy: true,
+            error: None,
+        });
+        if !polling {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    Err(Error::Timeout)
+}
+
+#[component]
+pub fn Canvas(language: Language) -> Element {
+    let discovery = use_resource(|| async { T3.local().await });
+    let view = use_signal(View::default);
+    let mut project = use_signal(String::new);
+    let mut brief = use_signal(String::new);
+    let mut answer = use_signal(String::new);
+    use_effect(move || {
+        if discovery.read().is_some() {
+            begin(view, launcher(discovery), Action::Inspect);
+        }
+    });
+    let data = view.read();
+    let run = data.run.as_ref();
+    let phase = run.map(|run| run.phase);
+    let offline = launcher(discovery).is_none();
+    let disabled =
+        data.busy || offline || matches!(data.error, Some(Error::NewerSchema | Error::Storage));
+    let t = |en, it| language.translated(en, it);
+    let request = t("Request", "Richiesta");
+    let decision = t("Clarification", "Chiarimento");
+    let result = t("Result", "Risultato");
+    let step = match phase {
+        None | Some(Phase::Launching | Phase::Asking) => 0,
+        Some(Phase::Waiting | Phase::Sending) => 1,
+        _ => 2,
+    };
+    rsx! {
+        div { class: "canvas",
+            div { class: "rail",
+                strong { "T3 Code" }
+                span { "{t(\"Local project\", \"Progetto locale\")}" }
+                if let Some(run) = run {
+                    code { "{run.project}" }
+                    span { "Thread" }
+                    if let Some(thread) = run.thread {
+                        code { id: "thread", "{thread.0}" }
+                    } else {
+                        code { "Axiom {run.id}" }
+                    }
+                }
+            }
+            div { class: "pipeline",
+                ol {
+                    for (index, label) in [request, decision, result].into_iter().enumerate() {
+                        li { aria_current: if step == index { "step" } else { "false" },
+                            span { "0{index + 1}" }
+                            strong { "{label}" }
+                        }
+                    }
+                }
+            }
+            div { class: "inspector",
+                h1 { onmounted: smoke_test_heading, "{decision}" }
+                span { "Codex · gpt-5.5 · {t(\"Low effort\", \"Impegno basso\")}" }
+                div { role: "status", id: "status",
+                    if let Some(phase) = phase { strong { "{language.phase(phase)}" } }
+                    if data.busy || discovery.read().is_none() {
+                        p { "{t(\"Contacting T3…\", \"Connessione a T3…\")}" }
+                    }
+                    if let Some(error) = data.error {
+                        p { class: "notice", "{language.problem(error)}" }
+                    }
+                }
+                if let Some(text) = &data.text {
+                    if phase == Some(Phase::Waiting) {
+                        label { r#for: "answer", id: "question", "{text}" }
+                        textarea { id: "answer", rows: 3, initial_value: "{answer}", disabled,
+                            oninput: move |event| answer.set(event.value()) }
+                        button { class: "primary", id: "send", disabled: disabled || !valid_input(&answer()),
+                            onclick: move |_| {
+                                begin(view, launcher(discovery), Action::Answer(answer()));
+                                answer.set(String::new());
+                            },
+                            "{t(\"Send answer\", \"Invia risposta\")}"
+                        }
+                    } else {
+                        p { id: "result", "{text}" }
+                    }
+                }
+                if run.is_none() || phase.is_some_and(Phase::terminal) {
+                    label { r#for: "project", "{t(\"T3 project ID (UUID)\", \"ID progetto T3 (UUID)\")}" }
+                    input { id: "project", initial_value: "{project}", oninput: move |event| project.set(event.value()) }
+                    label { r#for: "brief", "{request}" }
+                    textarea { id: "brief", rows: 3, initial_value: "{brief}", oninput: move |event| brief.set(event.value()) }
+                    small { "{t(\"Use a disposable project. Check Codex access and billing in T3 before starting.\", \"Usa un progetto di prova. Verifica accesso e costi di Codex in T3 prima di iniziare.\")}" }
+                    button { class: "primary", id: "start",
+                        disabled: disabled || ProjectId::parse(&project()).is_err() || !valid_input(&brief()),
+                        onclick: move |_| {
+                            begin(view, launcher(discovery), Action::Start(project(), brief()));
+                        },
+                        "{t(\"Start thread\", \"Avvia thread\")}"
+                    }
+                }
+                if run.is_some() {
+                    button { id: "inspect", disabled,
+                        onclick: move |_| begin(view, launcher(discovery), Action::Inspect),
+                        "{t(\"Check thread\", \"Verifica thread\")}"
+                    }
+                }
+            }
+        }
+        DiscoveryPanel { language, discovery, busy: data.busy }
+    }
+}

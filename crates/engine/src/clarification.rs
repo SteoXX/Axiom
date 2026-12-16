@@ -1,0 +1,257 @@
+//! One local two-turn clarification. Only references cross the journal boundary.
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ProjectId(Uuid);
+
+impl ProjectId {
+    pub fn parse(value: &str) -> Result<Self, Error> {
+        Uuid::try_parse(value.trim())
+            .ok()
+            .filter(|id| !id.is_nil())
+            .map(Self)
+            .ok_or(Error::InvalidInput)
+    }
+}
+
+impl std::fmt::Display for ProjectId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ThreadId(pub Uuid);
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct TurnId(pub String);
+
+impl TryFrom<String> for TurnId {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if (1..=128).contains(&value.len())
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
+        {
+            Ok(Self(value))
+        } else {
+            Err("invalid turn ID")
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Phase {
+    Launching,
+    Asking,
+    Waiting,
+    Sending,
+    Finishing,
+    Completed,
+    Interrupted,
+    Failed,
+}
+
+impl Phase {
+    pub fn terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Interrupted | Self::Failed)
+    }
+}
+
+/// Single qualified execution profile for the v1 journal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Profile {
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-5.5/low")]
+    LocalCodex,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Run {
+    pub profile: Profile,
+    pub revision: i64,
+    pub id: Uuid,
+    pub project: ProjectId,
+    pub thread: Option<ThreadId>,
+    pub first: Option<TurnId>,
+    pub answer_key: Option<Uuid>,
+    pub second: Option<TurnId>,
+    pub phase: Phase,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    Storage,
+    NewerSchema,
+    InvalidInput,
+    Stale,
+    Unavailable,
+    Unsupported,
+    Missing,
+    Timeout,
+    Uncertain,
+    NativeRequest,
+    Unexpected,
+}
+
+pub enum Status {
+    Running,
+    Reply(String),
+    Failed,
+    Interrupted,
+}
+
+pub struct Observation {
+    pub turn: TurnId,
+    pub status: Status,
+}
+
+/// The journal atomically rejects an append unless the previous revision is current.
+pub trait Journal {
+    fn current(&self) -> impl Future<Output = Result<Option<Run>, Error>>;
+    fn append(&self, next: &Run) -> impl Future<Output = Result<(), Error>>;
+}
+
+pub trait LocalThreads {
+    fn check_project(&self, project: ProjectId) -> impl Future<Output = Result<(), Error>>;
+    fn launch(
+        &self,
+        run: &Run,
+        brief: &str,
+    ) -> impl Future<Output = Result<(ThreadId, TurnId), Error>>;
+    fn find(&self, run: &Run) -> impl Future<Output = Result<ThreadId, Error>>;
+    fn inspect(
+        &self,
+        run: &Run,
+        thread: ThreadId,
+    ) -> impl Future<Output = Result<Observation, Error>>;
+    fn send(
+        &self,
+        run: &Run,
+        thread: ThreadId,
+        answer: &str,
+    ) -> impl Future<Output = Result<TurnId, Error>>;
+}
+
+pub struct Clarification<J, P> {
+    pub journal: J,
+    pub threads: P,
+}
+
+pub const MAX_INPUT: usize = 4096;
+
+pub fn valid_input(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= MAX_INPUT
+}
+
+impl<J: Journal, P: LocalThreads> Clarification<J, P> {
+    pub async fn start(
+        &self,
+        expected: i64,
+        project: ProjectId,
+        brief: &str,
+    ) -> Result<Run, Error> {
+        if !valid_input(brief) {
+            return Err(Error::InvalidInput);
+        }
+        let current = self.journal.current().await?;
+        if expected != current.as_ref().map_or(0, |r| r.revision)
+            || current.is_some_and(|r| !r.phase.terminal())
+        {
+            return Err(Error::Stale);
+        }
+        self.threads.check_project(project).await?;
+        let mut run = Run {
+            id: Uuid::new_v4(),
+            profile: Profile::LocalCodex,
+            revision: expected + 1,
+            project,
+            thread: None,
+            first: None,
+            answer_key: None,
+            second: None,
+            phase: Phase::Launching,
+        };
+        self.journal.append(&run).await?;
+        let (thread, turn) = self.threads.launch(&run, brief).await?;
+        run.thread = Some(thread);
+        run.first = Some(turn);
+        run.phase = Phase::Asking;
+        run.revision += 1;
+        self.journal.append(&run).await?;
+        Ok(run)
+    }
+
+    /// The caller must display this question verbatim and submit its revision.
+    /// Never restore text from disk or redispatch an unresolved command.
+    pub async fn inspect(&self) -> Result<Option<(Run, Option<String>)>, Error> {
+        let Some(previous) = self.journal.current().await? else {
+            return Ok(None);
+        };
+        let mut run = previous.clone();
+        let thread = match run.thread {
+            Some(id) => id,
+            None => self.threads.find(&run).await?,
+        };
+        let observation = self.threads.inspect(&run, thread).await?;
+        run.thread = Some(thread);
+        let answering = run.answer_key.is_some();
+        let turn = if answering {
+            &mut run.second
+        } else {
+            &mut run.first
+        };
+        if turn.as_ref().is_some_and(|id| *id != observation.turn) {
+            return Err(Error::Stale);
+        }
+        *turn = Some(observation.turn);
+        let (phase, text) = match observation.status {
+            Status::Running if answering => (Phase::Finishing, None),
+            Status::Running => (Phase::Asking, None),
+            Status::Reply(text) if answering => (Phase::Completed, Some(text)),
+            Status::Reply(text) => (Phase::Waiting, Some(text)),
+            Status::Failed => (Phase::Failed, None),
+            Status::Interrupted => (Phase::Interrupted, None),
+        };
+        if run.phase.terminal() && run.phase != phase
+            || run.phase == Phase::Waiting && phase == Phase::Asking
+        {
+            return Err(Error::Stale);
+        }
+        run.phase = phase;
+        if previous != run {
+            run.revision += 1;
+            self.journal.append(&run).await?;
+        }
+        Ok(Some((run, text)))
+    }
+
+    pub async fn answer(&self, expected: i64, question: &str, answer: &str) -> Result<Run, Error> {
+        if !valid_input(answer) {
+            return Err(Error::InvalidInput);
+        }
+        let mut run = self.journal.current().await?.ok_or(Error::Stale)?;
+        if run.phase != Phase::Waiting || run.revision != expected || run.answer_key.is_some() {
+            return Err(Error::Stale);
+        }
+        let thread = run.thread.ok_or(Error::Stale)?;
+        let observed = self.threads.inspect(&run, thread).await?;
+        if Some(observed.turn) != run.first
+            || !matches!(observed.status, Status::Reply(text) if text == question)
+        {
+            return Err(Error::Stale);
+        }
+        run.answer_key = Some(Uuid::new_v4());
+        run.phase = Phase::Sending;
+        run.revision += 1;
+        self.journal.append(&run).await?;
+        run.second = Some(self.threads.send(&run, thread, answer).await?);
+        run.phase = Phase::Finishing;
+        run.revision += 1;
+        self.journal.append(&run).await?;
+        Ok(run)
+    }
+}

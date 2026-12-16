@@ -195,3 +195,6 @@ async fn server_readiness(cli: &impl Probe) -> Readiness {
 
 #[cfg(test)]
 mod tests;
+
+mod threads;
+pub use threads::LocalCli;

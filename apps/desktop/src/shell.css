@@ -24,21 +24,12 @@ span, svg {
   color: #adb3be;
 }
 
-header button {
+header button:first-of-type {
   margin-left: auto;
 }
 
-section {
-  flex: 1;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  text-align: center;
-  padding: 1.5rem;
-}
-
 h1 {
-  margin: 0.75rem 0 1.5rem;
+  margin: 0;
   font-size: 1.5rem;
   font-weight: 600;
 }
@@ -57,7 +48,7 @@ button:hover {
   background: #26292e;
 }
 
-button:focus-visible, summary:focus-visible {
+:focus-visible {
   outline: 2px solid #88b9ff;
   outline-offset: 3px;
 }
@@ -98,3 +89,84 @@ dl {
 dt { font-family: monospace; }
 dd { margin: 0; }
 button:disabled { cursor: default; opacity: 0.6; }
+
+.canvas {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(10rem, 19%) 1fr minmax(22rem, 39%);
+  overflow-wrap: anywhere;
+}
+
+.rail, .inspector {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.65rem;
+  padding: 1.5rem;
+  background: #191b1f;
+  border-inline-end: 1px solid #303339;
+}
+
+.rail code { font-size: 0.85rem; }
+.rail span, .inspector span, small { color: #adb3be; font-size: 0.875rem; }
+.rail span { margin-top: 1rem; }
+.inspector { border-inline-start: 1px solid #303339; }
+.inspector p { margin: 0.35rem 0; white-space: pre-wrap; }
+#status { color: #88b9ff; }
+#question, .notice { color: #ffc66d; white-space: pre-wrap; }
+#result { color: #69d8b1; }
+
+.pipeline {
+  display: grid;
+  place-items: center;
+  background-image: radial-gradient(#26292e 1px, transparent 1px);
+  background-size: 16px 16px;
+  padding: 2rem;
+}
+
+ol { list-style: none; padding: 0; margin: 0; width: min(100%, 15rem); }
+li {
+  padding: 1rem;
+  background: #191b1f;
+  border: 1px solid #454951;
+  border-radius: 0.65rem;
+  position: relative;
+}
+
+li + li { margin-top: 2rem; }
+li + li::before {
+  content: "";
+  position: absolute;
+  height: 2rem;
+  width: 1px;
+  background: #576070;
+  left: 50%;
+  bottom: calc(100% + 1px);
+}
+
+li span { font: 0.85rem monospace; margin-right: 1rem; }
+li[aria-current="step"] { border-color: #88b9ff; color: #88b9ff; }
+li[aria-current="step"] span { color: inherit; }
+input, textarea {
+  background: #101113;
+  border: 1px solid #454951;
+  border-radius: 0.5rem;
+  color: inherit;
+  font: inherit;
+  padding: 0.55rem;
+  min-width: 0;
+  resize: vertical;
+}
+
+.primary { color: #101113; background: #88b9ff; font-weight: 600; }
+.primary:hover { background: #b6d4ff; }
+@media (max-width: 760px) {
+  .canvas { grid-template-columns: minmax(0, 1fr); }
+  .rail { padding: 1rem; gap: 0.3rem; }
+  .rail span { margin: 0; }
+  .pipeline { padding: 1rem; background: none; }
+  ol { width: 100%; }
+  li { border-radius: 0; padding: 0.4rem; }
+  li + li { margin-top: 0.25rem; }
+  li + li::before { display: none; }
+}

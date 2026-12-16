@@ -1,12 +1,13 @@
 use crate::messages::Language;
-use axiom_engine::provider::{Discover, DiscoveryError, Operation, Readiness};
-use axiom_providers::T3;
+use axiom_engine::provider::{Discovery, DiscoveryError, Operation, Readiness};
+use axiom_providers::LocalCli;
 use dioxus::prelude::*;
 
+pub type Report = Resource<Result<(Discovery, Option<LocalCli>), DiscoveryError>>;
+
 #[component]
-pub fn DiscoveryPanel(language: Language) -> Element {
+pub fn DiscoveryPanel(language: Language, mut discovery: Report, busy: bool) -> Element {
     let messages = language.messages();
-    let mut discovery = use_resource(|| async { T3.discover().await });
     let report = discovery.read();
     let pending = report.is_none();
     rsx! {
@@ -14,7 +15,7 @@ pub fn DiscoveryPanel(language: Language) -> Element {
             div { role: "status",
                 strong { "T3 Code" }
                 match report.as_ref() {
-                    Some(Ok(found)) => rsx! {
+                    Some(Ok((found, _))) => rsx! {
                         span { " {found.version} · {language.server(found.server)}" }
                         p { "{messages.provider} · {language.readiness(found.provider)}" }
                         if found.server == Readiness::NotReady {
@@ -45,7 +46,7 @@ pub fn DiscoveryPanel(language: Language) -> Element {
                 }
             }
             button {
-                disabled: pending,
+                disabled: pending || busy,
                 onclick: move |_| { discovery.clear(); discovery.restart(); },
                 "{messages.retry}"
             }

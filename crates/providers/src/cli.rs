@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
     time::timeout,
 };
@@ -103,56 +103,83 @@ impl Drop for ProbeChild {
 
 impl Probe for PathBuf {
     async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {
-        let path = self;
-
-        let mut command = Command::new(path);
-        command
-            .args(args)
-            .current_dir(path.parent().ok_or(DiscoveryError::InvalidPath)?)
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .stdout(Stdio::piped())
-            .env("NO_COLOR", "1")
-            .env("DO_NOT_TRACK", "1");
-        let mut command = CommandWrap::from(command);
-        command.wrap(KillOnDrop);
-        #[cfg(unix)]
-        command.wrap(process_wrap::tokio::ProcessGroup::leader());
-        #[cfg(windows)]
-        command
-            .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
-            .wrap(process_wrap::tokio::JobObject);
-
-        let mut child = ProbeChild(command.spawn().map_err(|_| DiscoveryError::Launch)?);
-        let stdout = child.0.stdout().take().ok_or(DiscoveryError::Launch)?;
-        let stderr = child.0.stderr().take().ok_or(DiscoveryError::Launch)?;
-        // The first invocation of the npm launcher can be substantially slower.
-        let deadline = if args == ["--version"] {
-            VERSION_TIMEOUT
-        } else {
-            PROBE_TIMEOUT
-        };
-        let result = timeout(deadline, async {
-            let (output, error) = tokio::try_join!(read_pipe(stdout), read_pipe(stderr))?;
-            let status = child.0.wait().await.map_err(|_| DiscoveryError::Failed)?;
-            if status.success() {
-                Ok(Reply::Success(
-                    String::from_utf8(output).map_err(|_| DiscoveryError::InvalidOutput)?,
-                ))
-            } else if status.code() == Some(1) {
-                Ok(Reply::Failure(String::from_utf8_lossy(&error).into_owned()))
-            } else {
-                Err(DiscoveryError::Failed)
-            }
-        })
-        .await
-        .unwrap_or(Err(DiscoveryError::Timeout));
-        if result.is_err() && child.0.id().is_some() {
-            let _ = child.0.start_kill();
-            let _ = timeout(Duration::from_secs(1), child.0.wait()).await;
-        }
-        result
+        execute(self, args, None).await
     }
+}
+
+pub(super) async fn execute(
+    path: &Path,
+    args: &[&str],
+    input: Option<&str>,
+) -> Result<Reply, DiscoveryError> {
+    if input.is_some_and(|text| text.len() > 8192) {
+        return Err(DiscoveryError::InvalidOutput);
+    }
+
+    let mut command = Command::new(path);
+    command
+        .args(args)
+        .current_dir(path.parent().ok_or(DiscoveryError::InvalidPath)?)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .env("NO_COLOR", "1")
+        .env("DO_NOT_TRACK", "1");
+    let mut command = CommandWrap::from(command);
+    command.wrap(KillOnDrop);
+    #[cfg(unix)]
+    command.wrap(process_wrap::tokio::ProcessGroup::leader());
+    #[cfg(windows)]
+    command
+        .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
+        .wrap(process_wrap::tokio::JobObject);
+
+    let mut child = ProbeChild(command.spawn().map_err(|_| DiscoveryError::Launch)?);
+    let stdout = child.0.stdout().take().ok_or(DiscoveryError::Launch)?;
+    let stderr = child.0.stderr().take().ok_or(DiscoveryError::Launch)?;
+    // The first invocation of the npm launcher can be substantially slower.
+    let deadline = if input.is_some() {
+        Duration::from_secs(30)
+    } else if args == ["--version"] {
+        VERSION_TIMEOUT
+    } else {
+        PROBE_TIMEOUT
+    };
+    let result = timeout(deadline, async {
+        let stdin = child.0.stdin().take();
+        let write = async move {
+            if let Some(text) = input {
+                stdin
+                    .ok_or(DiscoveryError::Launch)?
+                    .write_all(text.as_bytes())
+                    .await
+                    .map_err(|_| DiscoveryError::Failed)?;
+            }
+            Ok(())
+        };
+        let (output, error, ()) = tokio::try_join!(read_pipe(stdout), read_pipe(stderr), write)?;
+        let status = child.0.wait().await.map_err(|_| DiscoveryError::Failed)?;
+        if status.success() {
+            Ok(Reply::Success(
+                String::from_utf8(output).map_err(|_| DiscoveryError::InvalidOutput)?,
+            ))
+        } else if status.code() == Some(1) {
+            Ok(Reply::Failure(String::from_utf8_lossy(&error).into_owned()))
+        } else {
+            Err(DiscoveryError::Failed)
+        }
+    })
+    .await
+    .unwrap_or(Err(DiscoveryError::Timeout));
+    if result.is_err() && child.0.id().is_some() {
+        let _ = child.0.start_kill();
+        let _ = timeout(Duration::from_secs(1), child.0.wait()).await;
+    }
+    result
 }
 
 #[cfg(test)]
@@ -266,5 +293,29 @@ mod tests {
             read_pipe(&large[..]).await,
             Err(DiscoveryError::InvalidOutput)
         );
+    }
+
+    #[tokio::test]
+    async fn private_input_is_bounded_and_only_written_to_stdin() {
+        let root = tempfile::tempdir().unwrap();
+        let cli = root
+            .path()
+            .join(if cfg!(windows) { "t3.cmd" } else { "t3" });
+        let script =
+            "import sys; assert sys.argv[1:] == ['-']; print(sys.stdin.buffer.read().hex())";
+        #[cfg(windows)]
+        fs::write(&cli, format!("@echo off\r\npython -c \"{script}\" %*\r\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&cli, format!("#!/bin/sh\npython3 -c \"{script}\" \"$@\"\n")).unwrap();
+            fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let reply = execute(&cli, &["-"], Some("è\n!")).await;
+        assert!(matches!(reply,Ok(Reply::Success(text)) if text.trim()=="c3a80a21"));
+        assert!(matches!(
+            execute(&cli, &["-"], Some(&"x".repeat(8193))).await,
+            Err(DiscoveryError::InvalidOutput)
+        ));
     }
 }

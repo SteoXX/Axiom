@@ -1,15 +1,16 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod canvas;
 mod discovery;
 mod messages;
 
 use std::env::{self, consts};
 
 use axiom_engine::{Engine, WorkspaceSnapshot};
+use canvas::Canvas;
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, LogicalSize, WindowBuilder, launch};
 use dioxus_document as document;
-use discovery::DiscoveryPanel;
 use messages::Language;
 
 fn main() {
@@ -17,7 +18,7 @@ fn main() {
     let dom = VirtualDom::new_with_props(shell, engine.workspace());
     let window = WindowBuilder::new()
         .with_title("Axiom")
-        .with_inner_size(LogicalSize::new(720, 460));
+        .with_inner_size(LogicalSize::new(1060, 680));
     let config = Config::new()
         .with_window(window)
         .with_menu(None)
@@ -48,28 +49,17 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
                     onclick: move |_| language.set(other),
                     "{switch_to.name}"
                 }
-            }
-            section {
-                if workspace.project_count == 0 {
-                    svg {
-                        view_box: "0 0 48 40", width: "48", height: "40",
-                        fill: "none", stroke: "currentColor", stroke_width: "2",
-                        "aria-hidden": "true",
-                        path { d: "M3 32V8a4 4 0 0 1 4-4h11l6 6h17a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4ZM3 17h42" }
-                    }
-                    h1 { onmounted: smoke_test_heading, "{messages.empty}" }
-                }
                 button {
                     onclick: |_| dioxus_desktop::window().close(),
                     "{messages.close}"
                 }
             }
-            DiscoveryPanel { language: language() }
+            Canvas { language: language() }
         }
     }
 }
 
-// Query the real WebView for the empty workspace heading before closing its window.
+// Query the real WebView for the workspace heading before closing its window.
 async fn smoke_test_heading(_: Event<MountedData>) {
     if !env::var_os("AXIOM_DESKTOP_SMOKE").is_some_and(|value| value == "1") {
         return;
