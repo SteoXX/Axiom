@@ -22,6 +22,12 @@ Store current projections and an append-only transition history in SQLite. An ev
 
 Use forward migrations with a tested backup and restore plan. A newer unsupported schema must produce a clear diagnostic before writes. Do not share a live database over a network drive. Never put credentials into snapshots or exports.
 
+### M1 clarification journal
+
+The [initial schema](../crates/infrastructure/migrations/0001_clarifications.sql) stores one full reference snapshot per revision in `clarifications.sqlite3`. The latest row is the current projection. Each append compares the previous revision and writes the next state in one SQLite statement. The run UUID correlates launch intent, the answer UUID correlates reply intent, and both are recoverable before dispatch. The first and second T3 run IDs identify the respective turns of the same thread. No conversational text or credentials enter this journal. T3 retains its own history.
+
+The desktop uses the OS local data directory under `Axiom` or an absolute `AXIOM_DATA_DIR`. Reopen with the same T3 profile and data directory. A newer schema blocks writes. For a backup, close Axiom and copy the profile directory together. Restore offline with Axiom closed and check the original T3 thread before resuming. An older copy can lack a dispatch intent, so never use it to authorize a repeat.
+
 ## Settings precedence
 
 Built-in defaults → user preferences → project overrides → run overrides. A global hard limit remains a ceiling. Resolve once per run and show the winning source. A deliberate tightening can pause future dispatch immediately. Record it as a policy change. A later relaxation never reauthorizes paused work silently.
