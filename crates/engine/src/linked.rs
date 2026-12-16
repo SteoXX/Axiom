@@ -62,7 +62,7 @@ pub enum Access {
     FullAccess,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Link {
     pub status: Status,
     pub access: Access,

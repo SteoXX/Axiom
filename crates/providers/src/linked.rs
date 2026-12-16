@@ -1,7 +1,7 @@
 //! Read a single snapshot on explicit request. T3 owns contact with linked hosts.
 use super::{Probe, T3, cli, command_output, flags, server_readiness, version};
 use axiom_engine::{
-    linked::{Access, EnvironmentId, Inventory, Link, LinkError, LinkedEnvironments, Status},
+    linked::{EnvironmentId, Inventory, Link, LinkError, LinkedEnvironments},
     provider::{DiscoveryError, Readiness, Support},
 };
 use serde::Deserialize;
@@ -17,8 +17,9 @@ impl LinkedEnvironments for T3 {
 #[serde(rename_all = "camelCase")]
 struct Summary {
     environment_id: EnvironmentId,
-    status: Status,
-    access: Access,
+    // Flatten requires a map, so positional arrays cannot imply permissions.
+    #[serde(flatten)]
+    link: Link,
 }
 
 pub(super) async fn inventory(cli: &impl Probe) -> Result<Inventory, LinkError> {
@@ -42,11 +43,7 @@ pub(super) async fn inventory(cli: &impl Probe) -> Result<Inventory, LinkError> 
         serde_json::from_str(&json).map_err(|_| DiscoveryError::InvalidOutput)?;
     let mut links = Inventory::new();
     for entry in entries {
-        let link = Link {
-            status: entry.status,
-            access: entry.access,
-        };
-        if links.insert(entry.environment_id, link).is_some() {
+        if links.insert(entry.environment_id, entry.link).is_some() {
             return Err(DiscoveryError::InvalidOutput.into());
         }
     }

@@ -284,6 +284,20 @@ mod linked {
     }
 
     #[tokio::test]
+    async fn reject_positional_link_even_among_valid_objects() {
+        let mut cli = fixture();
+        cli.0[LIST][1] = json!([
+            "22222222-2222-4222-8222-222222222222",
+            "reachable",
+            "full-access"
+        ]);
+        assert_eq!(
+            inventory(&cli).await.err(),
+            Some(DiscoveryError::InvalidOutput.into())
+        );
+    }
+
+    #[tokio::test]
     async fn reject_entire_snapshot_on_ambiguous_identity_or_incomplete_access() {
         let mut cli = fixture();
         let original = cli.0[LIST][1].clone();
