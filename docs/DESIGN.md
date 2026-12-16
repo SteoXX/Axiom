@@ -1,6 +1,20 @@
 # Desktop interaction design
 
-**Status** · Direction approved for exploration. [Issue #3](https://github.com/SteoXX/Axiom/issues/3) produces original screen mockups for review before the main UI build.
+**Status** · [Issue #3](https://github.com/SteoXX/Axiom/issues/3) is open for product owner review. Compare the [two screen studies and state gallery](design/README.md) before expanding the desktop UI.
+
+## Product owner decision
+
+| Review item | Record |
+| --- | --- |
+| Product owner feedback | Pending. No feedback recorded yet. |
+| Approved direction | Pending. Neither study has been selected. |
+| Reviewed revision and source | Pending. Record the reviewed commit and link the owner’s decision here. |
+
+**A · Canvas** keeps the project rail and task inspector visible together. The graph reads top to bottom. This favors switching between a decision and its task, with less width available for parallel branches.
+
+**B · Ledger** uses a compact rail and reads left to right. The task inspector spans the lower pane. This leaves more horizontal space for the graph, while tall windows are useful for keeping details in view. The inbox puts the two pending items above the options.
+
+For review, follow the date filter from Overview to the pending Frontend decision, then inspect the Backend task in Pipeline. Which layout makes it easier to tell what can still run? Record a choice, any changes needed for compact windows and any elements to retain from the other study. Approval of a design does not qualify desktop behavior or provider support.
 
 ## Visual language
 
