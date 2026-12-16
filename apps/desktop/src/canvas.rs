@@ -152,7 +152,7 @@ pub fn Canvas(language: Language) -> Element {
                     code { "{run.project}" }
                     span { "Thread" }
                     if let Some(thread) = run.thread {
-                        code { id: "thread", "{thread.0}" }
+                        code { id: "thread", "{thread}" }
                     } else {
                         code { "Axiom {run.id}" }
                     }
@@ -170,7 +170,7 @@ pub fn Canvas(language: Language) -> Element {
             }
             div { class: "inspector",
                 h1 { onmounted: smoke_test_heading, "{decision}" }
-                span { "Codex · gpt-5.5 · {t(\"Low effort\", \"Impegno basso\")}" }
+                span { "Codex · gpt-6.2-sol · {t(\"Medium effort\", \"Impegno medio\")}" }
                 div { role: "status", id: "status",
                     if let Some(phase) = phase { strong { "{language.phase(phase)}" } }
                     if data.busy || discovery.read().is_none() {
@@ -201,7 +201,7 @@ pub fn Canvas(language: Language) -> Element {
                     input { id: "project", initial_value: "{project}", oninput: move |event| project.set(event.value()) }
                     label { r#for: "brief", "{request}" }
                     textarea { id: "brief", rows: 3, initial_value: "{brief}", oninput: move |event| brief.set(event.value()) }
-                    small { "{t(\"Use a disposable project. Check Codex access and billing in T3 before starting.\", \"Usa un progetto di prova. Verifica accesso e costi di Codex in T3 prima di iniziare.\")}" }
+                    small { "{t(\"T3 may run with full access. Use only an isolated disposable project. Check Codex billing in T3.\", \"T3 può avere accesso completo. Usa solo un progetto di prova isolato. Verifica i costi di Codex in T3.\")}" }
                     button { class: "primary", id: "start",
                         disabled: disabled || ProjectId::parse(&project()).is_err() || !valid_input(&brief()),
                         onclick: move |_| {

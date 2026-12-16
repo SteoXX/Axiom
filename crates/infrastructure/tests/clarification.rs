@@ -7,7 +7,7 @@ fn project() -> ProjectId {
 }
 
 fn thread() -> ThreadId {
-    ThreadId("52222222-2222-4333-a444-555555555555".parse().unwrap())
+    ThreadId::try_from("52222222-2222-4333-a444-555555555555".to_owned()).unwrap()
 }
 
 fn turn(n: u8) -> TurnId {

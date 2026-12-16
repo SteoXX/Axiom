@@ -22,7 +22,43 @@ impl std::fmt::Display for ProjectId {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct ThreadId(pub Uuid);
+#[serde(try_from = "String", into = "String")]
+pub struct ThreadId {
+    mcp: bool,
+    id: Uuid,
+}
+
+impl TryFrom<String> for ThreadId {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let suffix = value.strip_prefix("mcp:");
+        let id = Uuid::try_parse(suffix.unwrap_or(&value)).map_err(|_| "invalid thread ID")?;
+        let thread = Self {
+            mcp: suffix.is_some(),
+            id,
+        };
+        if id.is_nil() || thread.to_string() != value {
+            return Err("invalid thread ID");
+        }
+        Ok(thread)
+    }
+}
+
+impl std::fmt::Display for ThreadId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.mcp {
+            f.write_str("mcp:")?;
+        }
+        self.id.fmt(f)
+    }
+}
+
+impl From<ThreadId> for String {
+    fn from(thread: ThreadId) -> Self {
+        thread.to_string()
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -35,7 +71,7 @@ impl TryFrom<String> for TurnId {
         if (1..=128).contains(&value.len())
             && value
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
+                .all(|c| c.is_ascii_alphanumeric() || b"-_:.%".contains(&c))
         {
             Ok(Self(value))
         } else {
@@ -65,7 +101,7 @@ impl Phase {
 /// Single qualified execution profile for the v1 journal.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Profile {
-    #[serde(rename = "local/t3@0.1.16/codex/gpt-5.5/low")]
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-6.2-sol/medium")]
     LocalCodex,
 }
 
@@ -89,7 +125,8 @@ pub enum Error {
     InvalidInput,
     Stale,
     Unavailable,
-    Unsupported,
+    ModelUnavailable,
+    ProjectAmbiguous,
     Missing,
     Timeout,
     Uncertain,

@@ -12,10 +12,12 @@ fn fixture() -> (Run, Value) {
         revision: 2,
         id: "e286e9b4-9a65-448c-ad64-49564c133c76".parse().unwrap(),
         project: ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap(),
-        thread: Some(ThreadId(
-            "82f3adb5-10a2-4aa3-88dc-cfe364151c28".parse().unwrap(),
+        thread: Some(
+            ThreadId::try_from("mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28".to_owned()).unwrap(),
+        ),
+        first: Some(TurnId(
+            "run:thread:mcp%3A82f3adb5-10a2-4aa3-88dc-cfe364151c28:ordinal:1".into(),
         )),
-        first: Some(TurnId("turn-1".into())),
         answer_key: None,
         second: None,
         phase: Phase::Asking,
@@ -99,4 +101,45 @@ fn lost_send_ack_requires_the_unique_marker_and_result_on_the_same_turn() {
     run.second = Some(TurnId("turn-2".into()));
     report["messages"][3]["runId"] = json!("other");
     assert!(observe(&run, &report).is_err());
+}
+
+#[test]
+fn validate_thread_ids_before_they_become_cli_arguments() {
+    for id in [
+        "--help",
+        "mcp:--help",
+        "mcp:abc",
+        "mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28&echo",
+        "00000000-0000-0000-0000-000000000000",
+    ] {
+        assert!(ThreadId::try_from(id.to_owned()).is_err());
+    }
+    let id = fixture().0.thread.unwrap();
+    assert_eq!(id.to_string(), "mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28");
+}
+
+#[tokio::test]
+async fn reject_a_launcher_inside_an_empty_registered_project() {
+    struct Sibling;
+    impl crate::Probe for Sibling {
+        async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {
+            assert_eq!(
+                args,
+                ["thread", "list", "--project", crate::NIL_PROJECT, "--json"]
+            );
+            Ok(Reply::Success("[]".to_owned()))
+        }
+    }
+    assert_eq!(check_sibling(&Sibling).await, Err(Error::ProjectAmbiguous));
+}
+
+#[test]
+fn unavailable_model_has_a_specific_redacted_error() {
+    assert_eq!(
+        diagnostic(
+            "Model gpt-6.2-sol is not advertised by provider codex. Advertised models: private"
+        ),
+        Error::ModelUnavailable
+    );
+    assert_eq!(diagnostic("private"), Error::Unavailable);
 }

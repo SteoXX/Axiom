@@ -37,6 +37,17 @@ fn decode<T: serde::de::DeserializeOwned>(data: &str) -> Result<T, Error> {
     serde_json::from_str(data).map_err(|_| Error::Unexpected)
 }
 
+fn diagnostic(error: &str) -> Error {
+    if error.starts_with("Model gpt-6.2-sol is not advertised by provider codex.") {
+        Error::ModelUnavailable
+    } else if error.starts_with("No T3 Code project matches ") || error.contains("Thread not found")
+    {
+        Error::Missing
+    } else {
+        Error::Unavailable
+    }
+}
+
 impl LocalCli {
     async fn call<T: serde::de::DeserializeOwned>(
         &self,
@@ -45,12 +56,7 @@ impl LocalCli {
     ) -> Result<T, Error> {
         match cli::execute(&self.0, args, input).await {
             Ok(Reply::Success(text)) => decode(&text),
-            Ok(Reply::Failure(error))
-                if error.starts_with("No T3 Code project matches ")
-                    || error.contains("Thread not found") =>
-            {
-                Err(Error::Missing)
-            }
+            Ok(Reply::Failure(error)) => Err(diagnostic(error.trim())),
             Err(DiscoveryError::Timeout) => Err(Error::Timeout),
             Err(DiscoveryError::InvalidOutput) => Err(Error::Unexpected),
             _ => Err(Error::Unavailable),
@@ -136,7 +142,7 @@ impl Report {
             || t.listing.project_id != run.project
             || t.listing.title != title(run)
             || t.provider_instance_id != "codex"
-            || t.model != "gpt-5.5"
+            || t.model != "gpt-6.2-sol"
             || t.archived
             || t.read_only
         {
@@ -197,9 +203,26 @@ impl Report {
     }
 }
 
+async fn check_sibling(cli: &impl super::Probe) -> Result<(), Error> {
+    let reply = cli
+        .run(&["thread", "list", "--project", super::NIL_PROJECT, "--json"])
+        .await;
+    match reply {
+        Ok(Reply::Failure(error)) if super::nil_project_missing(error.trim()) => Ok(()),
+        Err(DiscoveryError::Timeout) => Err(Error::Timeout),
+        _ => Err(Error::ProjectAmbiguous),
+    }
+}
+
 impl LocalThreads for LocalCli {
     async fn check_project(&self, project: ProjectId) -> Result<(), Error> {
-        self.list(project).await.map(|_| ())
+        // T3 treats an unrecognized UUID as a path relative to the launcher.
+        // An empty list cannot attest to the project. Reject the ambiguity
+        // unless a sibling lookup actually reports no project.
+        if self.list(project).await?.is_empty() {
+            check_sibling(&self.0).await?;
+        }
+        Ok(())
     }
 
     async fn launch(&self, run: &Run, brief: &str) -> Result<(ThreadId, TurnId), Error> {
@@ -217,9 +240,9 @@ impl LocalThreads for LocalCli {
                     "--provider",
                     "codex",
                     "--model",
-                    "gpt-5.5",
+                    "gpt-6.2-sol",
                     "--option",
-                    "reasoningEffort=low",
+                    "reasoningEffort=medium",
                     "--title",
                     &title(run),
                     "--json",
@@ -245,7 +268,7 @@ impl LocalThreads for LocalCli {
 
     async fn inspect(&self, run: &Run, thread: ThreadId) -> Result<Observation, Error> {
         let report: Report = self
-            .call(&["thread", "show", &thread.0.to_string(), "--json"], None)
+            .call(&["thread", "show", &thread.to_string(), "--json"], None)
             .await?;
         report.observe(run, thread)
     }
@@ -257,7 +280,7 @@ impl LocalThreads for LocalCli {
         );
         let reply: Receipt = self
             .call(
-                &["thread", "send", &thread.0.to_string(), "-", "--json"],
+                &["thread", "send", &thread.to_string(), "-", "--json"],
                 Some(&prompt),
             )
             .await?;

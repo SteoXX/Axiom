@@ -160,7 +160,9 @@ impl Language {
                 "The thread changed. Check it again.",
                 "Il thread è cambiato. Verificalo di nuovo.",
             ),
-            Unavailable | Unsupported => self.translated(
+            ModelUnavailable => self.translated("T3 does not offer gpt-6.2-sol. Check Codex models in T3.", "T3 non offre gpt-6.2-sol. Controlla i modelli Codex in T3."),
+            ProjectAmbiguous => self.translated("Cannot verify the project ID. Use a T3 launcher outside registered projects.", "Impossibile verificare l’ID progetto. Usa un eseguibile T3 esterno ai progetti registrati."),
+            Unavailable => self.translated(
                 "Check local T3 0.1.16 and Codex availability.",
                 "Verifica la disponibilità di T3 locale 0.1.16 e Codex.",
             ),
