@@ -46,6 +46,7 @@ def main():
                 env={
                     **os.environ,
                     "AXIOM_DESKTOP_SMOKE": "1",
+                    "AXIOM_DATA_DIR": str(Path(workdir).resolve()),
                     # Never probe a runner's installed CLI or real T3 profile.
                     "AXIOM_T3_PATH": str(Path(workdir).resolve() / "missing-t3"),
                 },

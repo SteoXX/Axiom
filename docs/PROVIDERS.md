@@ -9,7 +9,7 @@
 | Claude Agent SDK via local bridge | Planned | Reject | M9 |
 | Google Antigravity for Gemini models | Planned | Reject | M9 |
 
-These are implementation targets. No live support is certified by this document. The application must keep working in direct local mode without T3 once M9 ships.
+See the [local clarification matrix](#clarification-evidence) for the scope of live checks. The application must keep working in direct local mode without T3 once M9 ships.
 
 ## Adapter boundary
 
@@ -35,10 +35,52 @@ The live checks below used Ubuntu x64 with npm `t3@0.1.16` and an isolated profi
 | --- | --- | --- |
 | Missing CLI | [English](images/shell-en.png) and [Italian](images/shell-it.png) shell, [200% scale with focus restored](images/shell-it-200.png) and native smoke | No installation required |
 | Installed CLI | `--version` returned `t3 v0.1.16`. `status --json` returned structured service settings | Settings do not prove connectivity |
-| Local server | `thread list --project 00000000-0000-0000-0000-000000000000 --json` distinguished no server from an unmatched project on a running server | The nil ID avoids listing a real project's threads. Only the two observed v0.1.16 diagnostics and an empty JSON array are recognized. Other versions skip this probe |
+| Local server | `thread list --project 00000000-0000-0000-0000-000000000000 --json` distinguished no server from an unmatched project on a running server | Use a launcher outside registered project trees because T3 also treats the nil ID as a relative path. Only the two observed v0.1.16 diagnostics and an empty JSON array are recognized. Other versions skip this probe |
 | Thread controls | [CLI help](images/discovery-en.png) advertises JSON for start, send, show, list and configure, plus wait for start and send | No thread launched or modified. See [#5](https://github.com/SteoXX/Axiom/issues/5) |
 | Provider readiness | Unverified with and without a server | This CLI exposes no provider health check. Verify the provider in T3 Code |
 | Stop, resume, usage, linked execution | Unsupported by this adapter and rejected before dispatch | Other T3 interfaces remain untested. Linked work requires connected T3 under [ADR 002](adr/002-t3-only-remote.md) and [#6](https://github.com/SteoXX/Axiom/issues/6) |
+
+## Local clarification
+
+The [desktop](../apps/desktop/src/canvas.rs) supports one active local clarification per profile. Use the [public host CLI](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/outside-agents.md#host-scripts-t3-thread) on the computer running T3. The desktop requires version 0.1.16, a reachable server and JSON controls for list, start, show and send.
+
+1. In T3, register an isolated disposable local project and check the `codex` instance, model access and billing. Use an authorized account. The host CLI does not attest to the account or payment method. Axiom requests `gpt-6.2-sol` with medium reasoning effort and has no fallback. Both turns ask for text only and forbid tools and file edits in the prompt. **T3 may run with full access.** Prompt instructions do not enforce permissions.
+2. Launch Axiom with an isolated [data directory](DOMAIN.md#m1-clarification-journal). Use a CLI launcher outside registered project trees. T3 may interpret an unrecognized project ID as a relative path. Before dispatch, Axiom requires `thread list --project ./<UUID> --json` to report no matching path, then requires `thread list --project <UUID> --json` to succeed with only matching project IDs. Keep the launcher directory and T3 project registrations unchanged during the check and launch. Enter the T3 project UUID and a short request with one missing decision. Select **Start thread**. Axiom passes the request on stdin with a unique marker. The first turn must finish with a single JSON `question` string. The waiting state belongs to Axiom.
+3. Close and reopen Axiom with the same profile. Check the original thread and question reappear. Rechecking a thread clears any unsent answer. Enter a nonempty answer and select **Send answer**. The input limit for both turns is 4,096 UTF-8 bytes. The engine rechecks the run, question and pending work, reserves the answer revision, then sends one new message on that thread. The second turn must finish with a single JSON `result` string.
+4. Reopen to check the result. The desktop reads T3 again. Only the references and phase are saved locally. If discovery fails, restore the original T3 service and select **Check again**.
+
+Keep this thread exclusive to Axiom. The [CLI implementation](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/cli/thread.ts) can deliver a message to an outstanding native question. It has no atomic send conditioned on a turn or request ID. Axiom refuses a known pending request and directs you to T3. An external writer acting between inspection and submission can still change the destination turn. Unrelated or ambiguous responses cannot qualify as a result.
+
+The desktop polls at two-second intervals for up to 30 inspections. Reads time out after five seconds, start and send after 30 seconds. Each stream is limited to 64 KiB except for project history. The v0.1.16 CLI collects every page and offers no server-side title filter or cursor. Axiom caps project list output at 4 MiB and parses it off the UI executor. A larger history can block launch or recovery without a receipt. Inspect the original project in T3 if this happens. Axiom never acts on a partial list.
+
+**Check thread** only reads the original thread, or finds a unique launch title within the project after a lost receipt. The matching user message must carry the original operation marker. The returned thread ID may be a bare UUID or an `mcp:`-prefixed UUID. Turn IDs remain opaque.
+
+- A timeout, missing thread, malformed CLI report, conflicting active run or missing marker keeps the operation unresolved. If a command never reached T3 and no evidence appears, this preview cannot safely retry or abandon it.
+- A verified inactive failed or interrupted turn ends the run. A completed turn with a matching assistant message but invalid protocol output also ends the run. Each reply must contain exactly one nonempty string under the expected key. Extra or duplicate fields fail validation.
+- A model rejection allows a fresh user request only when the CLI reports the known rejection and the original project has no matching thread. No other model is selected automatically.
+
+### Clarification evidence
+
+The following matrix covers [#5](https://github.com/SteoXX/Axiom/issues/5). Support refers to the tested Axiom route. The [synthetic transcript](../crates/providers/tests/fixtures/clarification-0.1.16.json) and [offline recovery tests](../crates/infrastructure/tests/clarification.rs) exercise failure cases independently of live checks.
+
+The first successful trial used [a9d6254](https://github.com/SteoXX/Axiom/commit/a9d6254926e2ad9a6417124141fe805ddfc0ccbb), Ubuntu 26.04.1 x64, WebKitGTK under Xvfb, T3 0.1.16 and Codex CLI 0.177.1. A previous trial at [56ebcca](https://github.com/SteoXX/Axiom/commit/56ebcca2196f87025dcd0522048950764f457435) requested a model absent from that provider and created no Axiom thread. One separate CLI probe established the pre-existing thread count.
+
+| T3 version / OS | Operation | Public interface | Status | Evidence and limits |
+| --- | --- | --- | --- | --- |
+| 0.1.16 / Ubuntu x64 | Start and inspect a local thread | `thread start`, `thread show --json` | Supported | One new Axiom thread. The WebView displayed the question in Italian |
+| 0.1.16 / Ubuntu x64 | Ask and answer once | `thread send`, `thread show --json` | Supported | Two distinct turns on the original thread, one request, one question, one answer and a result reflecting that answer. No pending requests |
+| 0.1.16 / Ubuntu x64 | Check original thread after desktop exit | `thread show --json` | Supported | Closed Axiom, stopped T3 and reopened Axiom in English. Same ID, waiting state and dispatch disabled. Restarted T3 and recovered the original question via **Check again** |
+| 0.1.16 / Ubuntu x64 | Lost receipts and ambiguous delivery | `thread list --project`, `thread show --json` | Unverified | Simulated loss after both effects. Restart after each and double Enter produced one start and one send. No live fault injection |
+| 0.1.16 / all | Native questions and approvals | Host CLI | Unsupported | No question body or conditional answer in this route. Use T3 |
+| 0.1.16 / all | Stop, resume, worktree ownership, usage and quota | Host CLI adapter | Unsupported | Axiom requests no worktree and does not infer billing, quota or cancellation |
+| 0.1.16 / all | External MCP launch, wait, read and pending requests | [T3 MCP](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/outside-agents.md) | Unverified | Documented separately. No MCP session exercised |
+| 0.1.16 / all | Linked targets and reconnect | Host CLI adapter | Unsupported | Separate [linked qualification](https://github.com/SteoXX/Axiom/issues/6) through T3 only |
+| 0.1.16 / Windows x64, macOS arm64 | Local clarification | Host CLI | Unverified | Offline native tests only |
+| Other versions / all | Local clarification | Host CLI | Unsupported | Version gate before dispatch |
+
+In the first successful trial the journal advanced through Launching → Asking → Waiting → Sending → Finishing → Completed. SQLite integrity passed. After a second desktop restart the completed result reappeared in Italian at 520 px with no new turn. The original window was 1,060 px wide. The disposable Git project remained clean and unchanged. A separate simulated WebView run also verified rapid keyboard input.
+
+The final live run on [5c78cf0](https://github.com/SteoXX/Axiom/commit/5c78cf040872c09a9048d2295045c5efbd7f5284) used the same Ubuntu setup. The operator closed Axiom and stopped T3 while waiting, reopened offline, restarted T3 and used **Check again** in Italian at 1,060 px. One new authorized thread had two turns and exactly one answer marker. The result reflected the chosen value. A subsequent restart in English at 520 px restored the same thread ID and result. The journal recorded six transitions and passed its integrity check. Git remained clean.
 
 ## T3 integration spike
 

@@ -10,7 +10,6 @@ pub struct Messages {
     pub code: &'static str,
     pub name: &'static str,
     pub projects: &'static str,
-    pub empty: &'static str,
     pub checking: &'static str,
     pub fix_path: &'static str,
     pub setup: &'static str,
@@ -20,6 +19,17 @@ pub struct Messages {
     pub controls: &'static str,
     pub retry: &'static str,
     pub close: &'static str,
+    pub local_project: &'static str,
+    pub effort: &'static str,
+    pub contacting: &'static str,
+    pub send: &'static str,
+    pub project_id: &'static str,
+    pub access_warning: &'static str,
+    pub start: &'static str,
+    pub inspect: &'static str,
+    pub request: &'static str,
+    pub decision: &'static str,
+    pub result: &'static str,
 }
 
 impl Language {
@@ -37,7 +47,7 @@ impl Language {
         }
     }
 
-    fn translated(self, english: &'static str, italian: &'static str) -> &'static str {
+    pub fn translated(self, english: &'static str, italian: &'static str) -> &'static str {
         match self {
             Self::English => english,
             Self::Italian => italian,
@@ -46,6 +56,10 @@ impl Language {
 
     pub fn error(self, error: DiscoveryError) -> &'static str {
         match error {
+            DiscoveryError::Denied => self.translated(
+                "Permission denied. Check CLI permissions.",
+                "Accesso negato. Verifica i permessi della CLI.",
+            ),
             DiscoveryError::Missing => self.translated("CLI not found", "CLI non trovata"),
             DiscoveryError::InvalidPath => {
                 self.translated("Invalid CLI path", "Percorso CLI non valido")
@@ -96,8 +110,19 @@ impl Language {
                 code: "en",
                 name: "English",
                 projects: "Projects",
-                empty: "No projects yet",
                 close: "Close Axiom",
+                local_project: "Local project",
+                effort: "Medium effort",
+                contacting: "Contacting T3…",
+                send: "Send answer",
+                project_id: "T3 project ID (UUID)",
+                access_warning: "T3 may run with full access. Use only an isolated disposable project. Check Codex billing in T3.",
+                start: "Start thread",
+                inspect: "Check thread",
+                request: "Request",
+                decision: "Clarification",
+                result: "Result",
+
                 checking: "Checking local installation…",
                 fix_path: "Set AXIOM_T3_PATH to the absolute path of the t3 command or remove it to search PATH, then restart Axiom.",
                 setup: "In T3 Code, add the t3 command to PATH under Settings → About, then restart Axiom.",
@@ -111,8 +136,19 @@ impl Language {
                 code: "it",
                 name: "Italiano",
                 projects: "Progetti",
-                empty: "Nessun progetto",
                 close: "Chiudi Axiom",
+                local_project: "Progetto locale",
+                effort: "Impegno medio",
+                contacting: "Connessione a T3…",
+                send: "Invia risposta",
+                project_id: "ID progetto T3 (UUID)",
+                access_warning: "T3 può avere accesso completo. Usa solo un progetto di prova isolato. Verifica i costi di Codex in T3.",
+                start: "Avvia thread",
+                inspect: "Verifica thread",
+                request: "Richiesta",
+                decision: "Chiarimento",
+                result: "Risultato",
+
                 checking: "Verifica dell’installazione locale…",
                 fix_path: "Imposta AXIOM_T3_PATH sul percorso assoluto del comando t3 o rimuovilo per cercare nel PATH, poi riavvia Axiom.",
                 setup: "In T3 Code, aggiungi il comando t3 al PATH da Impostazioni → Informazioni, poi riavvia Axiom.",
@@ -122,6 +158,83 @@ impl Language {
                 controls: "Comandi CLI con output JSON",
                 retry: "Verifica di nuovo",
             },
+        }
+    }
+}
+
+impl Language {
+    pub fn phase(self, phase: axiom_engine::clarification::Phase) -> &'static str {
+        use axiom_engine::clarification::Phase::*;
+        match phase {
+            Rejected => self.translated(
+                "Launch rejected. Check model access.",
+                "Avvio rifiutato. Verifica l’accesso al modello.",
+            ),
+            InvalidReply => self.translated(
+                "Turn completed with an invalid reply. Review it in T3.",
+                "Turno concluso con risposta non valida. Controllala in T3.",
+            ),
+            Launching => self.translated("Launch unconfirmed", "Avvio da confermare"),
+            Asking => self.translated("Preparing a question", "Preparazione della domanda"),
+            Waiting => self.translated("Waiting for your answer", "In attesa della tua risposta"),
+            Sending => self.translated("Answer unconfirmed", "Invio da confermare"),
+            Finishing => self.translated("Processing your answer", "Elaborazione della risposta"),
+            Completed => self.translated("Completed", "Completato"),
+            Failed => self.translated(
+                "Run failed. Check Codex in T3.",
+                "Esecuzione non riuscita. Verifica Codex in T3.",
+            ),
+            Interrupted => self.translated("Interrupted", "Interrotto"),
+        }
+    }
+
+    pub fn problem(self, error: axiom_engine::clarification::Error) -> &'static str {
+        use axiom_engine::clarification::Error::*;
+        match error {
+            Storage => self.translated(
+                "Cannot read or save local state. Check storage and restart.",
+                "Impossibile leggere o salvare i dati locali. Verifica lo spazio e riavvia.",
+            ),
+            NewerSchema => self.translated(
+                "This profile requires a newer Axiom.",
+                "Questo profilo richiede una versione più recente di Axiom.",
+            ),
+            InvalidInput => self.translated(
+                "Check the project ID and text.",
+                "Controlla l’ID progetto e il testo.",
+            ),
+            Stale => self.translated(
+                "The thread changed. Check it again.",
+                "Il thread è cambiato. Verificalo di nuovo.",
+            ),
+            Denied => self.error(DiscoveryError::Denied),
+            ModelUnavailable => self.translated("The selected model is unavailable. Check Codex models in T3.", "Modello non disponibile. Controlla i modelli Codex in T3."),
+            HistoryTooLarge => self.translated("Cannot read the project history. Check the original thread in T3.", "Impossibile leggere la cronologia del progetto. Controlla il thread originale in T3."),
+            ProjectAmbiguous => self.translated("Cannot verify the project ID. Use a T3 launcher outside registered projects.", "Impossibile verificare l’ID progetto. Usa un eseguibile T3 esterno ai progetti registrati."),
+            Unavailable => self.translated(
+                "Check local T3 0.1.16 and Codex availability.",
+                "Verifica la disponibilità di T3 locale 0.1.16 e Codex.",
+            ),
+            Missing => self.translated(
+                "Project or thread missing. Check the original T3 profile.",
+                "Progetto o thread assente. Verifica il profilo T3 originale.",
+            ),
+            Timeout => self.translated(
+                "Timed out. Check the original thread.",
+                "Tempo scaduto. Verifica il thread originale.",
+            ),
+            Uncertain => self.translated(
+                "Outcome unknown. Check the original thread.",
+                "Esito incerto. Verifica il thread originale.",
+            ),
+            NativeRequest => self.translated(
+                "Handle pending work in T3, then check again.",
+                "Gestisci le attività in sospeso in T3, poi verifica di nuovo.",
+            ),
+            Unexpected => self.translated(
+                "Unexpected response. Inspect the thread in T3.",
+                "Risposta inattesa. Controlla il thread in T3.",
+            ),
         }
     }
 }

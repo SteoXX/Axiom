@@ -15,7 +15,7 @@ sudo apt-get install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-d
 
 ## Workspace checks
 
-Run `cargo test --locked -p axiom-engine` first. The integration test queries a fresh workspace and expects zero projects. This package has no dependencies and needs no desktop libraries, display, database or credentials.
+Run `cargo test --locked -p axiom-engine` first. The integration test queries a fresh workspace and expects zero projects. It needs no desktop libraries, display, database or credentials.
 
 Run the full checks from the repository root with the desktop dependencies installed. The tests do not open a window.
 
@@ -31,7 +31,7 @@ Use Nextest for parallel suites once installed and retain doctest coverage separ
 
 ## Native CI
 
-The [native workflow](../.github/workflows/native.yml) runs formatting, Clippy, locked tests and a locked build on Ubuntu 24.04 x64, Windows Server 2025 x64 and macOS 15 arm64. It runs on pull requests and pushes to `main` with read-only repository access. The smoke step opens the built desktop in the runner's graphical session (Xvfb on Ubuntu). It requires a nonzero layout rectangle from the empty workspace heading in the WebView, matching WebView metadata and missing-CLI setup guidance before and after a language switch, the expected OS and CPU architecture, and a clean exit within 30 seconds. The smoke script sets `AXIOM_T3_PATH` to an absent file in a temporary directory, so no installed T3 is queried. It prints captured desktop output in the job log.
+The [native workflow](../.github/workflows/native.yml) runs formatting, Clippy, locked tests and a locked build on Ubuntu 24.04 x64, Windows Server 2025 x64 and macOS 15 arm64. It runs on pull requests and pushes to `main` with read-only repository access. The smoke step opens the built desktop in the runner's graphical session (Xvfb on Ubuntu). It requires a nonzero layout rectangle from the clarification heading in the WebView, matching WebView metadata and missing-CLI setup guidance before and after a language switch, the expected OS and CPU architecture, and a clean exit within 30 seconds. The smoke script uses an isolated `AXIOM_DATA_DIR` and sets `AXIOM_T3_PATH` to an absent file in a temporary directory, so no installed T3 is queried. It prints captured desktop output in the job log.
 
 To reproduce after building, use the commands below. On Linux, install `xvfb` and `xauth` or run from an existing graphical session without `xvfb-run`.
 
@@ -51,13 +51,21 @@ The automated launch exercises layout, metadata and shutdown. Use the manual che
 ## Manual desktop smoke check
 
 1. Build with `cargo build --workspace --locked`. From a graphical session, run `cargo run --offline --locked -p axiom-desktop`. To check runtime isolation, launch the built executable from an empty directory in a fresh user profile with external networking disconnected. Keep loopback available for Dioxus Desktop's local WebView connection. Cargo's `--offline` flag only affects dependency access.
-2. Expect zero projects. With no T3 CLI installed, expect inline setup guidance without a blocking prompt. Inspect the [English window](images/shell-en.png) and [Italian window with keyboard focus](images/shell-it.png). The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
+2. Expect zero projects. With no T3 CLI installed, expect inline setup guidance without a blocking prompt. At a wide width, look for Request → Clarification → Result beside the inspector. At compact widths it becomes a list above the inspector. The request editor works offline and **Start thread** stays disabled. The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
 3. Tab to the language button and press Enter. Check the translated text, switch away from the window and return. Confirm focus remains visible. Repeat at a narrow width and 200% display scale. Discovery uses static text without animations, including with reduced motion enabled.
 4. Tab to **Close Axiom** or **Chiudi Axiom** and press Enter. Expect the process to exit with status 0. Repeat with the native window close control.
 
 ## Discovery checks
 
 Run `cargo test --locked -p axiom-providers` for the [synthetic transcript](../crates/providers/tests/fixtures/t3-0.1.16.json), missing executable, Unicode path, unsupported command, timeout and malformed output cases. A launcher fixture uses Python 3 to verify that cancelling a discovery task stops its sleeping subprocess. These checks do not require a T3 installation or desktop libraries. Use the [live procedure](PROVIDERS.md#local-discovery) separately.
+
+## Local clarification checks
+
+The [wide English inspector](images/clarification-en.png) at 1,140 px and [compact Italian editor with keyboard focus](images/clarification-it.png) at 536 px show the WebView on [5c78cf0](https://github.com/SteoXX/Axiom/commit/5c78cf040872c09a9048d2295045c5efbd7f5284) with synthetic data. Changing the fixture question and rechecking cleared the draft and disabled submission. Rapid typing and keyboard checks passed.
+
+- Run `cargo test --locked -p axiom-providers -p axiom-infrastructure`. The [v0.1.16 fixture](../crates/providers/tests/fixtures/clarification-0.1.16.json) exercises structured replies, mismatched identities and turns, native input, interrupted and failed runs. The [temporary database tests](../crates/infrastructure/tests/clarification.rs) exercise racing submissions, timeouts, model rejection, missing threads and reattachment after losing both acknowledgements. The backup test copies a closed profile to a fresh directory and checks the pending answer cannot be replayed. These checks are offline.
+- For a live check, follow [local clarification](PROVIDERS.md#local-clarification) in an isolated profile. Record the SHA, OS, CLI and provider versions. Check one start, one send and two completed turns on one thread. Record whether the question and result reappear after separate restarts. Verify the result reflects the answer. Do not publish the messages, profile paths, account details or thread IDs.
+- For a simulated UI check, use a test launcher as `AXIOM_T3_PATH` and a temporary absolute `AXIOM_DATA_DIR`. Return synthetic reports and hide acknowledgements after recording the launch and answer separately. Close and reopen the desktop after each. Check the original thread is restored without another dispatch. Draft an answer, recheck the thread and verify the editor is blank with submission disabled. Test Enter twice, paste, rapid typing, the language switch and keyboard focus at wide and compact widths.
 
 ## Deterministic suite
 
