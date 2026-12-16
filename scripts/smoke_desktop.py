@@ -3,12 +3,29 @@
 import argparse
 import os
 import platform
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 
 
 TIMEOUT_SECONDS = 30
+
+
+def redact_paths(output, workdir):
+    paths = (
+        (Path(workdir), "<smoke-dir>"),
+        (Path(__file__).absolute().parent.parent, "<checkout>"),
+        (Path.home(), "<home>"),
+    )
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    for path, replacement in paths:
+        for location in {path, path.resolve()}:
+            native = str(location)
+            spellings = {native, location.as_posix(), native.replace("\\", "\\\\")}
+            pattern = "|".join(re.escape(spelling) for spelling in spellings)
+            output = re.sub(pattern, replacement, output, flags=flags)
+    return output
 
 
 def main():
@@ -26,7 +43,7 @@ def main():
             result = subprocess.run(
                 [args.executable.resolve()],
                 cwd=workdir,
-                env={**os.environ, "AXIOM_DESKTOP_SMOKE": "1", "RUST_BACKTRACE": "1"},
+                env={**os.environ, "AXIOM_DESKTOP_SMOKE": "1"},
                 stdin=subprocess.DEVNULL,
                 stdout=logs,
                 stderr=subprocess.STDOUT,
@@ -35,11 +52,11 @@ def main():
         except subprocess.TimeoutExpired:
             raise SystemExit(f"Desktop did not exit within {TIMEOUT_SECONDS} seconds") from None
         except OSError as error:
-            raise SystemExit(f"Could not launch the desktop: {error}") from None
+            raise SystemExit(f"Could not launch the desktop: {error.strerror}") from None
         finally:
             logs.seek(0)
             output = logs.read().decode("utf-8", errors="replace")
-            print(output, end="", flush=True)
+            print(redact_paths(output, workdir), end="", flush=True)
         if result.returncode != 0:
             raise SystemExit(f"Desktop exited with status {result.returncode}")
         marker = f"AXIOM_SMOKE_RENDERED {args.platform} "
