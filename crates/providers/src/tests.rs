@@ -82,7 +82,12 @@ async fn unsupported_and_unverified_controls_cannot_dispatch() {
 #[tokio::test]
 async fn missing_or_broken_replies_never_claim_success() {
     let mut cli = Transcript::current();
-    for output in [json!("not json"), Value::Null, json!({"wrong":true})] {
+    for output in [
+        json!("not json"),
+        Value::Null,
+        json!({"wrong":true}),
+        json!([{"error":"offline"}]),
+    ] {
         cli.0["status --json"] = output.clone();
         cli.0[CHECK] = output;
         let result = discover(&cli).await.unwrap();
@@ -115,4 +120,24 @@ async fn reachability_diagnostics_are_specific_to_the_observed_version() {
     cli.0["--version"] = json!("t3 v0.2.0");
     cli.0.as_object_mut().unwrap().remove(CHECK);
     assert_eq!(discover(&cli).await.unwrap().server, Readiness::Unverified);
+}
+
+#[tokio::test]
+async fn wrap_lines_cannot_advertise_json_wait_or_project_scope() {
+    let mut cli = Transcript::current();
+    cli.0["status --help"] =
+        json!("USAGE\n  t3 status [flags]\nFLAGS\n  --text   Incompatible with\n           --json");
+    cli.0["thread start --help"] = json!(
+        "USAGE\n  t3 thread start [flags]\nFLAGS\n  --json   Does not support\n           --wait"
+    );
+    cli.0["thread list --help"] = json!(
+        "USAGE\n  t3 thread list [flags]\nFLAGS\n  --json   Does not support\n           --project"
+    );
+    cli.0.as_object_mut().unwrap().remove("status --json");
+    cli.0.as_object_mut().unwrap().remove(CHECK);
+    let result = discover(&cli).await.unwrap();
+    assert_eq!(result.support(Status), Unsupported);
+    assert_eq!(result.support(StartAndWait), Unsupported);
+    assert_eq!(result.support(List), Supported);
+    assert_eq!(result.server, Readiness::Unverified);
 }

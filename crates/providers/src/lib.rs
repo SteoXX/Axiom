@@ -125,6 +125,10 @@ fn section<'a>(help: &'a str, heading: &str) -> Option<Vec<&'a str>> {
     lines.find(|line| line.trim() == heading)?;
     let names = lines
         .take_while(|line| line.starts_with(' '))
+        // T3's declarations are in column three. More deeply indented lines
+        // continue a description and can themselves begin with an option.
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| !line.starts_with(char::is_whitespace))
         .filter_map(|line| line.split_whitespace().next())
         .collect::<Vec<_>>();
     (!names.is_empty()).then_some(names)
@@ -162,9 +166,10 @@ async fn server_readiness(cli: &impl Probe) -> Readiness {
         .run(&["thread", "list", "--project", NIL_PROJECT, "--json"])
         .await
     {
+        // No real threads are expected for the nil project. A non-empty
+        // response, including an array of errors, has unknown semantics.
         Ok(Reply::Success(text))
-            if serde_json::from_str::<Vec<Value>>(&text)
-                .is_ok_and(|events| events.iter().all(Value::is_object)) =>
+            if serde_json::from_str::<Vec<Value>>(&text).is_ok_and(|events| events.is_empty()) =>
         {
             Readiness::Ready
         }

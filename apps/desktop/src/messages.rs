@@ -12,6 +12,7 @@ pub struct Messages {
     pub projects: &'static str,
     pub empty: &'static str,
     pub checking: &'static str,
+    pub fix_path: &'static str,
     pub setup: &'static str,
     pub start_server: &'static str,
     pub provider: &'static str,
@@ -46,10 +47,9 @@ impl Language {
     pub fn error(self, error: DiscoveryError) -> &'static str {
         match error {
             DiscoveryError::Missing => self.translated("CLI not found", "CLI non trovata"),
-            DiscoveryError::InvalidPath => self.translated(
-                "AXIOM_T3_PATH must be absolute",
-                "AXIOM_T3_PATH deve essere assoluto",
-            ),
+            DiscoveryError::InvalidPath => {
+                self.translated("Invalid CLI path", "Percorso CLI non valido")
+            }
             DiscoveryError::Timeout => {
                 self.translated("Check timed out", "Tempo di verifica scaduto")
             }
@@ -99,6 +99,7 @@ impl Language {
                 empty: "No projects yet",
                 close: "Close Axiom",
                 checking: "Checking local installation…",
+                fix_path: "Set AXIOM_T3_PATH to the absolute path of the t3 command or remove it to search PATH, then restart Axiom.",
                 setup: "In T3 Code, add the t3 command to PATH under Settings → About, then restart Axiom.",
                 start_server: "Open T3 Code on this computer and check again.",
                 provider: "Provider readiness",
@@ -113,6 +114,7 @@ impl Language {
                 empty: "Nessun progetto",
                 close: "Chiudi Axiom",
                 checking: "Verifica dell’installazione locale…",
+                fix_path: "Imposta AXIOM_T3_PATH sul percorso assoluto del comando t3 o rimuovilo per cercare nel PATH, poi riavvia Axiom.",
                 setup: "In T3 Code, aggiungi il comando t3 al PATH da Impostazioni → Informazioni, poi riavvia Axiom.",
                 start_server: "Apri T3 Code su questo computer e ripeti la verifica.",
                 provider: "Disponibilità del provider",

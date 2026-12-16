@@ -1,5 +1,5 @@
 use crate::messages::Language;
-use axiom_engine::provider::{Discover, Operation, Readiness};
+use axiom_engine::provider::{Discover, DiscoveryError, Operation, Readiness};
 use axiom_providers::T3;
 use dioxus::prelude::*;
 
@@ -33,7 +33,13 @@ pub fn DiscoveryPanel(language: Language) -> Element {
                     },
                     Some(Err(error)) => rsx! {
                         span { " · {language.error(*error)}" }
-                        p { id: "t3-setup", "{messages.setup}" }
+                        p { id: "t3-setup",
+                            if *error == DiscoveryError::InvalidPath {
+                                "{messages.fix_path}"
+                            } else {
+                                "{messages.setup}"
+                            }
+                        }
                     },
                     None => rsx! { span { " · {messages.checking}" } },
                 }

@@ -52,12 +52,12 @@ The automated launch exercises layout, metadata and shutdown. Use the manual che
 
 1. Build with `cargo build --workspace --locked`. From a graphical session, run `cargo run --offline --locked -p axiom-desktop`. To check runtime isolation, launch the built executable from an empty directory in a fresh user profile with external networking disconnected. Keep loopback available for Dioxus Desktop's local WebView connection. Cargo's `--offline` flag only affects dependency access.
 2. Expect zero projects. With no T3 CLI installed, expect inline setup guidance without a blocking prompt. Inspect the [English window](images/shell-en.png) and [Italian window with keyboard focus](images/shell-it.png). The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
-3. Tab to the language button and press Enter. Check the translated text, switch away from the window and return. Confirm focus remains visible. Repeat at a narrow width and 200% display scale.
+3. Tab to the language button and press Enter. Check the translated text, switch away from the window and return. Confirm focus remains visible. Repeat at a narrow width and 200% display scale. Discovery uses static text without animations, including with reduced motion enabled.
 4. Tab to **Close Axiom** or **Chiudi Axiom** and press Enter. Expect the process to exit with status 0. Repeat with the native window close control.
 
 ## Discovery checks
 
-Run `cargo test --locked -p axiom-providers` for the [synthetic transcript](../crates/providers/tests/fixtures/t3-0.1.16.json), missing executable, Unicode path, unsupported command, timeout and malformed output cases. These checks do not require a T3 installation or desktop libraries. Use the [live procedure](PROVIDERS.md#local-discovery) separately.
+Run `cargo test --locked -p axiom-providers` for the [synthetic transcript](../crates/providers/tests/fixtures/t3-0.1.16.json), missing executable, Unicode path, unsupported command, timeout and malformed output cases. A launcher fixture uses Python 3 to verify that cancelling a discovery task stops its sleeping subprocess. These checks do not require a T3 installation or desktop libraries. Use the [live procedure](PROVIDERS.md#local-discovery) separately.
 
 ## Deterministic suite
 

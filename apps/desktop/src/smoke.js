@@ -21,7 +21,7 @@ async function verifySetup(language) {
     const expected = language === "it" ? "riavvia Axiom" : "restart Axiom";
     for (let attempt = 0; attempt < 60; attempt++) {
         const setup = shell.querySelector("#t3-setup");
-        if (setup?.textContent.includes(expected) && setup.getBoundingClientRect().height > 0) {
+        if (setup?.textContent.includes(expected) && setup.textContent.includes("AXIOM_T3_PATH") && setup.getBoundingClientRect().height > 0) {
             return;
         }
         await new Promise(resolve => setTimeout(resolve, 50));

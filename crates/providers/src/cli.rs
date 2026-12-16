@@ -1,5 +1,6 @@
 use super::{Probe, Reply};
 use axiom_engine::provider::DiscoveryError;
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::{
     env,
     ffi::OsStr,
@@ -14,6 +15,7 @@ use tokio::{
 };
 
 const MAX_BYTES: u64 = 64 * 1024;
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Discover the local launcher only. No shell command strings or project paths.
@@ -31,6 +33,20 @@ pub(super) async fn locate() -> Result<PathBuf, DiscoveryError> {
     .map_err(|_| DiscoveryError::Launch)?
 }
 
+fn is_launcher(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
 fn resolve(
     explicit: Option<&OsStr>,
     path: Option<&OsStr>,
@@ -38,12 +54,10 @@ fn resolve(
 ) -> Result<PathBuf, DiscoveryError> {
     if let Some(value) = explicit {
         let path = Path::new(value);
-        return if !path.is_absolute() {
-            Err(DiscoveryError::InvalidPath)
-        } else if path.is_file() {
+        return if path.is_absolute() && is_launcher(path) {
             Ok(path.to_owned())
         } else {
-            Err(DiscoveryError::Missing)
+            Err(DiscoveryError::InvalidPath)
         };
     }
 
@@ -59,7 +73,7 @@ fn resolve(
         .chain(home.map(|home| home.join(".local").join("bin")))
         .filter(|dir| dir.is_absolute())
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_launcher(candidate))
         .ok_or(DiscoveryError::Missing)
 }
 
@@ -75,6 +89,18 @@ async fn read_pipe(pipe: impl AsyncRead + Unpin) -> Result<Vec<u8>, DiscoveryErr
     Ok(bytes)
 }
 
+// KillOnDrop covers the Windows job and the immediate child. On Unix,
+// cancellation must also signal the entire group before dropping the handle.
+struct ProbeChild(Box<dyn ChildWrapper>);
+
+impl Drop for ProbeChild {
+    fn drop(&mut self) {
+        if self.0.id().is_some() {
+            let _ = self.0.start_kill();
+        }
+    }
+}
+
 impl Probe for PathBuf {
     async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {
         let path = self;
@@ -87,16 +113,28 @@ impl Probe for PathBuf {
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .env("NO_COLOR", "1")
-            .kill_on_drop(true);
+            .env("DO_NOT_TRACK", "1");
+        let mut command = CommandWrap::from(command);
+        command.wrap(KillOnDrop);
+        #[cfg(unix)]
+        command.wrap(process_wrap::tokio::ProcessGroup::leader());
         #[cfg(windows)]
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        command
+            .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
+            .wrap(process_wrap::tokio::JobObject);
 
-        let mut child = command.spawn().map_err(|_| DiscoveryError::Launch)?;
-        let stdout = child.stdout.take().ok_or(DiscoveryError::Launch)?;
-        let stderr = child.stderr.take().ok_or(DiscoveryError::Launch)?;
-        let result = timeout(PROBE_TIMEOUT, async {
+        let mut child = ProbeChild(command.spawn().map_err(|_| DiscoveryError::Launch)?);
+        let stdout = child.0.stdout().take().ok_or(DiscoveryError::Launch)?;
+        let stderr = child.0.stderr().take().ok_or(DiscoveryError::Launch)?;
+        // The first invocation of the npm launcher can be substantially slower.
+        let deadline = if args == ["--version"] {
+            VERSION_TIMEOUT
+        } else {
+            PROBE_TIMEOUT
+        };
+        let result = timeout(deadline, async {
             let (output, error) = tokio::try_join!(read_pipe(stdout), read_pipe(stderr))?;
-            let status = child.wait().await.map_err(|_| DiscoveryError::Failed)?;
+            let status = child.0.wait().await.map_err(|_| DiscoveryError::Failed)?;
             if status.success() {
                 Ok(Reply::Success(
                     String::from_utf8(output).map_err(|_| DiscoveryError::InvalidOutput)?,
@@ -109,8 +147,9 @@ impl Probe for PathBuf {
         })
         .await
         .unwrap_or(Err(DiscoveryError::Timeout));
-        if result.is_err() {
-            let _ = child.kill().await;
+        if result.is_err() && child.0.id().is_some() {
+            let _ = child.0.start_kill();
+            let _ = timeout(Duration::from_secs(1), child.0.wait()).await;
         }
         result
     }
@@ -157,11 +196,67 @@ mod tests {
         );
         assert_eq!(
             resolve(Some(bin.join("missing").as_os_str()), Some(&path), None),
-            Err(DiscoveryError::Missing)
+            Err(DiscoveryError::InvalidPath)
         );
         assert!(
             matches!(cli.run(&["--version"]).await, Ok(Reply::Success(version)) if version.trim() == "t3 v0.1.16")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_executable_file_cannot_shadow_the_next_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let other = root.path().join("bin");
+        fs::create_dir(&other).unwrap();
+        let first = root.path().join("t3");
+        let second = other.join("t3");
+        fs::write(&first, "").unwrap();
+        fs::write(&second, "").unwrap();
+        fs::set_permissions(&second, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = env::join_paths([root.path(), &other]).unwrap();
+        assert_eq!(resolve(None, Some(&path), None).unwrap(), second);
+        assert_eq!(
+            resolve(Some(first.as_os_str()), Some(&path), None),
+            Err(DiscoveryError::InvalidPath)
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_launcher_stops_its_sleeping_child() {
+        let root = tempfile::tempdir().unwrap();
+        let cli = root
+            .path()
+            .join(if cfg!(windows) { "t3.cmd" } else { "t3" });
+        // Use the Python runtime required by native smoke checks. Keep the
+        // launcher alive to ensure cancellation must also reach a grandchild.
+        let script =
+            "import time; open('started','w').close(); time.sleep(1); open('leaked','w').close()";
+        #[cfg(windows)]
+        fs::write(&cli, format!("@echo off\r\npython -c \"{script}\"\r\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(
+                &cli,
+                format!("#!/bin/sh\npython3 -c \"{script}\"\nexit $?\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let task = tokio::spawn(async move { cli.run(&["--version"]).await });
+        timeout(Duration::from_secs(10), async {
+            while !root.path().join("started").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("launcher must start its child");
+        task.abort();
+        assert!(matches!(task.await, Err(error) if error.is_cancelled()));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(!root.path().join("leaked").exists());
     }
 
     #[tokio::test]
