@@ -38,7 +38,7 @@ The live checks below used Ubuntu x64 with npm `t3@0.1.16` and an isolated profi
 | Local server | `thread list --project 00000000-0000-0000-0000-000000000000 --json` distinguished no server from an unmatched project on a running server | Use a launcher outside registered project trees because T3 also treats the nil ID as a relative path. Only the two observed v0.1.16 diagnostics and an empty JSON array are recognized. Other versions skip this probe |
 | Thread controls | [CLI help](images/discovery-en.png) advertises JSON for start, send, show, list and configure, plus wait for start and send | No thread launched or modified. See [#5](https://github.com/SteoXX/Axiom/issues/5) |
 | Provider readiness | Unverified with and without a server | This CLI exposes no provider health check. Verify the provider in T3 Code |
-| Stop, resume, usage, linked execution | Unsupported by this adapter and rejected before dispatch | Other T3 interfaces remain untested. Linked work requires connected T3 under [ADR 002](adr/002-t3-only-remote.md) and [#6](https://github.com/SteoXX/Axiom/issues/6) |
+| Stop, resume, usage, linked execution | Unsupported by this adapter and rejected before dispatch | For live in-thread delegation see [linked evidence](LINKED.md). Linked work requires connected T3 under [ADR 002](adr/002-t3-only-remote.md) and [#6](https://github.com/SteoXX/Axiom/issues/6) |
 
 ## Local clarification
 
@@ -88,7 +88,7 @@ Use **Linked environments → Check links** to ask T3 to check its existing link
 
 Only a confirmed offline server prompts the operator to start T3. The linked check reports permission denial, timeout, malformed output, unverified server state, unverified CLI support and known unsupported controls separately. A failed check discards the previous list and all handoff advice.
 
-Choose an ID explicitly. A refresh keeps the selection by ID, even on failure. Switching to **Local project** or closing the window clears the selection. This view shows the last known local project and phase without local execution controls. An unsent local answer survives the view switch in memory for the same revision. Rechecking the thread still clears it. A reachable link with more than read-only access shows instructions for delegation inside T3. The snapshot grants no permissions and may go stale. Recheck identity, grants and project in T3. See the [evidence and owner runbook](LINKED.md) for the outstanding live checks.
+Choose an ID explicitly. A refresh keeps the selection by ID, even on failure. Switching to **Local project** or closing the window clears the selection. This view shows the last known local project and phase without local execution controls. An unsent local answer survives the view switch in memory for the same revision. Rechecking the thread still clears it. A reachable link with more than read-only access shows instructions for delegation inside T3. The snapshot grants no permissions and may go stale. Recheck identity, grants and project in T3. See the [evidence and owner runbook](LINKED.md) for the Ubuntu to macOS trials, permission limits and unverified cases.
 
 ## T3 integration spike
 
