@@ -13,8 +13,6 @@ sudo apt-get update
 sudo apt-get install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev
 ```
 
-Windows and macOS native verification is pending [#2](https://github.com/SteoXX/Axiom/issues/2).
-
 ## Workspace checks
 
 Run `cargo test --locked -p axiom-engine` first. The integration test queries a fresh workspace and expects zero projects. This package has no dependencies and needs no desktop libraries, display, database or credentials.
@@ -31,7 +29,26 @@ python3 scripts/check_docs.py
 
 Use Nextest for parallel suites once installed and retain doctest coverage separately. Tests that require live accounts must be explicit, isolated and excluded from routine PR jobs.
 
-## Desktop smoke check
+## Native CI
+
+The [native workflow](../.github/workflows/native.yml) runs formatting, Clippy, locked tests and a locked build on Ubuntu 24.04 x64, Windows Server 2025 x64 and macOS 15 arm64. It runs on pull requests and pushes to `main` with read-only repository access. The smoke step opens the built desktop in the runner's graphical session (Xvfb on Ubuntu). It requires a nonzero layout rectangle from the empty workspace heading in the WebView, matching WebView metadata before and after a language switch, the expected OS and CPU architecture, and a clean exit within 30 seconds. It prints captured desktop output in the job log.
+
+To reproduce after building, use the commands below. On Linux, install `xvfb` and `xauth` or run from an existing graphical session without `xvfb-run`.
+
+```text
+# Ubuntu x64
+xvfb-run -a python3 scripts/smoke_desktop.py target/debug/axiom-desktop linux/x86_64
+
+# Windows x64
+python scripts/smoke_desktop.py target/debug/axiom-desktop.exe windows/x86_64
+
+# macOS arm64
+python3 scripts/smoke_desktop.py target/debug/axiom-desktop macos/aarch64
+```
+
+The automated launch exercises layout, metadata and shutdown. Use the manual checks below for the translated copy, keyboard and window controls, display scaling and offline isolation.
+
+## Manual desktop smoke check
 
 1. Build with `cargo build --workspace --locked`. From a graphical session, run `cargo run --offline --locked -p axiom-desktop`. To check runtime isolation, launch the built executable from an empty directory in a fresh user profile with external networking disconnected. Keep loopback available for Dioxus Desktop's local WebView connection. Cargo's `--offline` flag only affects dependency access.
 2. Expect zero projects and no setup prompt. Inspect the [English window](images/shell-en.png) and [Italian window with keyboard focus](images/shell-it.png). The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
