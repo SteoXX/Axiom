@@ -80,7 +80,9 @@ pub type Inventory = BTreeMap<EnvironmentId, Link>;
 pub enum LinkError {
     Discovery(DiscoveryError),
     Unsupported,
-    ServerUnavailable,
+    Unverified,
+    ServerOffline,
+    ServerUnverified,
 }
 
 impl From<DiscoveryError> for LinkError {

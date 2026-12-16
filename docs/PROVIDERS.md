@@ -86,7 +86,9 @@ The final live run on [5c78cf0](https://github.com/SteoXX/Axiom/commit/5c78cf040
 
 Use **Linked environments → Check links** to ask T3 to check its existing links. The [adapter](../crates/providers/src/linked.rs) rechecks CLI 0.1.16, JSON support and local server readiness before running `t3 environment list --json`. The [T3 summary](https://github.com/pingdotgg/t3code/blob/v0.1.16/packages/contracts/src/peerLink.ts) is reduced to an exact environment ID, status and access mode. Axiom accepts only canonical non-nil UUIDs and rejects an ambiguous or malformed list. Labels, URLs and errors from peers are discarded.
 
-Choose an ID explicitly. A refresh keeps the selection by ID, even on failure. Switching to **Local project** or closing the window clears the selection. This view has no local execution controls. A reachable link with more than read-only access shows instructions for delegation inside T3. The snapshot grants no permissions and may go stale. Recheck identity, grants and project in T3. See the [evidence and owner runbook](LINKED.md) for the outstanding live checks.
+Only a confirmed offline server prompts the operator to start T3. The linked check reports permission denial, timeout, malformed output, unverified server state, unverified CLI support and known unsupported controls separately. A failed check discards the previous list and all handoff advice.
+
+Choose an ID explicitly. A refresh keeps the selection by ID, even on failure. Switching to **Local project** or closing the window clears the selection. This view shows the last known local project and phase without local execution controls. An unsent local answer survives the view switch in memory for the same revision. Rechecking the thread still clears it. A reachable link with more than read-only access shows instructions for delegation inside T3. The snapshot grants no permissions and may go stale. Recheck identity, grants and project in T3. See the [evidence and owner runbook](LINKED.md) for the outstanding live checks.
 
 ## T3 integration spike
 

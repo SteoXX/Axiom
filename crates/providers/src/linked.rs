@@ -1,5 +1,5 @@
 //! Read a single snapshot on explicit request. T3 owns contact with linked hosts.
-use super::{Probe, Reply, T3, cli, flags, server_readiness, version};
+use super::{Probe, T3, cli, command_output, flags, server_readiness, version};
 use axiom_engine::{
     linked::{Access, EnvironmentId, Inventory, Link, LinkError, LinkedEnvironments, Status},
     provider::{DiscoveryError, Readiness, Support},
@@ -25,19 +25,19 @@ pub(super) async fn inventory(cli: &impl Probe) -> Result<Inventory, LinkError> 
     if version(cli).await?.to_string() != "0.1.16" {
         return Err(LinkError::Unsupported);
     }
-    let Reply::Success(help) = cli.run(&["environment", "list", "--help"]).await? else {
-        return Err(LinkError::Unsupported);
-    };
-    if flags(&help, "environment list", &["--json"]) != Support::Supported {
-        return Err(LinkError::Unsupported);
+    let help = command_output(cli.run(&["environment", "list", "--help"]).await?)?;
+    match flags(&help, "environment list", &["--json"]) {
+        Support::Supported => (),
+        Support::Unsupported => return Err(LinkError::Unsupported),
+        Support::Unverified => return Err(LinkError::Unverified),
     }
     // The CLI can list links even when its local server is down.
-    if server_readiness(cli).await != Readiness::Ready {
-        return Err(LinkError::ServerUnavailable);
+    match server_readiness(cli).await? {
+        Readiness::Ready => (),
+        Readiness::NotReady => return Err(LinkError::ServerOffline),
+        Readiness::Unverified => return Err(LinkError::ServerUnverified),
     }
-    let Reply::Success(json) = cli.run(&["environment", "list", "--json"]).await? else {
-        return Err(DiscoveryError::Failed.into());
-    };
+    let json = command_output(cli.run(&["environment", "list", "--json"]).await?)?;
     let entries: Vec<Summary> =
         serde_json::from_str(&json).map_err(|_| DiscoveryError::InvalidOutput)?;
     let mut links = Inventory::new();

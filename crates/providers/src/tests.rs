@@ -205,23 +205,53 @@ mod linked {
     async fn no_inventory_without_qualified_connected_t3() {
         let mut cli = fixture();
         cli.0.as_object_mut().unwrap().remove(LIST);
-        for diagnostic in [
-            "No running T3 Code server uses test. Start T3 Code, then retry.",
-            "Permission denied",
+        for (response, expected) in [
+            (
+                json!({"stderr": "No running T3 Code server uses test. Start T3 Code, then retry."}),
+                LinkError::ServerOffline,
+            ),
+            (
+                json!({"stderr":"Permission denied"}),
+                DiscoveryError::Denied.into(),
+            ),
+            (
+                json!({"stderr":"unrecognized diagnostic"}),
+                LinkError::ServerUnverified,
+            ),
+            (json!([{"error": "offline"}]), LinkError::ServerUnverified),
+            (json!("not JSON"), DiscoveryError::InvalidOutput.into()),
+            (Value::Null, DiscoveryError::Timeout.into()),
         ] {
-            cli.0[CHECK] = json!({"stderr":diagnostic});
-            assert!(matches!(
-                inventory(&cli).await,
-                Err(LinkError::ServerUnavailable)
-            ));
+            cli.0[CHECK] = response;
+            assert_eq!(inventory(&cli).await.err(), Some(expected));
         }
         cli.0.as_object_mut().unwrap().remove(CHECK);
-        cli.0["environment list --help"] = json!("FLAGS\n  --json");
-        assert!(matches!(inventory(&cli).await, Err(LinkError::Unsupported)));
-        cli.0
-            .as_object_mut()
-            .unwrap()
-            .remove("environment list --help");
+        const HELP: &str = "environment list --help";
+        for (response, expected) in [
+            (
+                json!("USAGE\n  t3 environment list [flags]\nFLAGS\n  --text"),
+                LinkError::Unsupported,
+            ),
+            (json!("FLAGS\n  --json"), LinkError::Unverified),
+            (
+                json!({"stderr":"Permission denied"}),
+                DiscoveryError::Denied.into(),
+            ),
+            (
+                json!({"stderr":"unrecognized diagnostic"}),
+                DiscoveryError::Failed.into(),
+            ),
+            (Value::Null, DiscoveryError::Timeout.into()),
+        ] {
+            cli.0[HELP] = response;
+            assert_eq!(inventory(&cli).await.err(), Some(expected));
+        }
+        cli.0.as_object_mut().unwrap().remove(HELP);
+        cli.0["--version"] = json!({"stderr":"Permission denied"});
+        assert_eq!(
+            inventory(&cli).await.err(),
+            Some(DiscoveryError::Denied.into())
+        );
         cli.0["--version"] = json!("t3 v0.2.0");
         assert!(matches!(inventory(&cli).await, Err(LinkError::Unsupported)));
     }
@@ -249,7 +279,7 @@ mod linked {
         cli.0[LIST] = json!({"stderr": "Permission denied"});
         assert!(matches!(
             inventory(&cli).await,
-            Err(LinkError::Discovery(DiscoveryError::Failed))
+            Err(LinkError::Discovery(DiscoveryError::Denied))
         ));
     }
 

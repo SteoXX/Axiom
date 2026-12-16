@@ -1,6 +1,6 @@
 use crate::{
     discovery::{DiscoveryPanel, Report},
-    linked::LinkedPanel,
+    linked::{LinkedPanel, Targets},
     messages::Language,
     smoke_test_heading,
 };
@@ -24,6 +24,7 @@ struct View {
 #[derive(Default)]
 struct AnswerDraft {
     generation: u64,
+    revision: Option<i64>,
     text: String,
 }
 
@@ -31,13 +32,27 @@ impl AnswerDraft {
     // Drop both the text and the DOM control before every inspection.
     // Ignore late input from an editor for a previous decision.
     fn reset(&mut self) {
-        self.generation += 1;
+        self.detach();
+        self.revision = None;
         self.text.clear();
     }
 
-    fn edit(&mut self, generation: u64, text: String) {
+    fn detach(&mut self) {
+        self.generation += 1;
+    }
+
+    fn edit(&mut self, generation: u64, revision: i64, text: String) {
         if self.generation == generation {
+            self.revision = Some(revision);
             self.text = text;
+        }
+    }
+
+    fn for_revision(&self, revision: i64) -> &str {
+        if self.revision == Some(revision) {
+            &self.text
+        } else {
+            ""
         }
     }
 }
@@ -60,9 +75,9 @@ fn launcher(discovery: Report) -> Option<LocalCli> {
     discovery.read().as_ref()?.as_ref().ok()?.1.clone()
 }
 
-fn begin(mut view: Signal<View>, target: Signal<Target>, discovery: Report, action: Action) {
+fn begin(mut view: Signal<View>, targets: Signal<Targets>, discovery: Report, action: Action) {
     // Recheck the live target even for queued events from the local editor.
-    let Some(cli) = target.peek().local_adapter(|| launcher(discovery)) else {
+    let Some(cli) = targets.peek().target.local_adapter(|| launcher(discovery)) else {
         return;
     };
     if view.peek().busy {
@@ -147,13 +162,13 @@ async fn drive(
 pub fn Canvas(language: Language) -> Element {
     let discovery = use_resource(|| async { T3.local().await });
     let view = use_signal(View::default);
-    let mut target = use_signal(Target::default);
+    let mut targets = use_signal(Targets::default);
     let mut project = use_signal(String::new);
     let mut brief = use_signal(String::new);
     let mut answer = use_signal(AnswerDraft::default);
     let mut inspect = move || {
         answer.write().reset();
-        begin(view, target, discovery, Action::Inspect);
+        begin(view, targets, discovery, Action::Inspect);
     };
     use_effect(move || {
         if discovery.read().is_some() {
@@ -162,18 +177,20 @@ pub fn Canvas(language: Language) -> Element {
     });
     let data = view.read();
     let labels = language.messages();
-    let local = target() == Target::Local;
+    let local = targets.read().target == Target::Local;
+    let run = data.run.as_ref();
+    let phase = run.map(|run| run.phase);
     let tabs = rsx! {
         nav {
-            button { id: "local", aria_pressed: local, onclick: move |_| target.set(Target::Local),
+            button { id: "local", aria_pressed: local, onclick: move |_| targets.set(Targets::default()),
                 "{labels.local_project}"
             }
             button { id: "linked", aria_pressed: !local,
                 disabled: data.busy || discovery.read().is_none(),
                 onclick: move |_| {
-                    if *target.peek() == Target::Local && !view.peek().busy {
-                        answer.write().reset();
-                        target.set(Target::Linked(None));
+                    if targets.peek().target == Target::Local && !view.peek().busy {
+                        answer.write().detach();
+                        targets.set(Targets::linked());
                     }
                 },
                 "{labels.linked}"
@@ -181,14 +198,25 @@ pub fn Canvas(language: Language) -> Element {
         }
     };
     if !local {
-        return rsx! { {tabs} LinkedPanel { language, target } };
+        return rsx! {
+            {tabs}
+            if let Some(run) = run {
+                aside { role: "status",
+                    div {
+                        strong { "{labels.local_project} · {language.phase(run.phase)}" }
+                        p { "{run.project}" }
+                    }
+                }
+            }
+            LinkedPanel { language, targets }
+        };
     }
-    let run = data.run.as_ref();
-    let phase = run.map(|run| run.phase);
     let offline = launcher(discovery).is_none();
     let disabled =
         data.busy || offline || matches!(data.error, Some(Error::NewerSchema | Error::Storage));
+    let revision = run.map_or(0, |run| run.revision);
     let generation = answer.read().generation;
+    let draft = answer.read();
     let model = Profile::MODEL;
     let step = match phase {
         None | Some(Phase::Launching | Phase::Asking | Phase::Rejected) => 0,
@@ -237,13 +265,14 @@ pub fn Canvas(language: Language) -> Element {
                     if phase == Some(Phase::Waiting) {
                         label { key: "{generation}", r#for: "answer", id: "question", "{text}" }
                         textarea { id: "answer", rows: 3, disabled,
-                            oninput: move |event| answer.write().edit(generation, event.value()) }
-                        button { class: "primary", id: "send", disabled: disabled || !valid_input(&answer.read().text),
+                            initial_value: "{draft.for_revision(revision)}",
+                            oninput: move |event| answer.write().edit(generation, revision, event.value()) }
+                        button { class: "primary", id: "send", disabled: disabled || !valid_input(draft.for_revision(revision)),
                             onclick: move |_| {
                                 if generation == answer.peek().generation {
-                                    let text = answer.peek().text.clone();
+                                    let text = answer.peek().for_revision(revision).to_owned();
                                     answer.write().reset();
-                                    begin(view, target, discovery, Action::Answer(text));
+                                    begin(view, targets, discovery, Action::Answer(text));
                                 }
                             },
                             "{labels.send}"
@@ -261,7 +290,7 @@ pub fn Canvas(language: Language) -> Element {
                     button { class: "primary", id: "start",
                         disabled: disabled || ProjectId::parse(&project()).is_err() || !valid_input(&brief()),
                         onclick: move |_| {
-                            begin(view, target, discovery, Action::Start(project(), brief()));
+                            begin(view, targets, discovery, Action::Start(project(), brief()));
                         },
                         "{labels.start}"
                     }
@@ -283,16 +312,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn leaving_the_local_editor_preserves_only_the_current_revision() {
+        let mut answer = AnswerDraft::default();
+        let initial = answer.generation;
+        answer.edit(initial, 7, "unsent".into());
+        answer.detach();
+        answer.edit(initial, 7, "late edit".into());
+        assert_eq!(answer.for_revision(7), "unsent");
+        assert_eq!(answer.for_revision(8), "");
+        answer.reset();
+        assert_eq!(answer.for_revision(7), "");
+    }
+
+    #[test]
     fn reinspection_discards_drafts_and_late_edits_from_the_old_question() {
         let mut answer = AnswerDraft::default();
         let initial = answer.generation;
-        answer.edit(initial, "draft".into());
+        answer.edit(initial, 7, "draft".into());
         assert!(valid_input(&answer.text));
         answer.reset();
         assert_ne!(initial, answer.generation);
-        answer.edit(initial, "late input".into());
+        answer.edit(initial, 7, "late input".into());
         assert!(!valid_input(&answer.text));
-        answer.edit(answer.generation, "new".into());
+        answer.edit(answer.generation, 8, "new".into());
         assert_eq!(answer.text, "new");
     }
 }

@@ -279,12 +279,25 @@ impl Language {
 impl Language {
     pub fn link_error(self, error: LinkError) -> &'static str {
         match error {
+            LinkError::Discovery(DiscoveryError::Denied) => self.translated(
+                "Permission denied. Check CLI and T3 access.",
+                "Accesso negato. Verifica i permessi della CLI e di T3.",
+            ),
+            LinkError::Discovery(DiscoveryError::Failed) => self.translated(
+                "T3 link check failed.",
+                "Verifica dei collegamenti T3 non riuscita.",
+            ),
             LinkError::Discovery(error) => self.error(error),
             LinkError::Unsupported => self.translated(
                 "Requires T3 Code 0.1.16 with JSON link listing.",
                 "È richiesto T3 Code 0.1.16 con elenco dei collegamenti in JSON.",
             ),
-            LinkError::ServerUnavailable => self.messages().start_server,
+            LinkError::Unverified => self.translated(
+                "Could not verify JSON link listing in T3.",
+                "Impossibile verificare il supporto per l’elenco dei collegamenti T3 in JSON.",
+            ),
+            LinkError::ServerOffline => self.messages().start_server,
+            LinkError::ServerUnverified => self.server(Readiness::Unverified),
         }
     }
 
@@ -311,7 +324,38 @@ impl Language {
 
 #[cfg(test)]
 mod tests {
-    use super::Language;
+    use super::*;
+
+    #[test]
+    fn only_confirmed_offline_links_suggest_starting_t3_in_both_languages() {
+        let errors = [
+            LinkError::ServerOffline,
+            LinkError::ServerUnverified,
+            LinkError::Unsupported,
+            LinkError::Unverified,
+            LinkError::Discovery(DiscoveryError::Failed),
+            LinkError::Discovery(DiscoveryError::Denied),
+            LinkError::Discovery(DiscoveryError::Timeout),
+            LinkError::Discovery(DiscoveryError::InvalidOutput),
+        ];
+        for language in [Language::English, Language::Italian] {
+            let messages = errors.map(|error| language.link_error(error));
+            assert_eq!(messages[0], language.messages().start_server);
+            assert_eq!(
+                messages
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                errors.len()
+            );
+            for error in errors {
+                assert_ne!(
+                    language.link_error(error),
+                    language.other().link_error(error)
+                );
+            }
+        }
+    }
 
     #[test]
     fn recognizes_italian_and_falls_back_to_english() {

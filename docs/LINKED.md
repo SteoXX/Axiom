@@ -16,9 +16,11 @@
 
 ## Reproduce the offline controls
 
-Run `cargo test --locked -p axiom-providers linked` and the [desktop smoke test](TESTING.md#native-ci). The [synthetic transcript](../crates/providers/tests/fixtures/links-0.1.16.json) permits only version, help, nil-project server check and link listing. An unexpected command fails the test. The direct case exercises the shared local adapter gate. Concrete direct providers await M9.
+Run `cargo test --locked -p axiom-providers linked`, `cargo test --locked -p axiom-desktop` and the [desktop smoke test](TESTING.md#native-ci). The [synthetic transcript](../crates/providers/tests/fixtures/links-0.1.16.json) permits only version, help, nil-project server check and link listing. An unexpected command fails the test. The direct case exercises the shared local adapter gate. Concrete direct providers await M9.
 
 With a disposable launcher, count every operation. Use Tab and Enter to select **Linked environments**, then **Check links** and one ID. Change language and recheck after loss of the server, denial, a read-only link, expiry, an empty list, an ID collision and a reordered recovery. Expect the same selected ID, no stale handoff instructions during failure, and zero local starts, sends, direct adapter acquisitions or linked launches. Missing CLI must leave the page unavailable. Only returning to **Local project** restores local controls.
+
+Return the exact synthetic diagnostic `Permission denied` during the server probe or listing. Expect access guidance in English and Italian. Compare a timeout, invalid JSON, unrecognized command help and a confirmed stopped server. Only the last should prompt startup. With a waiting local question, draft an answer, switch to linked mode and check that the project and phase remain visible without the draft. Return to the local view and verify the draft is intact. Rechecking the question must clear it and disable submission.
 
 ## Owner runbook for two real machines
 
