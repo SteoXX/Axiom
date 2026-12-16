@@ -2,6 +2,8 @@
 
 mod messages;
 
+use std::env::{self, consts};
+
 use axiom_engine::{Engine, WorkspaceSnapshot};
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, LogicalSize, WindowBuilder, launch};
@@ -53,7 +55,7 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
                         "aria-hidden": "true",
                         path { d: "M3 32V8a4 4 0 0 1 4-4h11l6 6h17a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4ZM3 17h42" }
                     }
-                    h1 { "{messages.empty}" }
+                    h1 { onmounted: smoke_test_heading, "{messages.empty}" }
                 }
                 button {
                     onclick: |_| dioxus_desktop::window().close(),
@@ -62,4 +64,26 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
             }
         }
     }
+}
+
+// Query the real WebView for the empty workspace heading before closing its window.
+async fn smoke_test_heading(_: Event<MountedData>) {
+    if !env::var_os("AXIOM_DESKTOP_SMOKE").is_some_and(|value| value == "1") {
+        return;
+    }
+
+    match document::eval(include_str!("smoke.js"))
+        .join::<String>()
+        .await
+    {
+        Ok(details) => {
+            println!(
+                "AXIOM_SMOKE_RENDERED {}/{} {details}",
+                consts::OS,
+                consts::ARCH
+            );
+        }
+        Err(error) => eprintln!("Could not query the desktop WebView: {error}"),
+    }
+    dioxus_desktop::window().close();
 }
