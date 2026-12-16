@@ -10,7 +10,7 @@ Choose an open issue from the [dependency map](docs/ROADMAP.md). Check its live 
 - Include effective limits, adapter version and candidate commit where relevant. Report untested systems explicitly. Do not publish private paths, raw conversations or credentials.
 - Update the linked specification when behavior changes. Discuss changes to remote execution, billing, release gates or persistence in a short [ADR](docs/adr/README.md).
 
-Run `python3 scripts/check_docs.py` to check local links in tracked Markdown files. Start with [the test plan](docs/TESTING.md). The initial repository is a specification. Issue #1 establishes the build commands and prerequisite versions. Issue #2 turns those checks into native CI.
+Run `python3 scripts/check_docs.py` to check local links in tracked Markdown files. Start with [the test plan](docs/TESTING.md). Use the pinned toolchain and committed lockfile. [Issue #2](https://github.com/SteoXX/Axiom/issues/2) tracks native CI.
 
 ## Review standard
 
