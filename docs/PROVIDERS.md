@@ -38,7 +38,7 @@ The live checks below used Ubuntu x64 with npm `t3@0.1.16` and an isolated profi
 | Local server | `thread list --project 00000000-0000-0000-0000-000000000000 --json` distinguished no server from an unmatched project on a running server | Use a launcher outside registered project trees because T3 also treats the nil ID as a relative path. Only the two observed v0.1.16 diagnostics and an empty JSON array are recognized. Other versions skip this probe |
 | Thread controls | [CLI help](images/discovery-en.png) advertises JSON for start, send, show, list and configure, plus wait for start and send | No thread launched or modified. See [#5](https://github.com/SteoXX/Axiom/issues/5) |
 | Provider readiness | Unverified with and without a server | This CLI exposes no provider health check. Verify the provider in T3 Code |
-| Stop, resume, usage, linked execution | Unsupported by this adapter and rejected before dispatch | Other T3 interfaces remain untested. Linked work requires connected T3 under [ADR 002](adr/002-t3-only-remote.md) and [#6](https://github.com/SteoXX/Axiom/issues/6) |
+| Stop, resume, usage, linked execution | Unsupported by this adapter and rejected before dispatch | For live in-thread delegation see [linked evidence](LINKED.md). Linked work requires connected T3 under [ADR 002](adr/002-t3-only-remote.md) and [#6](https://github.com/SteoXX/Axiom/issues/6) |
 
 ## Local clarification
 
@@ -81,6 +81,14 @@ The first successful trial used [a9d6254](https://github.com/SteoXX/Axiom/commit
 In the first successful trial the journal advanced through Launching → Asking → Waiting → Sending → Finishing → Completed. SQLite integrity passed. After a second desktop restart the completed result reappeared in Italian at 520 px with no new turn. The original window was 1,060 px wide. The disposable Git project remained clean and unchanged. A separate simulated WebView run also verified rapid keyboard input.
 
 The final live run on [5c78cf0](https://github.com/SteoXX/Axiom/commit/5c78cf040872c09a9048d2295045c5efbd7f5284) used the same Ubuntu setup. The operator closed Axiom and stopped T3 while waiting, reopened offline, restarted T3 and used **Check again** in Italian at 1,060 px. One new authorized thread had two turns and exactly one answer marker. The result reflected the chosen value. A subsequent restart in English at 520 px restored the same thread ID and result. The journal recorded six transitions and passed its integrity check. Git remained clean.
+
+## Linked environments
+
+Use **Linked environments → Check links** to ask T3 to check its existing links. The [adapter](../crates/providers/src/linked.rs) rechecks CLI 0.1.16, JSON support and local server readiness before running `t3 environment list --json`. The [T3 summary](https://github.com/pingdotgg/t3code/blob/v0.1.16/packages/contracts/src/peerLink.ts) is reduced to an exact environment ID, status and access mode. Axiom accepts only canonical non-nil UUIDs and rejects an ambiguous or malformed list. Labels, URLs and errors from peers are discarded.
+
+Only a confirmed offline server prompts the operator to start T3. The linked check reports permission denial, timeout, malformed output, unverified server state, unverified CLI support and known unsupported controls separately. A failed check discards the previous list and all handoff advice.
+
+Choose an ID explicitly. A refresh keeps the selection by ID, even on failure. Switching to **Local project** or closing the window clears the selection. This view shows the last known local project and phase without local execution controls. An unsent local answer survives the view switch in memory for the same revision. Rechecking the thread still clears it. A reachable link with more than read-only access shows instructions for delegation inside T3. The snapshot grants no permissions and may go stale. Recheck identity, grants and project in T3. See the [evidence and owner runbook](LINKED.md) for the Ubuntu to macOS trials, permission limits and unverified cases.
 
 ## T3 integration spike
 

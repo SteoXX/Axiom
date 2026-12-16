@@ -2,6 +2,7 @@
 
 mod canvas;
 mod discovery;
+mod linked;
 mod messages;
 
 use std::env::{self, consts};

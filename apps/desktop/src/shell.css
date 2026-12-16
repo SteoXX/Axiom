@@ -170,3 +170,28 @@ input, textarea {
   li + li { margin-top: 0.25rem; }
   li + li::before { display: none; }
 }
+
+nav {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 1.5rem;
+  border-bottom: 1px solid #303339;
+}
+
+button[aria-pressed="true"] { border-color: #88b9ff; color: #88b9ff; }
+
+.links {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(22rem, 39%);
+  overflow-wrap: anywhere;
+}
+
+.links section:first-child { padding: 1.5rem; }
+.links p { max-width: 55ch; }
+.link { text-align: start; width: 100%; margin-bottom: 0.65rem; }
+.link span { display: block; font-size: 0.875rem; }
+@media (max-width: 760px) {
+  .links { grid-template-columns: minmax(0, 1fr); }
+}

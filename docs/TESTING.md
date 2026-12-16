@@ -67,6 +67,10 @@ The [wide English inspector](images/clarification-en.png) at 1,140 px and [compa
 - For a live check, follow [local clarification](PROVIDERS.md#local-clarification) in an isolated profile. Record the SHA, OS, CLI and provider versions. Check one start, one send and two completed turns on one thread. Record whether the question and result reappear after separate restarts. Verify the result reflects the answer. Do not publish the messages, profile paths, account details or thread IDs.
 - For a simulated UI check, use a test launcher as `AXIOM_T3_PATH` and a temporary absolute `AXIOM_DATA_DIR`. Return synthetic reports and hide acknowledgements after recording the launch and answer separately. Close and reopen the desktop after each. Check the original thread is restored without another dispatch. Draft an answer, recheck the thread and verify the editor is blank with submission disabled. Test Enter twice, paste, rapid typing, the language switch and keyboard focus at wide and compact widths.
 
+## Linked environments
+
+The native smoke test also checks that a missing launcher leaves the linked view unavailable in both languages with no local thread controls. Follow the [linked environment checks](LINKED.md) for synthetic selection, the real two-machine procedure and outstanding gates.
+
 ## Deterministic suite
 
 | Boundary | Positive case | Failure to induce |

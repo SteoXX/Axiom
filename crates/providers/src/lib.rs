@@ -1,6 +1,7 @@
 //! Local T3 Code discovery through the public host CLI.
 
 mod cli;
+mod linked;
 pub use cli::T3;
 
 use axiom_engine::provider::{Discover, Discovery, DiscoveryError, Operation, Readiness, Support};
@@ -24,18 +25,28 @@ trait Probe {
     async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError>;
 }
 
+fn command_output(reply: Reply) -> Result<String, DiscoveryError> {
+    match reply {
+        Reply::Success(text) => Ok(text),
+        Reply::Failure(error) if error.trim() == "Permission denied" => Err(DiscoveryError::Denied),
+        Reply::Failure(_) => Err(DiscoveryError::Failed),
+    }
+}
+
+async fn version(cli: &impl Probe) -> Result<Version, DiscoveryError> {
+    let version = command_output(cli.run(&["--version"]).await?)?;
+    version
+        .trim()
+        .strip_prefix("t3 v")
+        .and_then(|v| Version::parse(v).ok())
+        .ok_or(DiscoveryError::InvalidOutput)
+}
+
 async fn discover(cli: &impl Probe) -> Result<Discovery, DiscoveryError> {
     use Operation::*;
     use Support::*;
 
-    let Reply::Success(version) = cli.run(&["--version"]).await? else {
-        return Err(DiscoveryError::Failed);
-    };
-    let version = version
-        .trim()
-        .strip_prefix("t3 v")
-        .and_then(|v| Version::parse(v).ok())
-        .ok_or(DiscoveryError::InvalidOutput)?;
+    let version = version(cli).await?;
     let mut result = Discovery {
         version: version.to_string(),
         server: Readiness::Unverified,
@@ -112,7 +123,7 @@ async fn discover(cli: &impl Probe) -> Result<Discovery, DiscoveryError> {
             && result.require(List).is_ok()
             && flags(&help, &command, &["--project"]) == Supported
         {
-            result.server = server_readiness(cli).await;
+            result.server = server_readiness(cli).await.unwrap_or(Readiness::Unverified);
         }
     }
     Ok(result)
@@ -168,32 +179,34 @@ fn project_missing(error: &str, identifier: &str) -> bool {
         )
 }
 
-async fn server_readiness(cli: &impl Probe) -> Readiness {
-    match cli
+async fn server_readiness(cli: &impl Probe) -> Result<Readiness, DiscoveryError> {
+    let reply = cli
         .run(&["thread", "list", "--project", NIL_PROJECT, "--json"])
-        .await
-    {
-        // No real threads are expected for the nil project. A non-empty
-        // response, including an array of errors, has unknown semantics.
-        Ok(Reply::Success(text))
-            if serde_json::from_str::<Vec<Value>>(&text).is_ok_and(|events| events.is_empty()) =>
+        .await?;
+    if let Reply::Failure(error) = &reply {
+        let error = error.trim();
+        if project_missing(error, NIL_PROJECT) {
+            return Ok(Readiness::Ready);
+        }
+        if error.starts_with("No running T3 Code server uses ")
+            && error.ends_with(". Start T3 Code, then retry.")
         {
-            Readiness::Ready
+            return Ok(Readiness::NotReady);
         }
-        Ok(Reply::Failure(error)) => {
-            let error = error.trim();
-            if project_missing(error, NIL_PROJECT) {
-                Readiness::Ready
-            } else if error.starts_with("No running T3 Code server uses ")
-                && error.ends_with(". Start T3 Code, then retry.")
-            {
-                Readiness::NotReady
-            } else {
-                Readiness::Unverified
-            }
-        }
-        _ => Readiness::Unverified,
     }
+    let text = match command_output(reply) {
+        Err(DiscoveryError::Failed) => return Ok(Readiness::Unverified),
+        result => result?,
+    };
+    // No real threads are expected for the nil project. A non-empty
+    // response, including an array of errors, has unknown semantics.
+    let events: Vec<Value> =
+        serde_json::from_str(&text).map_err(|_| DiscoveryError::InvalidOutput)?;
+    Ok(if events.is_empty() {
+        Readiness::Ready
+    } else {
+        Readiness::Unverified
+    })
 }
 
 #[cfg(test)]

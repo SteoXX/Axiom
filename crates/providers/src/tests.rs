@@ -141,3 +141,181 @@ async fn wrap_lines_cannot_advertise_json_wait_or_project_scope() {
     assert_eq!(result.support(List), Supported);
     assert_eq!(result.server, Readiness::Unverified);
 }
+
+mod linked {
+    use super::*;
+    use crate::linked::inventory;
+    use axiom_engine::linked::{Access, EnvironmentId, LinkError, Status, Target};
+
+    const LIST: &str = "environment list --json";
+
+    // Strict allowlist. Any launch, send, project inspection or other
+    // unexpected command panics in Transcript::run.
+    fn fixture() -> Transcript {
+        Transcript(
+            serde_json::from_str(include_str!("../tests/fixtures/links-0.1.16.json")).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn linked_selection_never_acquires_local_adapters_even_after_reconnect() {
+        let mut cli = fixture();
+        let initial = inventory(&cli).await.unwrap();
+        let id =
+            EnvironmentId::try_from("11111111-1111-4111-8111-111111111111".to_owned()).unwrap();
+        assert_eq!(initial.len(), 2);
+        assert!(initial[&id].status == Status::Reachable);
+        assert!(initial[&id].access == Access::ApprovalRequired);
+        assert!(initial[&id].can_suggest_handoff());
+
+        let target = Target::Linked(Some(id));
+        let mut acquisitions = 0;
+        for choice in [Target::Linked(None), target] {
+            for adapter in ["local T3", "direct"] {
+                assert!(
+                    choice
+                        .local_adapter(|| {
+                            acquisitions += 1;
+                            adapter
+                        })
+                        .is_none()
+                );
+            }
+        }
+        let mut entries = cli.0[LIST].take();
+        cli.0[LIST] = json!([]);
+        assert!(inventory(&cli).await.unwrap().is_empty());
+        cli.0[LIST] = json!([entries[1]]);
+        assert!(!inventory(&cli).await.unwrap().contains_key(&id));
+        cli.0[LIST] = Value::Null;
+        assert!(matches!(
+            inventory(&cli).await,
+            Err(LinkError::Discovery(DiscoveryError::Timeout))
+        ));
+        entries.as_array_mut().unwrap().reverse();
+        cli.0[LIST] = entries;
+        let restored = inventory(&cli).await.unwrap();
+        assert!(restored[&id] == initial[&id]);
+        assert!(target.local_adapter(|| acquisitions += 1).is_none());
+        assert_eq!(acquisitions, 0);
+        assert_eq!(Target::Local.local_adapter(|| "direct"), Some("direct"));
+    }
+
+    #[tokio::test]
+    async fn no_inventory_without_qualified_connected_t3() {
+        let mut cli = fixture();
+        cli.0.as_object_mut().unwrap().remove(LIST);
+        for (response, expected) in [
+            (
+                json!({"stderr": "No running T3 Code server uses test. Start T3 Code, then retry."}),
+                LinkError::ServerOffline,
+            ),
+            (
+                json!({"stderr":"Permission denied"}),
+                DiscoveryError::Denied.into(),
+            ),
+            (
+                json!({"stderr":"unrecognized diagnostic"}),
+                LinkError::ServerUnverified,
+            ),
+            (json!([{"error": "offline"}]), LinkError::ServerUnverified),
+            (json!("not JSON"), DiscoveryError::InvalidOutput.into()),
+            (Value::Null, DiscoveryError::Timeout.into()),
+        ] {
+            cli.0[CHECK] = response;
+            assert_eq!(inventory(&cli).await.err(), Some(expected));
+        }
+        cli.0.as_object_mut().unwrap().remove(CHECK);
+        const HELP: &str = "environment list --help";
+        for (response, expected) in [
+            (
+                json!("USAGE\n  t3 environment list [flags]\nFLAGS\n  --text"),
+                LinkError::Unsupported,
+            ),
+            (json!("FLAGS\n  --json"), LinkError::Unverified),
+            (
+                json!({"stderr":"Permission denied"}),
+                DiscoveryError::Denied.into(),
+            ),
+            (
+                json!({"stderr":"unrecognized diagnostic"}),
+                DiscoveryError::Failed.into(),
+            ),
+            (Value::Null, DiscoveryError::Timeout.into()),
+        ] {
+            cli.0[HELP] = response;
+            assert_eq!(inventory(&cli).await.err(), Some(expected));
+        }
+        cli.0.as_object_mut().unwrap().remove(HELP);
+        cli.0["--version"] = json!({"stderr":"Permission denied"});
+        assert_eq!(
+            inventory(&cli).await.err(),
+            Some(DiscoveryError::Denied.into())
+        );
+        cli.0["--version"] = json!("t3 v0.2.0");
+        assert!(matches!(inventory(&cli).await, Err(LinkError::Unsupported)));
+    }
+
+    #[tokio::test]
+    async fn absent_permissions_and_unavailable_links_never_suggest_delegation() {
+        let mut cli = fixture();
+        for access in [
+            "read-only",
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access",
+        ] {
+            for status in ["reachable", "unreachable", "expired"] {
+                cli.0[LIST][0]["access"] = json!(access);
+                cli.0[LIST][0]["status"] = json!(status);
+                let links = inventory(&cli).await.unwrap();
+                assert_eq!(
+                    links.values().any(|link| link.can_suggest_handoff()),
+                    status == "reachable" && access != "read-only"
+                );
+            }
+        }
+        cli.0[LIST] = json!({"stderr": "Permission denied"});
+        assert!(matches!(
+            inventory(&cli).await,
+            Err(LinkError::Discovery(DiscoveryError::Denied))
+        ));
+    }
+
+    #[tokio::test]
+    async fn reject_positional_link_even_among_valid_objects() {
+        let mut cli = fixture();
+        cli.0[LIST][1] = json!([
+            "22222222-2222-4222-8222-222222222222",
+            "reachable",
+            "full-access"
+        ]);
+        assert_eq!(
+            inventory(&cli).await.err(),
+            Some(DiscoveryError::InvalidOutput.into())
+        );
+    }
+
+    #[tokio::test]
+    async fn reject_entire_snapshot_on_ambiguous_identity_or_incomplete_access() {
+        let mut cli = fixture();
+        let original = cli.0[LIST][1].clone();
+        for (field, invalid) in [
+            ("environmentId", cli.0[LIST][0]["environmentId"].clone()),
+            ("environmentId", json!(NIL_PROJECT)),
+            ("environmentId", json!("private-marker")),
+            ("environmentId", json!("11111111111141118111111111111111")),
+            ("access", json!("new-mode")),
+            ("access", Value::Null),
+            ("status", json!("unknown")),
+        ] {
+            cli.0[LIST][1] = original.clone();
+            cli.0[LIST][1][field] = invalid;
+            assert!(matches!(
+                inventory(&cli).await,
+                Err(LinkError::Discovery(DiscoveryError::InvalidOutput))
+            ));
+        }
+    }
+}
