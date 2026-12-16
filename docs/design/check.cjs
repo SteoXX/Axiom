@@ -33,6 +33,9 @@ async function inspect(page, scene, width) {
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (scene === "pipeline") {
+        const it = (await at("html").getAttribute("lang")) === "it";
+        assert.equal(await at("#in").getAttribute("aria-label"), it ? "Ingrandisci" : "Zoom in");
+        assert.equal(await at("#out").getAttribute("aria-label"), it ? "Riduci" : "Zoom out");
         assert.equal(await at("#diagram button").count(), 6);
         assert.equal(await at("#list").getAttribute("aria-pressed"), String(width <= 750));
         await press("#graph");
@@ -72,16 +75,45 @@ async function inspect(page, scene, width) {
         assert(await at(".config button").isDisabled());
         assert(await at(".heading button").isEnabled());
     }
+    if (["interrupted", "failed"].includes(scene)) {
+        const warning = await at(".notice").innerText();
+        for (const link of [".summary", "nav a[aria-current]"]) {
+            await press(link);
+            assert.equal(new URL(page.url()).searchParams.get("scene"), scene);
+            assert.equal(await at(".notice").innerText(), warning);
+        }
+    }
     if (scene === "interrupted") {
         assert.equal(await at(".actions button:disabled").count(), 2);
         assert.match(await at(".notice").innerText(), /T-31.*T-32/);
         assert.match(await at("aside").innerText(), /Atlas · T3 Code/);
     }
     if (scene === "failed") assert.match(await at("aside").innerText(), /range.spec.ts · c791b1e/);
+    if (["approval", "stale"].includes(scene)) {
+        assert(await at(".answer summary").isVisible());
+        await press(".answer summary");
+        assert.match(await at(".answer details").innerText(), /R-081[\s\S]*reports[\s\S]*c8ef653/);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await press(".answer summary");
+    }
     if (scene === "approval") assert(await at(".answer .primary").isEnabled());
     if (scene === "stale") {
-        assert(await at(".answer .primary").isDisabled());
-        assert.match(await at(".notice").innerText(), /c8ef653 → 42bf2c9/);
+        async function expectExpired() {
+            assert(await at(".answer .primary").isDisabled());
+            assert(await at(".answer textarea").isDisabled());
+            assert.match(await at(".notice").innerText(), /c8ef653 → 42bf2c9/);
+        }
+        await expectExpired();
+        await press(".queue a[aria-current]");
+        await expectExpired();
+        await press(".queue a:first-child");
+        assert.match(await at(".answer code").innerText(), /R-084/);
+        assert(await at(".answer .primary").isEnabled());
+        await press(".queue a:last-child");
+        await expectExpired();
+        await press("#review");
+        await press('dialog a[href*="scene=approval"]');
+        assert(await at(".answer .primary").isEnabled());
     }
 }
 

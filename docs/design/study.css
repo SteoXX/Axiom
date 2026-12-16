@@ -623,6 +623,13 @@ dd {
   height: 83px;
   margin-block: 9px 20px;
 }
+.answer details {
+  margin-bottom: 14px;
+}
+.answer summary {
+  cursor: pointer;
+}
+.answer summary,
 .answer a {
   color: var(--accent);
   font-size: 14px;

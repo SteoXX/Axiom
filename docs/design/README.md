@@ -1,23 +1,23 @@
 # Axiom screen studies
 
-**[Issue #3](https://github.com/SteoXX/Axiom/issues/3) · [Product owner decision pending](../DESIGN.md)**
+**[A · Canvas approved](../DESIGN.md)** · The product owner selected the vertical graph and right-hand inspector in the M0 project coordination session on 2026-12-16. See the [decision on issue #3](https://github.com/SteoXX/Axiom/issues/3#issuecomment-7769613905) and [reviewed gallery at 16d3a0c](https://github.com/SteoXX/Axiom/blob/16d3a0c84c0d8727a412c68d022c3b874cf3dd11/docs/design/README.md). No further feedback or compact layout changes were requested. Ledger remains available for comparison.
 
-Open [index.html](index.html) locally in a browser. No server, account or build is needed. Open **Mockup A** or **Mockup B** to switch designs, change language or choose a scenario. The two designs share fictional Northstar data. All screens are independent snapshots. Navigating away discards edits. No action persists state, opens a repository, runs an agent or grants permission.
+Open [index.html](index.html) locally in a browser. No server, account or build is needed. Open **Mockup A** or **Mockup B** to switch designs, change language or choose a scenario. The two designs share fictional Northstar data. Choosing a scenario from the study menu starts a fresh snapshot. Navigating away discards edits. No action persists state, opens a repository, runs an agent or grants permission.
 
 ## Compare the primary screens
 
-| A · Canvas | B · Ledger |
+| A · Canvas (approved) | B · Ledger (comparison) |
 | --- | --- |
 | ![Canvas Overview with two decisions above the open runs](previews/a-overview.png) | ![Ledger Overview with a decision column beside the run list](previews/b-overview.png) |
 | ![Canvas New Request with a large brief and settings on the right](previews/a-new.png) | ![Ledger New Request with the routing summary on the left](previews/b-new.png) |
 | ![Canvas Pipeline with Frontend selected and its inspector on the right](previews/a-pipeline.png) | ![Ledger Pipeline with a horizontal fork and task details below](previews/b-pipeline.png) |
 | ![Canvas Inbox with two date picker previews and a queue on the left](previews/a-inbox.png) | ![Ledger Inbox with the question beside the options](previews/b-inbox.png) |
 
-Select an image to inspect the full-size capture. In both studies, Backend is working while Frontend waits for a decision. **View task** returns to the blocked branch. Review a proposed date picker or type another option. The separate export approval belongs to R-081. It cannot authorize merging.
+Select an image to inspect the full-size capture. In both studies, Backend is working while Frontend waits for a decision. **View task** returns to the blocked branch. Review a proposed date picker or type another option. The separate export approval belongs to R-081. Expand **View task · R-081** to see its scope, repository and original candidate. Approval cannot authorize merging.
 
 ## State gallery
 
-| Snapshot | A · Canvas | B · Ledger | Check |
+| Snapshot | A · Canvas (approved) | B · Ledger (comparison) | Check |
 | --- | --- | --- | --- |
 | First launch | [Empty](previews/a-empty.png) | [Empty](previews/b-empty.png) | Add a project before connecting a provider. |
 | Missing setup | [Offline](previews/a-offline.png) | [Offline](previews/b-offline.png) | T3 Code is offline. Draft editing remains available and planning is disabled. |
@@ -33,6 +33,8 @@ Select an image to inspect the full-size capture. In both studies, Backend is wo
 2. On Pipeline, tab to a task. Enter or Space selects it. Arrow keys move selection in dependency order. Home and End take you to the first and last tasks. The numbered graph and list share focusable buttons, accessible names, selection and a live inspector.
 3. Switch between Graph and List. Check that tasks 03 and 04 both follow 02 and that 05 requires both. Zoom and Fit apply to the graph. The compact layout starts in List at widths up to 760 CSS pixels for Canvas and 950 for Ledger.
 4. From Frontend, activate **Review decision**. Use arrow keys to compare options, Tab to enter text and activate **Send answer**. The study confirms that nothing was sent.
+5. Choose **Candidate changed**. Reopen R-081, switch to R-084 and return. The expired approval remains read-only. Choose **Awaiting approval** explicitly in the study menu to inspect the earlier snapshot.
+6. In **T3 disconnected** and **Check failed**, activate the R-084 header link and the current Pipeline navigation link. Both preserve the warning and run state.
 
 Other rail entries illustrate the future shell. The four named screens are linked. The status examples, run settings and file attachment are illustrative. No fonts or external assets are downloaded by the study.
 

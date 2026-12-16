@@ -1,20 +1,16 @@
 # Desktop interaction design
 
-**Status** · [Issue #3](https://github.com/SteoXX/Axiom/issues/3) is open for product owner review. Compare the [two screen studies and state gallery](design/README.md) before expanding the desktop UI.
+**Approved direction · A · Canvas**. Use a vertical pipeline graph with the task inspector on the right. See [the screen studies and state gallery](design/README.md).
 
 ## Product owner decision
 
-| Review item | Record |
-| --- | --- |
-| Product owner feedback | Pending. No feedback recorded yet. |
-| Approved direction | Pending. Neither study has been selected. |
-| Reviewed revision and source | Pending. Record the reviewed commit and link the owner’s decision here. |
+The product owner approved Canvas in the M0 project coordination session on 2026-12-16 after reviewing the [gallery at 16d3a0c](https://github.com/SteoXX/Axiom/blob/16d3a0c84c0d8727a412c68d022c3b874cf3dd11/docs/design/README.md). The [decision on issue #3](https://github.com/SteoXX/Axiom/issues/3#issuecomment-7769613905) calls for keeping the vertical graph and the right-hand inspector. No additional feedback or changes to the compact layout were requested.
 
-**A · Canvas** keeps the project rail and task inspector visible together. The graph reads top to bottom. This favors switching between a decision and its task, with less width available for parallel branches.
+**A · Canvas** keeps the project rail and task inspector visible together. The graph reads top to bottom. In compact windows, show the synchronized task list first and place the inspector below it.
 
-**B · Ledger** uses a compact rail and reads left to right. The task inspector spans the lower pane. This leaves more horizontal space for the graph, while tall windows are useful for keeping details in view. The inbox puts the two pending items above the options.
+**B · Ledger** remains available for comparison. Its graph reads left to right with the inspector below. The inbox puts the two pending items above the options.
 
-For review, follow the date filter from Overview to the pending Frontend decision, then inspect the Backend task in Pipeline. Which layout makes it easier to tell what can still run? Record a choice, any changes needed for compact windows and any elements to retain from the other study. Approval of a design does not qualify desktop behavior or provider support.
+The decision covers visual direction only. Desktop behavior and provider support require separate qualification.
 
 ## Visual language
 
@@ -37,7 +33,7 @@ Validate contrast, high scaling, reduced motion and keyboard focus on real devic
 
 The left rail switches between Overview, Projects, New Request, Runs, Pipeline, Inbox, Changes, Agents, Providers, Environments, Analytics and Settings. A command palette supports common actions without the mouse. Keep the active project, run state and waiting decision count visible.
 
-## Four screens to approve
+## Primary screens
 
 1. **Overview.** Surface decisions first, then active work and recent deliveries. Avoid empty decorative charts. An empty workspace offers a project setup action.
 2. **New Request.** Project and branch context, a large brief editor, criteria, attachments, suggested workflow, execution profile, autonomy and destination. Show billing and unresolved setup before launch.

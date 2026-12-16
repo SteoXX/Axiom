@@ -48,7 +48,7 @@ const paths = {
 const icon = (name, size = 17) =>
     `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
 const logo = `<svg aria-hidden="true" width="31" height="31" viewBox="0 0 32 32" fill="currentColor"><path d="M1 27L14 4h5L6 27zm9 0 5-9h6l-5 9zm8-14 3-5 10 19h-6z"/></svg>`;
-const url = (s = scene, b = ledger, lang = it) =>
+const snapshot = (s = scene, b = ledger, lang = it) =>
     `?design=${b ? "b" : "a"}&scene=${s}&lang=${lang ? "it" : "en"}`;
 const scenes = {
     overview: t("Overview", "Panoramica"),
@@ -76,9 +76,10 @@ const section =
 const empty = scene === "empty",
     lost = scene === "interrupted",
     failed = scene === "failed",
-    offline = scene === "offline",
-    stale = scene === "stale";
-const approvedScreen = scene === "approval" || stale;
+    offline = scene === "offline";
+const approvedScreen = scene === "approval" || scene === "stale";
+const expired = scene === "stale" || query.get("expired") === "1";
+const stale = approvedScreen && expired;
 const status = {
     active: t("Running", "In esecuzione"),
     done: t("Verified", "Verificato"),
@@ -87,11 +88,36 @@ const status = {
     offline: t("Interrupted", "Interrotto"),
     error: t("Failed", "Fallito"),
 };
-const count = stale ? 1 : 2;
+// Keep the expired decision when browsing. Only the study menu starts a fresh snapshot.
+const url = (destination, design, language) =>
+    snapshot(destination, design, language) + (expired ? "&expired=1" : "");
+const pipelineScene = section === "pipeline" ? scene : offline ? "interrupted" : "pipeline";
 const tag = (s, label = status[s]) => `<span class="tag ${s}">${icon(s, 15)}${label}</span>`;
 const runState = lost || offline ? "offline" : failed ? "error" : "active";
 const request = t("Filter reports by date", "Filtra i report per data");
 const next = t("Choose a date picker", "Scegli il selettore di date");
+const decisions = [
+    {
+        run: "084",
+        title: next,
+        destination: "inbox",
+        key: "front",
+        label: t("Design choice", "Scelta grafica"),
+        queue: "Frontend",
+        scope: t("Frontend · Date filter", "Frontend · Filtro data"),
+    },
+    {
+        run: "081",
+        title: t("Review export labels", "Esamina le etichette di esportazione"),
+        destination: expired ? "stale" : "approval",
+        key: "approval",
+        label: t("Approval", "Approvazione"),
+        queue: expired ? t("Expired", "Scaduta") : t("Approval", "Approvazione"),
+        scope: t("Copy update · Delivery", "Aggiornamento testi · Consegna"),
+    },
+];
+const pending = decisions.filter((item) => item.destination !== "stale");
+const count = pending.length;
 const nav = [
     ["overview", t("Overview", "Panoramica")],
     ["project", t("Projects", "Progetti")],
@@ -121,7 +147,7 @@ function rail() {
             return (
                 (title ? `<small>${title}</small>` : "") +
                 (scenes[key]
-                    ? `<a href="${url(key)}" ${key === section ? 'aria-current="page"' : ""}>${item}</a>`
+                    ? `<a href="${url(key === section ? scene : key)}" ${key === section ? 'aria-current="page"' : ""}>${item}</a>`
                     : `<div class="muted" title="${label}">${item}</div>`)
             );
         })
@@ -129,12 +155,12 @@ function rail() {
 }
 function shell() {
     return `<header><div class="project">${empty ? "Axiom" : `<i class="mark">N</i> Northstar`}${icon("right", 14)}${nav.find(([id]) => id === section)[1]}</div>
-    ${empty ? "" : `<a class="summary" href="${url("pipeline")}">R-084 ${tag(runState)}</a><a href="${url("inbox")}" class="inbox">${icon("inbox")}${count}</a>`}
+    ${empty ? "" : `<a class="summary" href="${url(pipelineScene)}">R-084 ${tag(runState)}</a><a href="${url("inbox")}" class="inbox">${icon("inbox")}${count}</a>`}
     <button id="review">Mockup ${ledger ? "B" : "A"} ${icon("down", 14)}</button></header>
     <dialog aria-label="Mockup"><div class="line"><strong>Mockup</strong><form method="dialog"><button>${t("Close", "Chiudi")} · Esc</button></form></div>
     <div class="line"><a href="${url(scene, !ledger)}">${ledger ? "A · Canvas" : "B · Ledger"} ${icon("arrow")}</a><a href="${url(scene, ledger, !it)}">${it ? "English" : "Italiano"} ${icon("arrow")}</a></div>
     ${Object.entries(scenes)
-        .map(([id, label]) => `<a href="${url(id)}">${label}${id === scene ? icon("check") : ""}</a>`)
+        .map(([id, label]) => `<a href="${snapshot(id)}">${label}${id === scene ? icon("check") : ""}</a>`)
         .join("")}</dialog>`;
 }
 const heading = (title, sub, action = "") =>
@@ -161,15 +187,6 @@ function overview() {
     <path d="M86 54L115 39L144 54L115 69Z" fill="currentColor"/></svg>
     <h1>${t("Add your first project", "Aggiungi il primo progetto")}</h1><p>${t("Start with a local Git repository. You can connect T3 Code later.", "Inizia da un repository Git locale. Puoi collegare T3 Code in seguito.")}</p>
     <button class="primary" data-note="setup">${icon("new")}${t("Add project", "Aggiungi progetto")}</button></div>`;
-    const decisions = [
-        [next, t("Frontend · Date filter", "Frontend · Filtro data"), "inbox", "front"],
-        [
-            t("Review export labels", "Esamina le etichette di esportazione"),
-            t("Copy update · Delivery", "Aggiornamento testi · Consegna"),
-            "approval",
-            "approval",
-        ],
-    ];
     const runs = [
         [request, "084", "active", 2],
         [t("Restore compact tables", "Ripristina tabelle compatte"), "083", "error", 4],
@@ -180,8 +197,13 @@ function overview() {
         [t("Remove duplicate rows", "Rimuovi le righe duplicate"), "2d71a94", "#215"],
     ];
     return `${heading(t("Overview", "Panoramica"), `Northstar / reports · main`, newLink)}
-    <div class="home"><section class="decisions"><h2>${t("Needs your input", "Richiede una risposta")} <em>02</em></h2>
-    <div class="pairs">${decisions.map(([label, scope, destination, key], i) => `<a href="${url(destination)}" class="decision">${tile(key)}<div><small>${i ? "R-081" : "R-084"} · ${i ? t("Approval", "Approvazione") : t("Design choice", "Scelta grafica")}</small><h3>${label}</h3><p>${scope}</p></div>${icon("arrow", 20)}</a>`).join("")}</div></section>
+    <div class="home"><section class="decisions"><h2>${t("Needs your input", "Richiede una risposta")} <em>0${count}</em></h2>
+    <div class="pairs">${pending
+        .map(
+            ({ title, scope, destination, key, run, label }) =>
+                `<a href="${url(destination)}" class="decision">${tile(key)}<div><small>R-${run} · ${label}</small><h3>${title}</h3><p>${scope}</p></div>${icon("arrow", 20)}</a>`,
+        )
+        .join("")}</div></section>
     <section class="runs"><h2>${t("Open runs", "Esecuzioni aperte")} <em>03</em></h2>
     <div class="panel">${runs.map(([title, no, state, n], i) => `<${i === 0 ? `a href="${url("pipeline")}"` : "div"} class="row"><code>R-${no}</code><strong>${title}</strong><span class="bars">${[0, 1, 2, 3, 4, 5].map((j) => `<i class="${j < n ? "done" : j === n ? state : ""}"></i>`).join("")}</span>${tag(state)}${i === 0 ? icon("right") : ""}</${i === 0 ? "a" : "div"}>`).join("")}</div></section>
     <section class="people"><h2>${t("Agents", "Agenti")} <em>${t("1 of 3 active", "1 su 3 attivo")}</em></h2><div class="panel">${agents.map(([key, label, model], i) => `<div class="row">${tile(key)}<div><strong>${label}</strong><p>${model} · R-084</p></div>${i ? tag("inbox") : tag("active")}</div>`).join("")}
@@ -249,11 +271,25 @@ function inbox() {
                 `<label><div class="preview"><span>${icon("calendar")}${start}${i ? "" : icon("down", 14)}</span>${i ? `<span>${icon("calendar")}${end}</span>` : ""}</div><div class="option"><input type="radio" name="choice" ${i ? "" : "checked"}><strong>${i ? t("Two fields", "Due campi") : end}</strong>${i ? "" : `<em>${t("Recommended", "Consigliato")}</em>`}</div><p>${why}</p></label>`,
         )
         .join("");
-    return `${heading("Inbox", stale ? t("1 pending · 1 expired", "1 in sospeso · 1 scaduta") : t("2 decisions · Northstar", "2 decisioni · Northstar"))}
-    <div class="mail"><section class="queue">${[next, t("Review export labels", "Esamina le etichette di esportazione")].map((title, i) => `<a href="${url(i ? "approval" : "inbox")}" ${approvedScreen === !!i ? 'aria-current="page"' : ""}><small>${i ? "R-081 · " + t("Approval", "Approvazione") : "R-084 · Frontend"}</small><h3>${title}</h3></a>`).join("")}</section>
+    return `${heading("Inbox", expired ? t("1 pending · 1 expired", "1 in sospeso · 1 scaduta") : t("2 decisions · Northstar", "2 decisioni · Northstar"))}
+    <div class="mail"><section class="queue">${decisions
+        .map(
+            (item) =>
+                `<a href="${url(item.destination)}" ${item.run === run ? 'aria-current="page"' : ""}><small>R-${item.run} · ${item.queue}</small><h3>${item.title}</h3></a>`,
+        )
+        .join("")}</section>
     <section class="answer panel"><div class="line">${tag("inbox", stale ? t("Expired", "Scaduta") : status.inbox)}<code>R-${run} · ${approvedScreen ? "c8ef653" : t("Plan v2", "Piano v2")}</code></div>
     <h2>${question}</h2><p>${stale ? t("The previous decision is now read-only.", "La decisione precedente è ora di sola lettura.") : description}</p>
     ${approvedScreen ? (stale ? notice("error", t("Candidate changed", "Candidato cambiato"), t("c8ef653 → 42bf2c9. Recheck and review the new commit before approving.", "c8ef653 → 42bf2c9. Ripeti i controlli e la revisione prima di approvare.")) : notice("done", t("3 checks passed · Independent review complete", "3 controlli superati · Revisione indipendente completata"), t("Candidate c8ef653 · reports → main", "Candidato c8ef653 · reports → main"))) : `<div class="previews">${choices}</div>`}
+    ${
+        approvedScreen
+            ? `<details>
+        <summary>${t("View task", "Vedi attività")} · R-081</summary>
+        <p>${t("Update CSV export labels in both languages.", "Aggiorna le etichette di esportazione CSV in entrambe le lingue.")}</p>
+        <code>reports → main · c8ef653</code>
+    </details>`
+            : ""
+    }
     <label class="reply">${t("Your answer", "La tua risposta")}<textarea ${stale ? "disabled" : ""} placeholder="${t("Add context or suggest another option…", "Aggiungi dettagli o suggerisci un’alternativa…")}"></textarea></label>
     <div class="line">${approvedScreen ? `<button data-note="answer" ${stale ? "disabled" : ""}>${t("Request changes", "Richiedi modifiche")}</button>` : `<a href="${url("pipeline")}">${icon("pipeline")}${t("View task", "Vedi attività")}</a>`}<button class="primary" data-note="answer" ${stale ? "disabled" : ""}>${approvedScreen ? t("Approve PR creation", "Approva la creazione della PR") : t("Send answer", "Invia risposta")}${icon("arrow")}</button></div></section></div>`;
 }
@@ -421,7 +457,7 @@ function pipeline() {
     ${problem}<div class="flow">
     <section class="work panel"><div class="toolbar"><div class="switch"><button id="graph">${icon("pipeline")}${t("Graph", "Grafo")}</button><button id="list">${icon("list")}${t("List", "Elenco")}</button></div>
     <div class="online">${lost || failed ? tag(runState) : `${activity(2)} Backend · ${status.active}`}</div>
-    <div class="zoom"><button id="out" aria-label="−">${icon("minus")}</button><code id="level"></code><button id="in" aria-label="+">${icon("new")}</button><button id="fit" aria-label="${t("Fit", "Adatta")}">${icon("fit")}</button></div></div>
+    <div class="zoom"><button id="out" aria-label="${t("Zoom out", "Riduci")}">${icon("minus")}</button><code id="level"></code><button id="in" aria-label="${t("Zoom in", "Ingrandisci")}">${icon("new")}</button><button id="fit" aria-label="${t("Fit", "Adatta")}">${icon("fit")}</button></div></div>
     <div id="stage">${graph()}</div>
     <footer><span>${icon("branch")}reports / main</span><code>${failed ? "c791b1e" : "base 6ff04ca"}</code><code>${icon("clock", 15)}00:12:41</code></footer></section>
     <aside aria-live="polite" class="panel">${inspector()}</aside></div>`;
