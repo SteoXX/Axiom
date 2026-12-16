@@ -1,0 +1,17 @@
+//! In-process application boundary for the local workspace.
+
+#[derive(Default)]
+pub struct Engine {
+    workspace: WorkspaceSnapshot,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceSnapshot {
+    pub project_count: usize,
+}
+
+impl Engine {
+    pub fn workspace(&self) -> WorkspaceSnapshot {
+        self.workspace
+    }
+}

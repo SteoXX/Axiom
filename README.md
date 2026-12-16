@@ -2,7 +2,16 @@
 
 **A desktop software factory for Linux, Windows and macOS.** Give Axiom a brief, answer the decisions that matter and inspect the tested change before delivery.
 
-> **Planning stage.** This repository contains the product specification and implementation backlog. There is no runnable desktop build yet. [Start with the workspace](https://github.com/SteoXX/Axiom/issues/1) or [review the interface direction](https://github.com/SteoXX/Axiom/issues/3).
+**M0 desktop preview.** The shell opens an empty workspace offline. You can switch between English and Italian and close the window. Project management and agent runs are still planned.
+
+[Install the native prerequisites](docs/TESTING.md#prerequisites), then run these commands from the repository root.
+
+```sh
+cargo build --workspace --locked
+cargo run --locked -p axiom-desktop
+```
+
+To test just the engine without desktop libraries, run `cargo test --locked -p axiom-engine`.
 
 Axiom will coordinate existing coding agents. A small bug may need one agent and a regression test. A feature spanning an API and a client can start with one shared contract, branch into independent worktrees and converge on a single tested candidate.
 
@@ -19,7 +28,7 @@ Axiom will coordinate existing coding agents. A small bug may need one agent and
 
 Local work can use T3 Code or, once implemented, direct harness adapters. **Only a connected T3 Code environment may run agents on another machine.** Axiom does not pair machines, install remote workers or silently reroute a remote task to a local provider.
 
-The local engine can keep running after the window closes. Powering off the coordinating computer suspends Axiom scheduling. Only work already handed to a still-running T3 environment may continue there.
+Closing this preview exits the application. The planned M7 local engine will keep running after the window closes. Powering off the coordinating computer suspends Axiom scheduling. Only work already handed to a still-running T3 environment may continue there.
 
 ## Explore the design
 

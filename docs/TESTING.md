@@ -1,17 +1,42 @@
 # Test strategy
 
-## Before and after bootstrap
+## Prerequisites
 
-This planning commit contains no Cargo workspace. Verify documentation links, issue references and templates now. Issue #1 establishes exact toolchain versions and prerequisites. Once the workspace exists, start with these checks from the repository root.
+Install [rustup](https://rustup.rs/) and a native linker. From the repository root, rustup selects [Rust 1.99.1 with rustfmt and Clippy](../rust-toolchain.toml). The first build needs access to the toolchain and crates unless already cached. Commit [Cargo.lock](../Cargo.lock) with dependency updates. No Dioxus CLI is required.
+
+- **Ubuntu x64** · Install the development packages below. The preview was tested on Ubuntu 26.04 with GTK 3.24.52, WebKitGTK 2.52.6 (API 4.1) and OpenSSL 3.5.5.
+- **Windows 11 x64** · Use the MSVC Rust host with Visual Studio Build Tools, Desktop development with C++, a Windows SDK and the WebView2 Runtime.
+- **macOS arm64** · Install Xcode Command Line Tools with `xcode-select --install`. The app uses the system WebKit.
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev
+```
+
+Windows and macOS native verification is pending [#2](https://github.com/SteoXX/Axiom/issues/2).
+
+## Workspace checks
+
+Run `cargo test --locked -p axiom-engine` first. The integration test queries a fresh workspace and expects zero projects. This package has no dependencies and needs no desktop libraries, display, database or credentials.
+
+Run the full checks from the repository root with the desktop dependencies installed. The tests do not open a window.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --workspace --locked
+python3 scripts/check_docs.py
 ```
 
 Use Nextest for parallel suites once installed and retain doctest coverage separately. Tests that require live accounts must be explicit, isolated and excluded from routine PR jobs.
+
+## Desktop smoke check
+
+1. Build with `cargo build --workspace --locked`. From a graphical session, run `cargo run --offline --locked -p axiom-desktop`. To check runtime isolation, launch the built executable from an empty directory in a fresh user profile with external networking disconnected. Keep loopback available for Dioxus Desktop's local WebView connection. Cargo's `--offline` flag only affects dependency access.
+2. Expect zero projects and no setup prompt. Inspect the [English window](images/shell-en.png) and [Italian window with keyboard focus](images/shell-it.png). The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
+3. Tab to the language button and press Enter. Check the translated text, switch away from the window and return. Confirm focus remains visible. Repeat at a narrow width and 200% display scale.
+4. Tab to **Close Axiom** or **Chiudi Axiom** and press Enter. Expect the process to exit with status 0. Repeat with the native window close control.
 
 ## Deterministic suite
 
