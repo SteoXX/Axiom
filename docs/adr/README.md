@@ -1,0 +1,9 @@
+# Architecture decision records
+
+| Decision | Status |
+| --- | --- |
+| [001 · Local desktop and background engine](001-local-engine.md) | Accepted |
+| [002 · T3 Code exclusively owns remote execution](002-t3-only-remote.md) | Accepted |
+| [003 · Evidence and bounded repairs](003-evidence.md) | Accepted |
+
+Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.

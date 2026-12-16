@@ -1,0 +1,153 @@
+# Implementation roadmap
+
+This is the initial dependency map. [GitHub milestones](https://github.com/SteoXX/Axiom/milestones) and [open issues](https://github.com/SteoXX/Axiom/issues) carry live status. Use native blockers to pick ready tasks. The numbers below are stable links, not completion claims.
+
+**Start in parallel** with [#1](https://github.com/SteoXX/Axiom/issues/1) for the workspace and [#3](https://github.com/SteoXX/Axiom/issues/3) for design. Local T3 discovery follows the workspace. Screen approval is needed before expanding the interface.
+
+## Delivery gates
+
+| Gate | Required demonstration |
+| --- | --- |
+| M2 · [#9](https://github.com/SteoXX/Axiom/issues/9) | A real request reaches a tested PR with no duplicate publication |
+| M7 · [#25](https://github.com/SteoXX/Axiom/issues/25) | Two projects, integrated changes, independent review and interruption recovery |
+| M12 · [#41](https://github.com/SteoXX/Axiom/issues/41) | Native install evidence, paired benchmark, known limitations and an explicit release decision |
+
+## Work breakdown
+
+P0 blocks a product gate. P1 is required for the planned scope. P2 is reserved for refinements. Blockers determine ordering. Work on independent paths may overlap.
+
+### [M0 · Native desktop foundation](https://github.com/SteoXX/Axiom/milestone/1)
+
+Build the Rust workspace on Linux, Windows and macOS. Review the primary screens before expanding the UI.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#1](https://github.com/SteoXX/Axiom/issues/1) | Bootstrap the Rust workspace and start the desktop shell | Ready to start |
+| [#2](https://github.com/SteoXX/Axiom/issues/2) | Build and smoke-test all three native platforms in CI | [#1](https://github.com/SteoXX/Axiom/issues/1) |
+| [#3](https://github.com/SteoXX/Axiom/issues/3) | Review primary screen mockups and interaction states | Ready to start |
+
+### [M1 · T3 Code integration](https://github.com/SteoXX/Axiom/milestone/2)
+
+Run a real local thread and validate linked-machine execution through T3 alone. Document capability gaps.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#4](https://github.com/SteoXX/Axiom/issues/4) | Define execution capabilities and local T3 discovery | [#1](https://github.com/SteoXX/Axiom/issues/1) |
+| [#5](https://github.com/SteoXX/Axiom/issues/5) | Drive a real T3 thread through a clarification | [#4](https://github.com/SteoXX/Axiom/issues/4) |
+| [#6](https://github.com/SteoXX/Axiom/issues/6) | Prove linked-machine execution exclusively through T3 Code | [#5](https://github.com/SteoXX/Axiom/issues/5) |
+
+### [M2 · First verified pull request](https://github.com/SteoXX/Axiom/milestone/3)
+
+Deliver a real scoped feature from a desktop request through tests and diff to one GitHub PR.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#7](https://github.com/SteoXX/Axiom/issues/7) | Isolate a single feature in a disposable Git worktree | [#5](https://github.com/SteoXX/Axiom/issues/5) |
+| [#8](https://github.com/SteoXX/Axiom/issues/8) | Take a desktop brief through implementation, tests and diff | [#7](https://github.com/SteoXX/Axiom/issues/7) |
+| [#9](https://github.com/SteoXX/Axiom/issues/9) | Deliver one real feature as a verified pull request | [#8](https://github.com/SteoXX/Axiom/issues/8), [#2](https://github.com/SteoXX/Axiom/issues/2), [#6](https://github.com/SteoXX/Axiom/issues/6) |
+
+### [M3 · Projects and repositories](https://github.com/SteoXX/Axiom/milestone/4)
+
+Manage projects, multiple repositories, settings and per-project history without modifying user checkouts.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#10](https://github.com/SteoXX/Axiom/issues/10) | Manage projects and register multiple repositories | [#9](https://github.com/SteoXX/Axiom/issues/9) |
+| [#11](https://github.com/SteoXX/Axiom/issues/11) | Persist project history and versioned settings | [#10](https://github.com/SteoXX/Axiom/issues/10) |
+| [#12](https://github.com/SteoXX/Axiom/issues/12) | Build project navigation and concurrent run views | [#11](https://github.com/SteoXX/Axiom/issues/11), [#3](https://github.com/SteoXX/Axiom/issues/3) |
+
+### [M4 · Planning and decisions](https://github.com/SteoXX/Axiom/milestone/5)
+
+Turn a brief into a validated plan. Resolve missing requirements through the inbox and enforce autonomy settings.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#13](https://github.com/SteoXX/Axiom/issues/13) | Compile the brief into an executable plan | [#9](https://github.com/SteoXX/Axiom/issues/9) |
+| [#14](https://github.com/SteoXX/Axiom/issues/14) | Resolve decisions and implement the four autonomy modes | [#13](https://github.com/SteoXX/Axiom/issues/13), [#3](https://github.com/SteoXX/Axiom/issues/3) |
+| [#15](https://github.com/SteoXX/Axiom/issues/15) | Review, edit and approve a plan before execution | [#14](https://github.com/SteoXX/Axiom/issues/14), [#11](https://github.com/SteoXX/Axiom/issues/11) |
+
+### [M5 · Parallel development](https://github.com/SteoXX/Axiom/milestone/6)
+
+Schedule independent tasks across projects in isolated worktrees and validate the integrated revision.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#16](https://github.com/SteoXX/Axiom/issues/16) | Schedule independent tasks with fair concurrency limits | [#15](https://github.com/SteoXX/Axiom/issues/15), [#12](https://github.com/SteoXX/Axiom/issues/12) |
+| [#17](https://github.com/SteoXX/Axiom/issues/17) | Integrate parallel worktrees against the correct base | [#16](https://github.com/SteoXX/Axiom/issues/16) |
+| [#18](https://github.com/SteoXX/Axiom/issues/18) | Exercise two projects and a cross-repository feature | [#17](https://github.com/SteoXX/Axiom/issues/17) |
+
+### [M6 · Quality and delivery](https://github.com/SteoXX/Axiom/milestone/7)
+
+Apply configurable review limits, verify findings and authorize delivery against the tested commit.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#19](https://github.com/SteoXX/Axiom/issues/19) | Implement the configurable automation and quality policy | [#17](https://github.com/SteoXX/Axiom/issues/17) |
+| [#20](https://github.com/SteoXX/Axiom/issues/20) | Review an immutable candidate and deduplicate findings | [#19](https://github.com/SteoXX/Axiom/issues/19) |
+| [#21](https://github.com/SteoXX/Axiom/issues/21) | Gate PR updates and merges on current evidence | [#20](https://github.com/SteoXX/Axiom/issues/20) |
+
+### [M7 · Desktop alpha and recovery](https://github.com/SteoXX/Axiom/milestone/8)
+
+Operate from the live pipeline, resume safely after interruptions and prove the alpha on real tasks.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#22](https://github.com/SteoXX/Axiom/issues/22) | Run the engine independently of the desktop window | [#16](https://github.com/SteoXX/Axiom/issues/16) |
+| [#23](https://github.com/SteoXX/Axiom/issues/23) | Ship the live pipeline, inbox and task inspector | [#17](https://github.com/SteoXX/Axiom/issues/17), [#14](https://github.com/SteoXX/Axiom/issues/14) |
+| [#24](https://github.com/SteoXX/Axiom/issues/24) | Recover interrupted work without repeating external effects | [#22](https://github.com/SteoXX/Axiom/issues/22), [#21](https://github.com/SteoXX/Axiom/issues/21) |
+| [#25](https://github.com/SteoXX/Axiom/issues/25) | Qualify the desktop alpha with real project work | [#23](https://github.com/SteoXX/Axiom/issues/23), [#24](https://github.com/SteoXX/Axiom/issues/24), [#18](https://github.com/SteoXX/Axiom/issues/18) |
+
+### [M8 · Agent profiles and routing](https://github.com/SteoXX/Axiom/milestone/9)
+
+Manage built-in and custom agents. Choose eligible models using capabilities, budget and measured outcomes.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#26](https://github.com/SteoXX/Axiom/issues/26) | Edit and version built-in and custom agent profiles | [#25](https://github.com/SteoXX/Axiom/issues/25) |
+| [#27](https://github.com/SteoXX/Axiom/issues/27) | Route tasks by capability, context, quota and cost | [#26](https://github.com/SteoXX/Axiom/issues/26) |
+| [#28](https://github.com/SteoXX/Axiom/issues/28) | Show run analytics and explain routing decisions | [#27](https://github.com/SteoXX/Axiom/issues/27) |
+
+### [M9 · Direct local harnesses](https://github.com/SteoXX/Axiom/milestone/10)
+
+Run Codex, Claude Code and Google Antigravity locally without T3. Keep all remote execution exclusive to T3.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#29](https://github.com/SteoXX/Axiom/issues/29) | Support direct local Codex App Server sessions | [#25](https://github.com/SteoXX/Axiom/issues/25) |
+| [#30](https://github.com/SteoXX/Axiom/issues/30) | Support direct local Claude Code through the Agent SDK | [#25](https://github.com/SteoXX/Axiom/issues/25) |
+| [#31](https://github.com/SteoXX/Axiom/issues/31) | Support local Gemini models through Google Antigravity | [#25](https://github.com/SteoXX/Axiom/issues/25) |
+| [#32](https://github.com/SteoXX/Axiom/issues/32) | Qualify adapter capabilities and provider switching | [#29](https://github.com/SteoXX/Axiom/issues/29), [#30](https://github.com/SteoXX/Axiom/issues/30), [#31](https://github.com/SteoXX/Axiom/issues/31), [#27](https://github.com/SteoXX/Axiom/issues/27) |
+
+### [M10 · Functional bugs and regressions](https://github.com/SteoXX/Axiom/milestone/11)
+
+Reproduce reported bugs, discover functional regressions and verify optional repairs.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#33](https://github.com/SteoXX/Axiom/issues/33) | Reproduce a reported bug and verify a focused repair | [#25](https://github.com/SteoXX/Axiom/issues/25) |
+| [#34](https://github.com/SteoXX/Axiom/issues/34) | Discover functional regressions in analysis-only mode | [#25](https://github.com/SteoXX/Axiom/issues/25) |
+| [#35](https://github.com/SteoXX/Axiom/issues/35) | Promote confirmed functional defects into bounded repair runs | [#33](https://github.com/SteoXX/Axiom/issues/33), [#34](https://github.com/SteoXX/Axiom/issues/34) |
+
+### [M11 · New software from a brief](https://github.com/SteoXX/Axiom/milestone/12)
+
+Plan, design, implement and package a new application in accepted increments.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#36](https://github.com/SteoXX/Axiom/issues/36) | Turn a new product idea into a reviewed roadmap | [#26](https://github.com/SteoXX/Axiom/issues/26) |
+| [#37](https://github.com/SteoXX/Axiom/issues/37) | Offer visual alternatives through the decision inbox | [#36](https://github.com/SteoXX/Axiom/issues/36) |
+| [#38](https://github.com/SteoXX/Axiom/issues/38) | Build a new application through successive verified increments | [#37](https://github.com/SteoXX/Axiom/issues/37), [#27](https://github.com/SteoXX/Axiom/issues/27) |
+
+### [M12 · Release qualification](https://github.com/SteoXX/Axiom/milestone/13)
+
+Validate usability, recovery, cost and hands-on time against a baseline. Produce tested native packages.
+
+| Issue | Deliverable | Depends on |
+| --- | --- | --- |
+| [#39](https://github.com/SteoXX/Axiom/issues/39) | Package native builds and validate clean installations | [#32](https://github.com/SteoXX/Axiom/issues/32), [#35](https://github.com/SteoXX/Axiom/issues/35), [#38](https://github.com/SteoXX/Axiom/issues/38) |
+| [#40](https://github.com/SteoXX/Axiom/issues/40) | Run the paired benchmark and publish reproducible results | [#32](https://github.com/SteoXX/Axiom/issues/32), [#35](https://github.com/SteoXX/Axiom/issues/35), [#38](https://github.com/SteoXX/Axiom/issues/38), [#28](https://github.com/SteoXX/Axiom/issues/28) |
+| [#41](https://github.com/SteoXX/Axiom/issues/41) | Make the v1.0 release decision from evidence | [#39](https://github.com/SteoXX/Axiom/issues/39), [#40](https://github.com/SteoXX/Axiom/issues/40) |
+
+## Closing a milestone
+
+Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.

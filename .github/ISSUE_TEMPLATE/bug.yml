@@ -1,0 +1,31 @@
+name: Functional bug
+description: Report a reproducible behavior with a clear expected result
+labels: ["bug"]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Use synthetic data. Omit local account details and private logs.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OS, Axiom version or commit and relevant adapter
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Execution target
+      options:
+        - Local
+        - Linked through T3 Code
+        - No execution involved

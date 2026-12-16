@@ -1,0 +1,22 @@
+name: Feature request
+description: Propose a user outcome and a way to verify it
+labels: ["type: feature"]
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: User outcome
+      description: What should someone be able to do and how much work would it save?
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Acceptance criteria
+      description: Include an observable success case and a failure case.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Dependencies, limits and non-goals
