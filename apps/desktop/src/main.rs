@@ -5,6 +5,7 @@ mod messages;
 use axiom_engine::{Engine, WorkspaceSnapshot};
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, LogicalSize, WindowBuilder, launch};
+use dioxus_document as document;
 use messages::Language;
 
 fn main() {
@@ -22,6 +23,12 @@ fn main() {
 
 fn shell(workspace: WorkspaceSnapshot) -> Element {
     let mut language = use_signal(|| Language::from_locale(sys_locale::get_locale().as_deref()));
+    use_effect(move || {
+        let language = language().messages().code;
+        document::eval(&format!(
+            "document.title = 'Axiom'; document.documentElement.lang = '{language}';"
+        ));
+    });
     let messages = language().messages();
     let other = language().other();
     let switch_to = other.messages();

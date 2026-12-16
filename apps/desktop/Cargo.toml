@@ -9,4 +9,5 @@ axiom-engine = { path = "../../crates/engine" }
 dioxus = { version = "0.7.10", default-features = false, features = ["minimal"] }
 # Select the desktop runtime directly to keep the dev server client out of debug builds.
 dioxus-desktop = { version = "0.7.10", default-features = false, features = ["tokio_runtime"] }
+dioxus-document = "0.7.10"
 sys-locale = "0.3.2"
