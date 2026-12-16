@@ -1,6 +1,7 @@
 //! Local T3 Code discovery through the public host CLI.
 
 mod cli;
+mod linked;
 pub use cli::T3;
 
 use axiom_engine::provider::{Discover, Discovery, DiscoveryError, Operation, Readiness, Support};
@@ -24,18 +25,22 @@ trait Probe {
     async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError>;
 }
 
+async fn version(cli: &impl Probe) -> Result<Version, DiscoveryError> {
+    let Reply::Success(version) = cli.run(&["--version"]).await? else {
+        return Err(DiscoveryError::Failed);
+    };
+    version
+        .trim()
+        .strip_prefix("t3 v")
+        .and_then(|v| Version::parse(v).ok())
+        .ok_or(DiscoveryError::InvalidOutput)
+}
+
 async fn discover(cli: &impl Probe) -> Result<Discovery, DiscoveryError> {
     use Operation::*;
     use Support::*;
 
-    let Reply::Success(version) = cli.run(&["--version"]).await? else {
-        return Err(DiscoveryError::Failed);
-    };
-    let version = version
-        .trim()
-        .strip_prefix("t3 v")
-        .and_then(|v| Version::parse(v).ok())
-        .ok_or(DiscoveryError::InvalidOutput)?;
+    let version = version(cli).await?;
     let mut result = Discovery {
         version: version.to_string(),
         server: Readiness::Unverified,

@@ -1,11 +1,13 @@
 use crate::{
     discovery::{DiscoveryPanel, Report},
+    linked::LinkedPanel,
     messages::Language,
     smoke_test_heading,
 };
 use axiom_engine::clarification::{
     Clarification, Error, Journal, Phase, Profile, ProjectId, Run, valid_input,
 };
+use axiom_engine::linked::Target;
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::{LocalCli, T3};
 use dioxus::prelude::*;
@@ -58,7 +60,11 @@ fn launcher(discovery: Report) -> Option<LocalCli> {
     discovery.read().as_ref()?.as_ref().ok()?.1.clone()
 }
 
-fn begin(mut view: Signal<View>, cli: Option<LocalCli>, action: Action) {
+fn begin(mut view: Signal<View>, target: Signal<Target>, discovery: Report, action: Action) {
+    // Recheck the live target even for queued events from the local editor.
+    let Some(cli) = target.peek().local_adapter(|| launcher(discovery)) else {
+        return;
+    };
     if view.peek().busy {
         return;
     }
@@ -141,12 +147,13 @@ async fn drive(
 pub fn Canvas(language: Language) -> Element {
     let discovery = use_resource(|| async { T3.local().await });
     let view = use_signal(View::default);
+    let mut target = use_signal(Target::default);
     let mut project = use_signal(String::new);
     let mut brief = use_signal(String::new);
     let mut answer = use_signal(AnswerDraft::default);
     let mut inspect = move || {
         answer.write().reset();
-        begin(view, launcher(discovery), Action::Inspect);
+        begin(view, target, discovery, Action::Inspect);
     };
     use_effect(move || {
         if discovery.read().is_some() {
@@ -154,13 +161,34 @@ pub fn Canvas(language: Language) -> Element {
         }
     });
     let data = view.read();
+    let labels = language.messages();
+    let local = target() == Target::Local;
+    let tabs = rsx! {
+        nav {
+            button { id: "local", aria_pressed: local, onclick: move |_| target.set(Target::Local),
+                "{labels.local_project}"
+            }
+            button { id: "linked", aria_pressed: !local,
+                disabled: data.busy || discovery.read().is_none(),
+                onclick: move |_| {
+                    if *target.peek() == Target::Local && !view.peek().busy {
+                        answer.write().reset();
+                        target.set(Target::Linked(None));
+                    }
+                },
+                "{labels.linked}"
+            }
+        }
+    };
+    if !local {
+        return rsx! { {tabs} LinkedPanel { language, target } };
+    }
     let run = data.run.as_ref();
     let phase = run.map(|run| run.phase);
     let offline = launcher(discovery).is_none();
     let disabled =
         data.busy || offline || matches!(data.error, Some(Error::NewerSchema | Error::Storage));
     let generation = answer.read().generation;
-    let labels = language.messages();
     let model = Profile::MODEL;
     let step = match phase {
         None | Some(Phase::Launching | Phase::Asking | Phase::Rejected) => 0,
@@ -168,6 +196,7 @@ pub fn Canvas(language: Language) -> Element {
         _ => 2,
     };
     rsx! {
+        {tabs}
         div { class: "canvas",
             div { class: "rail",
                 strong { "T3 Code" }
@@ -214,7 +243,7 @@ pub fn Canvas(language: Language) -> Element {
                                 if generation == answer.peek().generation {
                                     let text = answer.peek().text.clone();
                                     answer.write().reset();
-                                    begin(view, launcher(discovery), Action::Answer(text));
+                                    begin(view, target, discovery, Action::Answer(text));
                                 }
                             },
                             "{labels.send}"
@@ -232,7 +261,7 @@ pub fn Canvas(language: Language) -> Element {
                     button { class: "primary", id: "start",
                         disabled: disabled || ProjectId::parse(&project()).is_err() || !valid_input(&brief()),
                         onclick: move |_| {
-                            begin(view, launcher(discovery), Action::Start(project(), brief()));
+                            begin(view, target, discovery, Action::Start(project(), brief()));
                         },
                         "{labels.start}"
                     }

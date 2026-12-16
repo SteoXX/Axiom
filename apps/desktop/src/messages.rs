@@ -1,3 +1,4 @@
+use axiom_engine::linked::{Access, Link, LinkError, Status};
 use axiom_engine::provider::{DiscoveryError, Readiness, Support};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,18 @@ pub struct Messages {
     pub controls: &'static str,
     pub retry: &'static str,
     pub close: &'static str,
+    pub linked: &'static str,
+    pub links_help: &'static str,
+    pub check_links: &'static str,
+    pub no_links: &'static str,
+    pub select_link: &'static str,
+    pub selected_link: &'static str,
+    pub handoff: &'static str,
+    pub link_denied: &'static str,
+    pub link_missing: &'static str,
+    pub link_unverified: &'static str,
+    pub none: &'static str,
+    pub link_settings: &'static str,
     pub local_project: &'static str,
     pub effort: &'static str,
     pub contacting: &'static str,
@@ -112,6 +125,18 @@ impl Language {
                 projects: "Projects",
                 close: "Close Axiom",
                 local_project: "Local project",
+                linked: "Linked environments",
+                links_help: "T3 Code checks its links when you request the list. Axiom cannot start linked work.",
+                check_links: "Check links",
+                no_links: "No linked environments found.",
+                select_link: "Select an environment by its T3 ID.",
+                selected_link: "Selected environment",
+                handoff: "In a T3 thread, verify this ID, the target project, permissions and billing before asking the agent to delegate there. Follow the child thread in T3.",
+                link_denied: "Delegation unavailable. Check the link and its permissions in T3.",
+                link_missing: "This ID is no longer listed.",
+                link_unverified: "Link unverified",
+                none: "None",
+                link_settings: "In T3 Code, open Settings → Environments → Linked environments.",
                 effort: "Medium effort",
                 contacting: "Contacting T3…",
                 send: "Send answer",
@@ -138,6 +163,18 @@ impl Language {
                 projects: "Progetti",
                 close: "Chiudi Axiom",
                 local_project: "Progetto locale",
+                linked: "Ambienti collegati",
+                links_help: "T3 Code verifica i collegamenti quando richiedi l’elenco. Axiom non può avviare attività sugli ambienti collegati.",
+                check_links: "Verifica collegamenti",
+                no_links: "Nessun ambiente collegato trovato.",
+                select_link: "Seleziona un ambiente tramite il suo ID T3.",
+                selected_link: "Ambiente selezionato",
+                handoff: "In un thread T3 verifica questo ID, il progetto di destinazione, i permessi e i costi prima di chiedere all’agente di delegare lì. Segui il thread figlio in T3.",
+                link_denied: "Delega non disponibile. Verifica il collegamento e i permessi in T3.",
+                link_missing: "Questo ID non è più in elenco.",
+                link_unverified: "Collegamento non verificato",
+                none: "Nessuno",
+                link_settings: "In T3 Code apri Impostazioni → Ambienti → Ambienti collegati.",
                 effort: "Impegno medio",
                 contacting: "Connessione a T3…",
                 send: "Invia risposta",
@@ -236,6 +273,39 @@ impl Language {
                 "Risposta inattesa. Controlla il thread in T3.",
             ),
         }
+    }
+}
+
+impl Language {
+    pub fn link_error(self, error: LinkError) -> &'static str {
+        match error {
+            LinkError::Discovery(error) => self.error(error),
+            LinkError::Unsupported => self.translated(
+                "Requires T3 Code 0.1.16 with JSON link listing.",
+                "È richiesto T3 Code 0.1.16 con elenco dei collegamenti in JSON.",
+            ),
+            LinkError::ServerUnavailable => self.messages().start_server,
+        }
+    }
+
+    pub fn link_summary(self, link: Link) -> String {
+        let status = match link.status {
+            Status::Reachable => self.translated("Reachable", "Raggiungibile"),
+            Status::Unreachable => self.translated("Unreachable", "Non raggiungibile"),
+            Status::Expired => self.translated("Expired", "Scaduto"),
+        };
+        let access = match link.access {
+            Access::ReadOnly => self.translated("Read only", "Sola lettura"),
+            Access::ApprovalRequired => {
+                self.translated("Approval required", "Approvazione richiesta")
+            }
+            Access::AutoAcceptEdits => {
+                self.translated("Auto-accept edits", "Modifiche accettate automaticamente")
+            }
+            Access::Auto => self.translated("Auto", "Automatico"),
+            Access::FullAccess => self.translated("Full access", "Accesso completo"),
+        };
+        format!("{status} · {access}")
     }
 }
 

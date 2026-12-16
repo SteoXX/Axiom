@@ -1,0 +1,30 @@
+{
+  "--version": "t3 v0.1.16",
+  "environment list --help": "USAGE\n  t3 environment list [flags]\n\nFLAGS\n  --base-dir string    Directory\n  --json               Emit JSON instead of human-readable output.",
+  "thread list --project 00000000-0000-0000-0000-000000000000 --json": [],
+  "environment list --json": [
+    {
+      "environmentId": "11111111-1111-4111-8111-111111111111",
+      "label": "same synthetic label",
+      "urls": ["https://discard.invalid"],
+      "access": "approval-required",
+      "status": "reachable",
+      "linkedAt": "2026-01-01T00:00:00Z",
+      "lastReachedAt": "2026-01-02T00:00:00Z",
+      "expiresAt": "2026-02-01T00:00:00Z",
+      "lastError": null,
+      "unknown": "ignored"
+    },
+    {
+      "environmentId": "22222222-2222-4222-8222-222222222222",
+      "label": "same synthetic label",
+      "urls": ["https://other.invalid"],
+      "access": "read-only",
+      "status": "unreachable",
+      "linkedAt": "2026-01-01T00:00:00Z",
+      "lastReachedAt": null,
+      "expiresAt": "2026-02-01T00:00:00Z",
+      "lastError": "discard this message"
+    }
+  ]
+}

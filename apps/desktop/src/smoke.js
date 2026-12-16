@@ -41,4 +41,27 @@ const nextLanguage = initialLanguage === "en" ? "it" : "en";
 languageButton.click();
 await verifyMetadata(nextLanguage);
 await verifySetup(nextLanguage);
-return `${width}x${height}, Axiom, T3 setup, ${initialLanguage} -> ${nextLanguage}`;
+// The smoke harness sets a missing CLI override. Linked mode must stay
+// selected on failure and expose no local action in either language.
+async function waitFor(selector) {
+    for (let attempt = 0; attempt < 60; attempt++) {
+        const element = shell.querySelector(selector);
+        if (element) return element;
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error(`Missing linked view element ${selector}`);
+}
+
+(await waitFor("#linked:enabled")).click();
+(await waitFor("#check-links")).click();
+await waitFor(".links .notice");
+for (const language of [nextLanguage, initialLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const expected = language === "it" ? "Percorso CLI non valido" : "Invalid CLI path";
+    if (shell.querySelector("#start, #send, #inspect, .link")
+        || !shell.querySelector(".links .notice")?.textContent.includes(expected)) {
+        throw new Error("Missing CLI did not leave the linked view unavailable");
+    }
+}
+return `${width}x${height}, Axiom, T3 setup and blocked links, ${initialLanguage} -> ${nextLanguage}`;

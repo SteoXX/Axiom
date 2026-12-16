@@ -82,6 +82,12 @@ In the first successful trial the journal advanced through Launching → Asking 
 
 The final live run on [5c78cf0](https://github.com/SteoXX/Axiom/commit/5c78cf040872c09a9048d2295045c5efbd7f5284) used the same Ubuntu setup. The operator closed Axiom and stopped T3 while waiting, reopened offline, restarted T3 and used **Check again** in Italian at 1,060 px. One new authorized thread had two turns and exactly one answer marker. The result reflected the chosen value. A subsequent restart in English at 520 px restored the same thread ID and result. The journal recorded six transitions and passed its integrity check. Git remained clean.
 
+## Linked environments
+
+Use **Linked environments → Check links** to ask T3 to check its existing links. The [adapter](../crates/providers/src/linked.rs) rechecks CLI 0.1.16, JSON support and local server readiness before running `t3 environment list --json`. The [T3 summary](https://github.com/pingdotgg/t3code/blob/v0.1.16/packages/contracts/src/peerLink.ts) is reduced to an exact environment ID, status and access mode. Axiom accepts only canonical non-nil UUIDs and rejects an ambiguous or malformed list. Labels, URLs and errors from peers are discarded.
+
+Choose an ID explicitly. A refresh keeps the selection by ID, even on failure. Switching to **Local project** or closing the window clears the selection. This view has no local execution controls. A reachable link with more than read-only access shows instructions for delegation inside T3. The snapshot grants no permissions and may go stale. Recheck identity, grants and project in T3. See the [evidence and owner runbook](LINKED.md) for the outstanding live checks.
+
 ## T3 integration spike
 
 Use public interfaces only. Probe the installed version and features before selecting the integration.
