@@ -1,0 +1,13 @@
+{
+  "--version": "t3 v0.1.16\r\n",
+  "--help": "USAGE\n  t3 <subcommand> [flags] [<cwd>]\n\nSUBCOMMANDS\n  status    Settings\n  thread    Threads\n  new-command    Future command",
+  "status --help": "USAGE\n  t3 status [flags]\n\nFLAGS\n  --json    As JSON",
+  "status --json": {"service":{"supported":true,"futureEvent":{"payload":"private-marker"}},"provider":{"ready":true},"synthetic":"private-marker"},
+  "thread --help": "USAGE\n  t3 thread <subcommand> [flags]\n\nSUBCOMMANDS\n  list    List\n  show    Show\n  start    Start\n  send    Send\n  configure    Configure",
+  "thread start --help": "USAGE\n  t3 thread start [flags] <project> <message>\n\nFLAGS\n  --json    JSON\n  --wait    Wait",
+  "thread send --help": "USAGE\n  t3 thread send [flags] <thread> <message>\n\nFLAGS\n  --json    JSON\n  --wait    Wait",
+  "thread show --help": "USAGE\n  t3 thread show [flags] <thread>\n\nFLAGS\n  --json    JSON",
+  "thread configure --help": "USAGE\n  t3 thread configure [flags] <thread>\n\nFLAGS\n  --json    JSON",
+  "thread list --help": "USAGE\n  t3 thread list [flags]\n\nFLAGS\n  --json    JSON\n  --project string    Scope",
+  "thread list --project 00000000-0000-0000-0000-000000000000 --json": []
+}

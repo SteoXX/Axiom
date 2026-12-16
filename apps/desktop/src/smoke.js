@@ -17,7 +17,20 @@ async function verifyMetadata(language) {
     throw new Error(`Expected Axiom in ${language}. Got ${document.title}, html=${document.documentElement.lang}, main=${shell.lang}`);
 }
 
+async function verifySetup(language) {
+    const expected = language === "it" ? "riavvia Axiom" : "restart Axiom";
+    for (let attempt = 0; attempt < 60; attempt++) {
+        const setup = shell.querySelector("#t3-setup");
+        if (setup?.textContent.includes(expected) && setup.textContent.includes("AXIOM_T3_PATH") && setup.getBoundingClientRect().height > 0) {
+            return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error("Missing localized T3 setup guidance");
+}
+
 await verifyMetadata(initialLanguage);
+await verifySetup(initialLanguage);
 const { width, height } = heading.getBoundingClientRect();
 const style = getComputedStyle(heading);
 if (width <= 0 || height <= 0 || style.visibility !== "visible") {
@@ -27,4 +40,5 @@ if (width <= 0 || height <= 0 || style.visibility !== "visible") {
 const nextLanguage = initialLanguage === "en" ? "it" : "en";
 languageButton.click();
 await verifyMetadata(nextLanguage);
-return `${width}x${height}, Axiom, ${initialLanguage} -> ${nextLanguage}`;
+await verifySetup(nextLanguage);
+return `${width}x${height}, Axiom, T3 setup, ${initialLanguage} -> ${nextLanguage}`;

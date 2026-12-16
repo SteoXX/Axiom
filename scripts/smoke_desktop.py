@@ -43,7 +43,12 @@ def main():
             result = subprocess.run(
                 [args.executable.resolve()],
                 cwd=workdir,
-                env={**os.environ, "AXIOM_DESKTOP_SMOKE": "1"},
+                env={
+                    **os.environ,
+                    "AXIOM_DESKTOP_SMOKE": "1",
+                    # Never probe a runner's installed CLI or real T3 profile.
+                    "AXIOM_T3_PATH": str(Path(workdir).resolve() / "missing-t3"),
+                },
                 stdin=subprocess.DEVNULL,
                 stdout=logs,
                 stderr=subprocess.STDOUT,

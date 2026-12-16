@@ -57,7 +57,44 @@ button:hover {
   background: #26292e;
 }
 
-button:focus-visible {
+button:focus-visible, summary:focus-visible {
   outline: 2px solid #88b9ff;
   outline-offset: 3px;
 }
+
+aside {
+  background: #191b1f;
+  border-top: 1px solid #303339;
+  padding: 1rem 1.5rem;
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+}
+
+aside div {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+aside p, aside details {
+  margin: 0.25rem 0 0;
+  color: #adb3be;
+}
+
+summary {
+  color: #88b9ff;
+  cursor: pointer;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.25rem;
+}
+
+dt { font-family: monospace; }
+dd { margin: 0; }
+button:disabled { cursor: default; opacity: 0.6; }

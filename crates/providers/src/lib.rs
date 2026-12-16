@@ -1,0 +1,197 @@
+//! Local T3 Code discovery through the public host CLI.
+
+mod cli;
+pub use cli::T3;
+
+use axiom_engine::provider::{Discover, Discovery, DiscoveryError, Operation, Readiness, Support};
+use semver::Version;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+impl Discover for T3 {
+    async fn discover(&self) -> Result<Discovery, DiscoveryError> {
+        discover(&cli::locate().await?).await
+    }
+}
+
+// Neither captured channel may appear in an error, a Debug dump or the UI.
+enum Reply {
+    Success(String),
+    Failure(String),
+}
+
+trait Probe {
+    async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError>;
+}
+
+async fn discover(cli: &impl Probe) -> Result<Discovery, DiscoveryError> {
+    use Operation::*;
+    use Support::*;
+
+    let Reply::Success(version) = cli.run(&["--version"]).await? else {
+        return Err(DiscoveryError::Failed);
+    };
+    let version = version
+        .trim()
+        .strip_prefix("t3 v")
+        .and_then(|v| Version::parse(v).ok())
+        .ok_or(DiscoveryError::InvalidOutput)?;
+    let mut result = Discovery {
+        version: version.to_string(),
+        server: Readiness::Unverified,
+        // The host CLI has no provider health command. Never infer provider
+        // authentication from service settings, model options or reachability.
+        provider: Readiness::Unverified,
+        controls: BTreeMap::from([
+            (Stop, Unsupported),
+            (Resume, Unsupported),
+            (Usage, Unsupported),
+            (LinkedTarget, Unsupported),
+        ]),
+    };
+    let Ok(Reply::Success(root)) = cli.run(&["--help"]).await else {
+        return Ok(result);
+    };
+    let Some(commands) = section(&root, "SUBCOMMANDS") else {
+        return Ok(result);
+    };
+
+    if !commands.contains(&"status") {
+        result.controls.insert(Status, Unsupported);
+    } else if let Ok(Reply::Success(help)) = cli.run(&["status", "--help"]).await {
+        result
+            .controls
+            .insert(Status, flags(&help, "status", &["--json"]));
+        if result.require(Status).is_ok() && !valid_status(cli.run(&["status", "--json"]).await) {
+            result.controls.insert(Status, Unverified);
+        }
+    }
+
+    let thread_help;
+    let threads = if commands.contains(&"thread") {
+        let Ok(Reply::Success(help)) = cli.run(&["thread", "--help"]).await else {
+            return Ok(result);
+        };
+        thread_help = help;
+        let Some(names) = section(&thread_help, "SUBCOMMANDS") else {
+            return Ok(result);
+        };
+        names
+    } else {
+        Vec::new()
+    };
+
+    for (name, operation, wait) in [
+        ("start", Start, Some(StartAndWait)),
+        ("send", Send, Some(SendAndWait)),
+        ("list", List, None),
+        ("show", Show, None),
+        ("configure", Configure, None),
+    ] {
+        if !threads.contains(&name) {
+            result.controls.insert(operation, Unsupported);
+            if let Some(wait) = wait {
+                result.controls.insert(wait, Unsupported);
+            }
+            continue;
+        }
+        let Ok(Reply::Success(help)) = cli.run(&["thread", name, "--help"]).await else {
+            continue;
+        };
+        let command = format!("thread {name}");
+        result
+            .controls
+            .insert(operation, flags(&help, &command, &["--json"]));
+        if let Some(wait) = wait {
+            result
+                .controls
+                .insert(wait, flags(&help, &command, &["--json", "--wait"]));
+        }
+        if operation == List
+            && result.version == "0.1.16"
+            && result.require(List).is_ok()
+            && flags(&help, &command, &["--project"]) == Supported
+        {
+            result.server = server_readiness(cli).await;
+        }
+    }
+    Ok(result)
+}
+
+// Only inspect names in a help section. Mentions in descriptions, usage
+// examples or help for a different command do not advertise a control.
+fn section<'a>(help: &'a str, heading: &str) -> Option<Vec<&'a str>> {
+    let mut lines = help.lines();
+    lines.find(|line| line.trim() == heading)?;
+    let names = lines
+        .take_while(|line| line.starts_with(' '))
+        // T3's declarations are in column three. More deeply indented lines
+        // continue a description and can themselves begin with an option.
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| !line.starts_with(char::is_whitespace))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect::<Vec<_>>();
+    (!names.is_empty()).then_some(names)
+}
+
+fn flags(help: &str, command: &str, required: &[&str]) -> Support {
+    let usage = format!("t3 {command} [flags]");
+    if !help
+        .lines()
+        .any(|line| line.trim_start().starts_with(&usage))
+    {
+        return Support::Unverified;
+    }
+    match section(help, "FLAGS") {
+        Some(names) if required.iter().all(|flag| names.contains(flag)) => Support::Supported,
+        Some(_) => Support::Unsupported,
+        None => Support::Unverified,
+    }
+}
+
+fn valid_status(reply: Result<Reply, DiscoveryError>) -> bool {
+    let Ok(Reply::Success(text)) = reply else {
+        return false;
+    };
+    serde_json::from_str::<Value>(&text)
+        .is_ok_and(|event| event["service"]["supported"].is_boolean())
+}
+
+// A project-independent read. Avoid enumerating the user's real threads.
+// v0.1.16 prints diagnostics on stderr even with --json.
+const NIL_PROJECT: &str = "00000000-0000-0000-0000-000000000000";
+
+async fn server_readiness(cli: &impl Probe) -> Readiness {
+    match cli
+        .run(&["thread", "list", "--project", NIL_PROJECT, "--json"])
+        .await
+    {
+        // No real threads are expected for the nil project. A non-empty
+        // response, including an array of errors, has unknown semantics.
+        Ok(Reply::Success(text))
+            if serde_json::from_str::<Vec<Value>>(&text).is_ok_and(|events| events.is_empty()) =>
+        {
+            Readiness::Ready
+        }
+        Ok(Reply::Failure(error)) => {
+            let error = error.trim();
+            if error
+                == format!(
+                    "No T3 Code project matches '{NIL_PROJECT}'. Pass a project id or a path inside a project."
+                )
+            {
+                Readiness::Ready
+            } else if error.starts_with("No running T3 Code server uses ")
+                && error.ends_with(". Start T3 Code, then retry.")
+            {
+                Readiness::NotReady
+            } else {
+                Readiness::Unverified
+            }
+        }
+        _ => Readiness::Unverified,
+    }
+}
+
+#[cfg(test)]
+mod tests;

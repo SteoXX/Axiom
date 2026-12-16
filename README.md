@@ -2,7 +2,7 @@
 
 **A desktop software factory for Linux, Windows and macOS.** Give Axiom a brief, answer the decisions that matter and inspect the tested change before delivery.
 
-**M0 desktop preview.** The shell opens an empty workspace offline. You can switch between English and Italian and close the window. Project management and agent runs are still planned.
+**Desktop preview.** The shell opens an empty workspace offline. It checks the [local T3 Code CLI](docs/PROVIDERS.md#local-discovery) in the background. You can inspect advertised commands, retry discovery and switch between English and Italian. Project management and agent runs are still planned.
 
 [Install the native prerequisites](docs/TESTING.md#prerequisites), then run these commands from the repository root.
 

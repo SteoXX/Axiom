@@ -1,0 +1,270 @@
+use super::{Probe, Reply};
+use axiom_engine::provider::DiscoveryError;
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+use std::{
+    env,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+    time::timeout,
+};
+
+const MAX_BYTES: u64 = 64 * 1024;
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Discover the local launcher only. No shell command strings or project paths.
+pub struct T3;
+
+pub(super) async fn locate() -> Result<PathBuf, DiscoveryError> {
+    tokio::task::spawn_blocking(|| {
+        resolve(
+            env::var_os("AXIOM_T3_PATH").as_deref(),
+            env::var_os("PATH").as_deref(),
+            env::home_dir(),
+        )
+    })
+    .await
+    .map_err(|_| DiscoveryError::Launch)?
+}
+
+fn is_launcher(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
+fn resolve(
+    explicit: Option<&OsStr>,
+    path: Option<&OsStr>,
+    home: Option<PathBuf>,
+) -> Result<PathBuf, DiscoveryError> {
+    if let Some(value) = explicit {
+        let path = Path::new(value);
+        return if path.is_absolute() && is_launcher(path) {
+            Ok(path.to_owned())
+        } else {
+            Err(DiscoveryError::InvalidPath)
+        };
+    }
+
+    // The official Windows installer writes t3.cmd. Prefer a native executable
+    // in the same directory. Skip relative and empty PATH entries.
+    let names: &[&str] = if cfg!(windows) {
+        &["t3.exe", "t3.cmd"]
+    } else {
+        &["t3"]
+    };
+    path.into_iter()
+        .flat_map(env::split_paths)
+        .chain(home.map(|home| home.join(".local").join("bin")))
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|candidate| is_launcher(candidate))
+        .ok_or(DiscoveryError::Missing)
+}
+
+async fn read_pipe(pipe: impl AsyncRead + Unpin) -> Result<Vec<u8>, DiscoveryError> {
+    let mut bytes = Vec::new();
+    pipe.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| DiscoveryError::Failed)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(DiscoveryError::InvalidOutput);
+    }
+    Ok(bytes)
+}
+
+// KillOnDrop covers the Windows job and the immediate child. On Unix,
+// cancellation must also signal the entire group before dropping the handle.
+struct ProbeChild(Box<dyn ChildWrapper>);
+
+impl Drop for ProbeChild {
+    fn drop(&mut self) {
+        if self.0.id().is_some() {
+            let _ = self.0.start_kill();
+        }
+    }
+}
+
+impl Probe for PathBuf {
+    async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {
+        let path = self;
+
+        let mut command = Command::new(path);
+        command
+            .args(args)
+            .current_dir(path.parent().ok_or(DiscoveryError::InvalidPath)?)
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .env("NO_COLOR", "1")
+            .env("DO_NOT_TRACK", "1");
+        let mut command = CommandWrap::from(command);
+        command.wrap(KillOnDrop);
+        #[cfg(unix)]
+        command.wrap(process_wrap::tokio::ProcessGroup::leader());
+        #[cfg(windows)]
+        command
+            .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
+            .wrap(process_wrap::tokio::JobObject);
+
+        let mut child = ProbeChild(command.spawn().map_err(|_| DiscoveryError::Launch)?);
+        let stdout = child.0.stdout().take().ok_or(DiscoveryError::Launch)?;
+        let stderr = child.0.stderr().take().ok_or(DiscoveryError::Launch)?;
+        // The first invocation of the npm launcher can be substantially slower.
+        let deadline = if args == ["--version"] {
+            VERSION_TIMEOUT
+        } else {
+            PROBE_TIMEOUT
+        };
+        let result = timeout(deadline, async {
+            let (output, error) = tokio::try_join!(read_pipe(stdout), read_pipe(stderr))?;
+            let status = child.0.wait().await.map_err(|_| DiscoveryError::Failed)?;
+            if status.success() {
+                Ok(Reply::Success(
+                    String::from_utf8(output).map_err(|_| DiscoveryError::InvalidOutput)?,
+                ))
+            } else if status.code() == Some(1) {
+                Ok(Reply::Failure(String::from_utf8_lossy(&error).into_owned()))
+            } else {
+                Err(DiscoveryError::Failed)
+            }
+        })
+        .await
+        .unwrap_or(Err(DiscoveryError::Timeout));
+        if result.is_err() && child.0.id().is_some() {
+            let _ = child.0.start_kill();
+            let _ = timeout(Duration::from_secs(1), child.0.wait()).await;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[tokio::test]
+    async fn native_launcher_in_a_path_with_spaces_and_unicode() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("Città di prova");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = if cfg!(windows) { "t3.cmd" } else { "t3" };
+        let cli = bin.join(script);
+        let path = env::join_paths([Path::new("."), &bin]).unwrap();
+        assert_eq!(
+            resolve(None, Some(&path), None),
+            Err(DiscoveryError::Missing)
+        );
+        fs::write(
+            &cli,
+            if cfg!(windows) {
+                "@echo off\r\necho t3 v0.1.16\r\n"
+            } else {
+                "#!/bin/sh\necho t3 v0.1.16\n"
+            },
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(resolve(None, None, Some(home)).unwrap(), cli);
+        assert_eq!(resolve(None, Some(&path), None).unwrap(), cli);
+        assert_eq!(resolve(Some(cli.as_os_str()), None, None).unwrap(), cli);
+        assert_eq!(
+            resolve(Some(OsStr::new("relative")), Some(&path), None),
+            Err(DiscoveryError::InvalidPath)
+        );
+        assert_eq!(
+            resolve(Some(bin.join("missing").as_os_str()), Some(&path), None),
+            Err(DiscoveryError::InvalidPath)
+        );
+        assert!(
+            matches!(cli.run(&["--version"]).await, Ok(Reply::Success(version)) if version.trim() == "t3 v0.1.16")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_executable_file_cannot_shadow_the_next_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let other = root.path().join("bin");
+        fs::create_dir(&other).unwrap();
+        let first = root.path().join("t3");
+        let second = other.join("t3");
+        fs::write(&first, "").unwrap();
+        fs::write(&second, "").unwrap();
+        fs::set_permissions(&second, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = env::join_paths([root.path(), &other]).unwrap();
+        assert_eq!(resolve(None, Some(&path), None).unwrap(), second);
+        assert_eq!(
+            resolve(Some(first.as_os_str()), Some(&path), None),
+            Err(DiscoveryError::InvalidPath)
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_launcher_stops_its_sleeping_child() {
+        let root = tempfile::tempdir().unwrap();
+        let cli = root
+            .path()
+            .join(if cfg!(windows) { "t3.cmd" } else { "t3" });
+        // Use the Python runtime required by native smoke checks. Keep the
+        // launcher alive to ensure cancellation must also reach a grandchild.
+        let script =
+            "import time; open('started','w').close(); time.sleep(1); open('leaked','w').close()";
+        #[cfg(windows)]
+        fs::write(&cli, format!("@echo off\r\npython -c \"{script}\"\r\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(
+                &cli,
+                format!("#!/bin/sh\npython3 -c \"{script}\"\nexit $?\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let task = tokio::spawn(async move { cli.run(&["--version"]).await });
+        timeout(Duration::from_secs(10), async {
+            while !root.path().join("started").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("launcher must start its child");
+        task.abort();
+        assert!(matches!(task.await, Err(error) if error.is_cancelled()));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(!root.path().join("leaked").exists());
+    }
+
+    #[tokio::test]
+    async fn reject_truncated_output() {
+        let large = vec![b'x'; MAX_BYTES as usize + 1];
+        assert_eq!(
+            read_pipe(&large[..]).await,
+            Err(DiscoveryError::InvalidOutput)
+        );
+    }
+}
