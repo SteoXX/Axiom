@@ -46,8 +46,8 @@ impl Language {
             generate: tr("Generate plan", "Genera piano"),
             model: tr("Planning model", "Modello di pianificazione"),
             billing: tr(
-                "Billing unverified · Cost estimate unavailable · No fallback",
-                "Fatturazione non verificata · Stima non disponibile · Nessuna alternativa automatica",
+                "Billing unverified · Cost and remaining quota unavailable",
+                "Fatturazione non verificata · Costo e quota residua non disponibili",
             ),
             grants: tr("Proposed permissions", "Permessi proposti"),
             scope_hint: tr(
@@ -60,8 +60,8 @@ impl Language {
                 "Imposta l’ID progetto T3 locale in Progetti e seleziona solo repository locali.",
             ),
             consent: tr(
-                "I verified this T3 project, Codex account and billing. Authorize one planning turn. T3 may run with full access.",
-                "Ho verificato progetto T3, account Codex e fatturazione. Autorizzo un turno di pianificazione. T3 può avere accesso completo.",
+                "I checked this T3 project. I authorize one planning turn on my existing Codex account with no paid fallback. T3 may run with full access.",
+                "Ho verificato il progetto T3. Autorizzo un turno di pianificazione con il mio account Codex esistente, senza alternative a pagamento. T3 può avere accesso completo.",
             ),
             review: tr("Plan review", "Revisione del piano"),
             approve: tr("Approve plan", "Approva piano"),

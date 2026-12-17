@@ -25,6 +25,18 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy)]
 pub(crate) struct Busy(pub Signal<bool>);
 
+// Canvas owns the signal. Cancelling the scoped future on an unexpected
+// unmount must release the navigation lock, even before its first poll.
+struct Pending(Signal<bool>);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Ok(mut locked) = self.0.try_write() {
+            *locked = false;
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Options {
     model: Model,
@@ -121,7 +133,7 @@ pub(crate) fn Generate(
     let l = language.plan();
     let mut busy = use_context::<Busy>().0;
     let mut error = use_signal(|| None);
-    let mut authorized = use_signal(|| false);
+    let mut authorized = use_signal(|| None::<RequestDraft>);
     let text = draft.read();
     let options = &text.planning;
     let invalid_target = project.local_t3.is_none()
@@ -129,7 +141,7 @@ pub(crate) fn Generate(
             text.repositories.contains(&r.id) && !matches!(r.registration.target, Target::Local(_))
         });
     let blocked = busy()
-        || !authorized()
+        || authorized.read().as_ref() != Some(&*text)
         || project.archived
         || invalid_target
         || !ready(discovery)
@@ -144,7 +156,7 @@ pub(crate) fn Generate(
             label {r#for:"planning-model","{l.model}"}
             select {id:"planning-model", disabled:busy(), value:if options.model==Model::SolMedium{"sol"}else{"astra"},
                 onchange:move |e| {
-                    authorized.set(false);
+                    authorized.set(None);
                     draft.write().planning.model=if e.value()=="astra"{Model::AstraHigh}else{Model::SolMedium};
                 },
                 option {value:"sol","{language.model(Model::SolMedium)}"}
@@ -154,9 +166,9 @@ pub(crate) fn Generate(
                 summary {"{l.grants}"}
                 small {"{l.scope_hint}"}
                 label {r#for:"plan-read","{language.inbox().read}"}
-                textarea {id:"plan-read",rows:2,disabled:busy(),initial_value:"{options.read}",oninput:move |e|{authorized.set(false); draft.write().planning.read=e.value();}}
+                textarea {id:"plan-read",rows:2,disabled:busy(),initial_value:"{options.read}",oninput:move |e|{authorized.set(None); draft.write().planning.read=e.value();}}
                 label {r#for:"plan-write","{language.inbox().write}"}
-                textarea {id:"plan-write",rows:2,disabled:busy(),initial_value:"{options.write}",oninput:move |e|{authorized.set(false); draft.write().planning.write=e.value();}}
+                textarea {id:"plan-write",rows:2,disabled:busy(),initial_value:"{options.write}",oninput:move |e|{authorized.set(None); draft.write().planning.write=e.value();}}
                 for repo in &project.repositories {
                     if text.repositories.contains(&repo.id){
                         strong { "{repository_label(repo)}" }
@@ -179,21 +191,22 @@ pub(crate) fn Generate(
             if let Some(t3)=project.local_t3 {code {"T3 Code · {t3}"}}
             small {"{l.billing}"}
             label {class:"plan-check",
-                input {r#type:"checkbox",id:"plan-consent",disabled:busy()||invalid_target,checked:authorized(),onchange:move|e|authorized.set(e.checked())}
+                input {r#type:"checkbox",id:"plan-consent",disabled:busy()||invalid_target,checked:authorized.read().as_ref()==Some(&*text),onchange:move|e|authorized.set(e.checked().then(||draft.peek().clone()))}
                 "{l.consent}"
             }
             if let Some(problem)=error.read().as_ref() {p {role:"alert",class:"notice","{language.plan_error(problem)}"}}
             button {id:"generate-plan",class:"primary",disabled:blocked,onclick:move |_|{
-                if blocked || *busy.peek() || !*authorized.peek(){return;}
+                if blocked || *busy.peek() || authorized.peek().as_ref()!=Some(&*draft.peek()){return;}
                 let project=project.clone();
                 let settings=settings.clone();
                 let draft=draft.peek().clone();
                 busy.set(true);
-                authorized.set(false);
+                let pending=Pending(busy);
+                authorized.set(None);
                 error.set(None);
                 spawn(async move{
                     let result=start(project,draft,settings).await;
-                    busy.set(false);
+                    drop(pending);
                     match result {Ok(run)=>review.call(run),Err(e)=>error.set(Some(e))}
                 });
             },if busy(){"{language.messages().contacting}"}else{"{l.generate}"}}
@@ -204,7 +217,7 @@ pub(crate) fn Generate(
 enum Action {
     Inspect,
     Resume,
-    Edit(Edit),
+    Edit(Box<Edit>),
 }
 
 async fn apply(expected: Generation, action: Action) -> Result<(), Error> {
@@ -214,7 +227,7 @@ async fn apply(expected: Generation, action: Action) -> Result<(), Error> {
     }
     match action {
         Action::Edit(change) => {
-            review::edit(&db, &expected, change).await?;
+            review::edit(&db, &expected, *change).await?;
         }
         Action::Inspect | Action::Resume => {
             let planner = Planner {
@@ -265,10 +278,11 @@ pub(crate) fn Review(
             return;
         }
         busy.set(true);
+        let pending = Pending(busy);
         feedback.set(None);
         spawn(async move {
             let result = apply(g, action).await;
-            busy.set(false);
+            drop(pending);
             if !matches!(result, Err(Error::Invalid(_))) {
                 reload();
             }
@@ -338,10 +352,10 @@ fn Content(
                 div {class:"plan-actions",
                     strong {id:"plan-disposition","{language.disposition(p.disposition)}"}
                     if p.disposition!=Disposition::Declined{
-                        button {id:"decline-plan",disabled:blocked,onclick:move |_|command.call(Action::Edit(Edit::Decline)),"{l.decline}"}
+                        button {id:"decline-plan",disabled:blocked,onclick:move |_|command.call(Action::Edit(Box::new(Edit::Decline))),"{l.decline}"}
                     }
                     if p.disposition==Disposition::Awaiting{
-                        button {id:"approve-plan",class:"primary",disabled:blocked,onclick:move |_|command.call(Action::Edit(Edit::Approve)),"{l.approve} v{revision}"}
+                        button {id:"approve-plan",class:"primary",disabled:blocked,onclick:move |_|command.call(Action::Edit(Box::new(Edit::Approve))),"{l.approve} v{revision}"}
                     }
                 }
             }
@@ -365,6 +379,7 @@ fn Content(
                 p {"{resolution.answer.text}"}
                 if g.workspace.is_some(){
                     if offline {p {class:"notice","{language.workspace().offline}"}}
+                    code {"T3 Code · {g.t3_project}"}
                     small {"{l.billing}"}
                     label {class:"plan-check",input {r#type:"checkbox",checked:authorized(),disabled:blocked,onchange:move |e|authorized.set(e.checked())}"{l.consent}"}
                     button {id:"continue-plan",class:"primary",disabled:blocked||offline||!authorized(),onclick:move |_|{
@@ -389,7 +404,7 @@ fn Content(
                     p {"{p.rationale}"}
                     small {"{l.no_execution}"}
                 }
-                inspector::Inspector {key:"{task.id}",language,task:task.clone(),g:g.clone(),disabled:blocked,submit:move|edit|command.call(Action::Edit(edit))}
+                inspector::Inspector {key:"{task.id}",language,task:task.clone(),g:g.clone(),disabled:blocked,submit:move|edit|command.call(Action::Edit(Box::new(edit)))}
             }
         } else {p {class:"notice","{l.legacy}"}}
     }

@@ -462,7 +462,7 @@ mod review_tests {
         let pending = edit(db, &g, Edit::Ask(task.id.clone(), question))
             .await
             .unwrap();
-        assert_eq!(pending.plan().unwrap().tasks, [task.clone()]);
+        assert_eq!(pending.plan().unwrap().tasks, std::slice::from_ref(&task));
         assert!(pending.plan().unwrap().endorsements.is_empty());
         let ctx = pending.decision().unwrap().unwrap().context;
         decisions::answer(
