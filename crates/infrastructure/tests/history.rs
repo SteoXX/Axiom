@@ -266,6 +266,7 @@ async fn real_v6_upgrade_preserves_unfinished_work_without_inventing_ownership_o
     // v6 keyed operations by run, without enforcing global request identity.
     let mut other = plan(ProjectId::parse("fee319af-5f2d-4c8a-8d15-fb79c06ee717").unwrap());
     other.input.request = pending.input.request;
+    other.input.run = clarification.id.try_into().unwrap();
     other.input.brief = "A different request on a second project".into();
     sqlx::query("INSERT INTO planning(project_id,run_id,sequence,plan_id,state) VALUES(?,?,1,?,?)")
         .bind(other.input.project.to_string())
@@ -300,6 +301,7 @@ async fn real_v6_upgrade_preserves_unfinished_work_without_inventing_ownership_o
     let imported = db.history(other.input.project).await.unwrap();
     assert_eq!(imported.entries.len(), 1);
     assert_eq!(imported.entries[0].request.id, pending.input.request);
+    assert_eq!(imported.entries[0].run, other.input.run);
     assert_eq!(
         imported.entries[0].request.brief.as_ref(),
         Some(&other.input.brief)

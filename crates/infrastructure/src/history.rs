@@ -64,22 +64,39 @@ pub(super) async fn record(
     event: Event,
     legacy_date: Option<&str>,
 ) -> Result<(), Error> {
-    let run = event.run.to_string();
+    let mut run = event.run.to_string();
     let mut request = event.request.id.to_string();
     let intent = encode(&event.request)?;
-    let existing: Option<String> = sqlx::query_scalar(
-        "SELECT intent FROM runs JOIN requests USING(request_id) WHERE run_id=?",
+    // Pre-v7 operations only guaranteed uniqueness within a workflow.
+    // Prefer a previously imported alias on every subsequent append.
+    let alias = format!("legacy/{:?}/{run}", event.request.workflow);
+    let existing: Option<(String, String)> = sqlx::query_as(
+        "SELECT run_id,intent FROM runs JOIN requests USING(request_id)
+         WHERE run_id IN (?1,?2) ORDER BY run_id=?2 DESC LIMIT 1",
     )
     .bind(&run)
+    .bind(&alias)
     .fetch_optional(&mut *db)
     .await
     .map_err(storage)?;
-    if let Some(original) = existing {
-        // The serialized intent includes the original typed RequestId.
-        if original != intent {
-            return Err(Error::Stale);
+    let new_run = match existing {
+        None => true,
+        Some((key, original)) if original == intent => {
+            run = key;
+            false
         }
-    } else {
+        Some((key, original))
+            if legacy_date.is_some()
+                && key != alias
+                && decode::<axiom_engine::history::Request>(&original)?.workflow
+                    != event.request.workflow =>
+        {
+            run = alias;
+            true
+        }
+        Some(_) => return Err(Error::Stale),
+    };
+    if new_run {
         let project = owner(db, &event.origin, legacy_date.is_some()).await?;
         let project_id = project.map(|p| p.to_string());
         let previous: Option<(Option<String>, String)> =
@@ -211,7 +228,8 @@ impl SqliteJournal {
                     |(intent, run, created, revision, status, settings, evidence)| {
                         Ok(Entry {
                             request: decode(&intent)?,
-                            run: RunId::parse(&run).map_err(storage)?,
+                            run: RunId::parse(run.rsplit('/').next().ok_or(Error::Storage)?)
+                                .map_err(storage)?,
                             created,
                             revision,
                             status: decode(&status)?,
