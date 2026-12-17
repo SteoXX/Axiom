@@ -29,9 +29,30 @@ async fn exists(path: &Path) -> Result<bool, Error> {
 
 // A dropped Git future must also terminate helpers, including filters. On Unix,
 // KillOnDrop handles the immediate child but does not signal its process group.
-struct GitChild(Box<dyn ChildWrapper>);
+pub(super) struct OwnedChild(pub(super) Box<dyn ChildWrapper>);
 
-impl Drop for GitChild {
+impl OwnedChild {
+    pub(super) fn spawn(command: Command) -> std::io::Result<Self> {
+        let mut command = CommandWrap::from(command);
+        command.wrap(KillOnDrop);
+        #[cfg(unix)]
+        command.wrap(process_wrap::tokio::ProcessGroup::leader());
+        #[cfg(windows)]
+        command
+            .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
+            .wrap(process_wrap::tokio::JobObject);
+        command.spawn().map(Self)
+    }
+
+    pub(super) async fn stop(&mut self) {
+        if self.0.id().is_some() {
+            let _ = self.0.start_kill();
+            let _ = timeout(Duration::from_secs(1), self.0.wait()).await;
+        }
+    }
+}
+
+impl Drop for OwnedChild {
     fn drop(&mut self) {
         if self.0.id().is_some() {
             let _ = self.0.start_kill();
@@ -39,8 +60,53 @@ impl Drop for GitChild {
     }
 }
 
-async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
-    let mut command = Command::new("git");
+// Command resolution must not search a worker-controlled current directory.
+// Explicit paths stay explicit. Retain the selected filename for multicall
+// programs such as rustup, which rely on argv[0] even when reached by symlink.
+pub(super) async fn executable(dir: &Path, program: &str) -> Option<PathBuf> {
+    let dir = dir.to_owned();
+    let name = PathBuf::from(program);
+    tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        let name = match name.extension() {
+            Some(ext) if ext.eq_ignore_ascii_case("exe") => name,
+            None => name.with_extension("exe"),
+            _ => return None,
+        };
+        let explicit = name
+            .parent()
+            .is_some_and(|parent| !parent.as_os_str().is_empty());
+        let available = |path: &Path| {
+            let Ok(metadata) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            metadata.is_file()
+        };
+        if explicit {
+            let path = dir.join(name);
+            return (path.is_absolute() && available(&path)).then_some(path);
+        }
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .filter(|root| root.is_absolute())
+            .map(|root| root.join(&name))
+            .find(|path| {
+                available(path) && dunce::canonicalize(path).is_ok_and(|p| !p.starts_with(&dir))
+            })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub(super) fn local_command(dir: &Path, program: &Path) -> Command {
+    let mut command = Command::new(program);
     // In particular, never inherit an index or work tree from a calling hook.
     for (key, _) in std::env::vars_os() {
         if key
@@ -53,8 +119,19 @@ async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     }
     command
         .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1");
+    command
+}
+
+pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+    let program = executable(dir, "git").await.ok_or(Error::Git)?;
+    let mut command = local_command(dir, &program);
+    command
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args([
             "-c",
@@ -65,19 +142,8 @@ async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
             "core.untrackedCache=false",
         ])
         .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut command = CommandWrap::from(command);
-    command.wrap(KillOnDrop);
-    #[cfg(unix)]
-    command.wrap(process_wrap::tokio::ProcessGroup::leader());
-    #[cfg(windows)]
-    command
-        .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
-        .wrap(process_wrap::tokio::JobObject);
-
-    let mut child = GitChild(command.spawn().map_err(|_| Error::Git)?);
+    let mut child = OwnedChild::spawn(command).map_err(|_| Error::Git)?;
     let stdout = child.0.stdout().take().ok_or(Error::Git)?;
     let result = timeout(Duration::from_secs(60), async {
         const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
@@ -96,14 +162,13 @@ async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     })
     .await
     .unwrap_or(Err(Error::Uncertain));
-    if result.is_err() && child.0.id().is_some() {
-        let _ = child.0.start_kill();
-        let _ = timeout(Duration::from_secs(1), child.0.wait()).await;
+    if result.is_err() {
+        child.stop().await;
     }
     result
 }
 
-async fn line(dir: &Path, args: &[&str]) -> Result<String, Error> {
+pub(super) async fn line(dir: &Path, args: &[&str]) -> Result<String, Error> {
     let mut data = git(dir, args).await?;
     if data.pop() != Some(b'\n') {
         return Err(Error::Git);
@@ -119,12 +184,24 @@ async fn checkout(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-async fn head(dir: &Path) -> Result<String, Error> {
+pub(super) async fn head(dir: &Path) -> Result<String, Error> {
     let sha = line(dir, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
     if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(Error::Git);
     }
     Ok(sha)
+}
+
+// Reject hidden index flags (assume-unchanged or sparse) and unresolved entries.
+pub(super) async fn visible_index(dir: &Path) -> Result<(), Error> {
+    let index = git(dir, &["ls-files", "-v", "-z"]).await?;
+    if index
+        .split(|&b| b == 0)
+        .any(|entry| !entry.is_empty() && !entry.starts_with(b"H "))
+    {
+        return Err(Error::Dirty);
+    }
+    Ok(())
 }
 
 async fn registered(run: &Run) -> Result<bool, Error> {
@@ -252,25 +329,21 @@ impl Worktrees for Git {
         if exists(&Path::new(&admin).join("locked")).await? {
             return Err(Error::Busy);
         }
-        // Git's ordinary remove permits ignored files. Also refuse index flags
-        // that could hide local edits from status (assume-unchanged or sparse).
-        let index = git(&run.path, &["ls-files", "-v", "-z"]).await?;
-        if index
-            .split(|&b| b == 0)
-            .any(|entry| !entry.is_empty() && !entry.starts_with(b"H "))
-            || !git(
-                &run.path,
-                &[
-                    "status",
-                    "--porcelain=v1",
-                    "-z",
-                    "--ignored",
-                    "--untracked-files=all",
-                    "--ignore-submodules=none",
-                ],
-            )
-            .await?
-            .is_empty()
+        // Git's ordinary remove permits ignored files.
+        visible_index(&run.path).await?;
+        if !git(
+            &run.path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--ignored",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
+        )
+        .await?
+        .is_empty()
         {
             return Err(Error::Dirty);
         }
