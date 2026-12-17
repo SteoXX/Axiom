@@ -35,7 +35,7 @@ pub enum Flag {
     IndependentReview,
     CosmeticFixes,
     AutomaticMerge,
-    ConfirmComplex,
+    ConfirmEveryPlan,
     RetainFailed,
     WaitForQuota,
 }
@@ -45,12 +45,15 @@ impl Flag {
         Self::IndependentReview,
         Self::CosmeticFixes,
         Self::AutomaticMerge,
-        Self::ConfirmComplex,
+        Self::ConfirmEveryPlan,
         Self::RetainFailed,
         Self::WaitForQuota,
     ];
     fn builtin(self) -> bool {
-        !matches!(self, Self::CosmeticFixes | Self::AutomaticMerge)
+        !matches!(
+            self,
+            Self::CosmeticFixes | Self::AutomaticMerge | Self::ConfirmEveryPlan
+        )
     }
 }
 

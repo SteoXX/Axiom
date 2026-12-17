@@ -172,8 +172,8 @@ impl Language {
                 "Correzioni estetiche automatiche",
             ),
             Flag::AutomaticMerge => self.translated("Automatic merge", "Unione automatica"),
-            Flag::ConfirmComplex => {
-                self.translated("Confirm complex plans", "Conferma piani complessi")
+            Flag::ConfirmEveryPlan => {
+                self.translated("Always confirm plans", "Conferma sempre i piani")
             }
             Flag::RetainFailed => {
                 self.translated("Retain failed worktrees", "Conserva worktree non riusciti")
