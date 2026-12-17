@@ -302,6 +302,28 @@ mod tests {
     use Change::*;
 
     #[test]
+    fn only_a_known_unassigned_plan_can_restore_its_project_identity() {
+        let id = ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap();
+        let mut catalog = Catalog::default();
+        assert_eq!(
+            catalog.clone().apply(Recover(id, "Editor".into())),
+            Err(Error::Stale)
+        );
+        let active = Active {
+            project: id,
+            run: RunId::new(),
+            work: Work::Planning,
+        };
+        catalog.unassigned.push(active);
+        let recovered = catalog.apply(Recover(id, "Editor".into())).unwrap();
+        let project = recovered.project(id).unwrap();
+        assert!(project.local_t3.is_none() && project.repositories.is_empty());
+        assert_eq!(recovered.active, [active]);
+        assert!(recovered.unassigned.is_empty());
+        assert_eq!(recovered.apply(Remove(id)), Err(Error::Busy));
+    }
+
+    #[test]
     fn archived_projects_reserve_names_and_active_work_blocks_removal() {
         let mut catalog = Catalog::default()
             .apply(Create("Editor".into(), None))

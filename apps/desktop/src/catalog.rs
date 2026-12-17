@@ -98,6 +98,10 @@ impl Draft {
 }
 
 impl State {
+    fn needs_refresh(&self) -> bool {
+        self.error == Some(Error::SavedNeedsRefresh)
+    }
+
     fn edit(&mut self, draft: Draft) {
         self.generation += 1;
         self.draft = draft;
@@ -128,11 +132,14 @@ async fn load(expected: i64, change: Option<Change>) -> Result<Catalog, Error> {
 }
 
 pub(crate) fn dispatch(mut state: Signal<State>, mut count: Signal<usize>, change: Option<Change>) {
-    if state.peek().busy {
+    if state.peek().busy || (change.is_some() && state.peek().needs_refresh()) {
         return;
     }
-    let previous = state.peek().draft.project;
-    let creating = matches!(change, Some(Change::Create(..) | Change::Recover(..)));
+    let previous = match &change {
+        Some(Change::Recover(id, _)) => Some(*id),
+        _ => state.peek().draft.project,
+    };
+    let creating = matches!(change, Some(Change::Create(..)));
     let refresh = change.is_none();
     let revision = state.peek().data.revision;
     state.write().busy = true;
@@ -157,6 +164,7 @@ pub(crate) fn dispatch(mut state: Signal<State>, mut count: Signal<usize>, chang
                     state.select(selected);
                 }
             }
+            Err(_) if state.needs_refresh() => {}
             Err(error) => state.error = Some(error),
         }
     });
@@ -195,7 +203,8 @@ pub(crate) fn Projects(
     let selected = draft.project.and_then(|id| view.data.project(id));
     let archived = selected.is_some_and(|p| p.archived);
     let active = selected.is_some_and(|p| view.data.busy(p.id));
-    let busy = view.busy;
+    let busy = view.busy || view.needs_refresh();
+    let loading = view.busy;
     let generation = view.generation;
     let mut edit = move |draft| {
         if !state.peek().busy && state.peek().generation == generation {
@@ -234,7 +243,7 @@ pub(crate) fn Projects(
                         }
                     }}
                 }
-                button { id: "catalog-refresh", disabled: busy, onclick: move |_| dispatch(state, count, None),
+                button { id: "catalog-refresh", disabled: loading, onclick: move |_| dispatch(state, count, None),
                     {copy.refresh}
                 }
             }
@@ -330,7 +339,7 @@ pub(crate) fn Projects(
                 if let Some(error) = view.error {
                     p { class: "notice", role: "alert", "{language.catalog_error(error)}" }
                 }
-                if busy { small { role: "status", {copy.updating} } }
+                if loading { small { role: "status", {copy.updating} } }
                 if draft.registering {
                     RepositoryFields { language, state, disabled: busy || archived || (active && draft.repository.is_some()) }
                 } else {
@@ -447,6 +456,8 @@ fn PendingPlan(language: Language, run: RunId) -> Element {
                 Some(Some(plan)) => rsx! {
                     p { "{plan.input.brief}" }
                     for criterion in &plan.input.criteria { p { "{criterion}" } }
+                    p { "T3 Code · {plan.t3_project}" }
+                    code { "Axiom plan {plan.id}" }
                     if let Some(binding) = &plan.binding {
                         p { "T3 Code · {binding.thread}" }
                     }
