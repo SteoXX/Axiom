@@ -229,6 +229,35 @@ pub struct Checkout {
     pub dirty: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckoutIssue {
+    Missing,
+    Permission,
+    Unavailable,
+}
+
+fn access_issue(error: std::io::Error) -> CheckoutIssue {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => CheckoutIssue::Missing,
+        std::io::ErrorKind::PermissionDenied => CheckoutIssue::Permission,
+        _ => CheckoutIssue::Unavailable,
+    }
+}
+
+/// Keep missing registrations and denied access distinct from Git failures.
+pub async fn checkout_status(target: &Target) -> Result<Checkout, CheckoutIssue> {
+    let Target::Local(root) = target else {
+        return Err(CheckoutIssue::Unavailable);
+    };
+    let _ = tokio::fs::read_dir(root).await.map_err(access_issue)?;
+    tokio::fs::metadata(root.join(".git"))
+        .await
+        .map_err(access_issue)?;
+    inspect_checkout(target)
+        .await
+        .map_err(|_| CheckoutIssue::Unavailable)
+}
+
 /// Inspect only an explicitly selected local checkout. Never reinterpret a
 /// missing registration as the enclosing repository after a folder is moved.
 pub async fn inspect_checkout(target: &Target) -> Result<Checkout, Error> {
@@ -290,6 +319,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn permission_errors_do_not_report_missing_checkout() {
+        assert_eq!(
+            access_issue(std::io::ErrorKind::PermissionDenied.into()),
+            CheckoutIssue::Permission
+        );
+        assert_eq!(
+            access_issue(std::io::ErrorKind::NotFound.into()),
+            CheckoutIssue::Missing
+        );
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@ use crate::{
     linked::{LinkedPanel, Targets},
     messages::Language,
     profile_path,
+    workspace::{self, Frame, ProjectScreen},
 };
 use axiom_engine::clarification::{
     Clarification, Error, Journal, Phase, Profile, ProjectId, Run, valid_input,
@@ -64,8 +65,13 @@ enum Action {
     Answer(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceView {
+    Overview,
+    Request,
+    Runs,
+    History,
+    Settings,
     Inbox,
     Projects,
     Clarification,
@@ -193,12 +199,17 @@ impl Hydration {
 }
 
 #[component]
-pub fn Canvas(language: Language, count: Signal<usize>) -> Element {
+pub fn Canvas(
+    language: Language,
+    count: Signal<usize>,
+    switch_language: EventHandler<()>,
+) -> Element {
+    let sessions = use_hook(workspace::Sessions::default);
     let catalog = use_signal(catalog::State::default);
     use_effect(move || catalog::dispatch(catalog, count, None));
     let discovery = use_resource(|| async { T3.local().await });
     let view = use_signal(View::default);
-    let mut selected = use_signal(|| WorkspaceView::Clarification);
+    let mut selected = use_signal(|| WorkspaceView::Overview);
     let mut targets = use_signal(Targets::default);
     let mut implementation = use_signal(implementation::View::default);
     let implementation_draft = use_signal(implementation::Draft::default);
@@ -233,7 +244,7 @@ pub fn Canvas(language: Language, count: Signal<usize>) -> Element {
         if *selected.peek() == WorkspaceView::Clarification {
             answer.write().detach();
         }
-        if next == WorkspaceView::Projects {
+        if matches!(next, WorkspaceView::Projects | WorkspaceView::Overview) {
             catalog::dispatch(catalog, count, None);
         }
         if next == WorkspaceView::Implementation {
@@ -245,57 +256,32 @@ pub fn Canvas(language: Language, count: Signal<usize>) -> Element {
             inspect();
         }
     };
-    let implement = language.implementation_messages().tab;
-    let tabs = rsx! {
-        nav {
-            button { id: "projects", aria_pressed: current == WorkspaceView::Projects,
-                disabled: locked, onclick: move |_| select(WorkspaceView::Projects),
-                "{labels.projects}"
-            }
-            button { id: "local", aria_pressed: current == WorkspaceView::Clarification,
-                disabled: locked, onclick: move |_| select(WorkspaceView::Clarification),
-                "{labels.local_project}"
-            }
-            button { id: "implementation", aria_pressed: current == WorkspaceView::Implementation,
-                disabled: locked, onclick: move |_| select(WorkspaceView::Implementation),
-                "{implement}"
-            }
-            button { id: "inbox", aria_pressed: current == WorkspaceView::Inbox,
-                disabled: locked, onclick: move |_| select(WorkspaceView::Inbox),
-                "{language.inbox().title}"
-            }
-            button { id: "linked", aria_pressed: current == WorkspaceView::Linked,
-                disabled: locked || discovery.read().is_none(), onclick: move |_| select(WorkspaceView::Linked),
-                "{labels.linked}"
+    let active = catalog.read().current().cloned();
+    let project_id = active.as_ref().map(|p| p.id);
+    let navigate = EventHandler::new(select);
+    let content = match current {
+        WorkspaceView::Inbox => {
+            let initial = active
+                .as_ref()
+                .and_then(|p| sessions.for_project(p).focus.read().decision);
+            rsx! {
+                for key in [project_id] {
+                    workspace::ProjectInbox { key: "{key:?}", language, discovery, project: key, initial }
+                }
             }
         }
-    };
-    if current == WorkspaceView::Inbox {
-        return rsx! {
-            {tabs}
-            crate::inbox::Inbox { language, discovery, project: None }
-        };
-    }
-    if current == WorkspaceView::Projects {
-        return rsx! {
-            {tabs}
+        WorkspaceView::Projects => rsx! {
             Projects { language, state: catalog, count, reopen: move |next| {
                 select(next);
                 if next == WorkspaceView::Clarification {
                     inspect();
                 }
             }}
-        };
-    }
-    if current == WorkspaceView::Implementation {
-        return rsx! {
-            {tabs}
+        },
+        WorkspaceView::Implementation => rsx! {
             ImplementationPanel { language, selected, discovery, state: implementation, draft: implementation_draft }
-        };
-    }
-    if current == WorkspaceView::Linked {
-        return rsx! {
-            {tabs}
+        },
+        WorkspaceView::Linked => rsx! {
             if let Some(run) = run {
                 aside { role: "status",
                     div {
@@ -305,104 +291,127 @@ pub fn Canvas(language: Language, count: Signal<usize>) -> Element {
                 }
             }
             LinkedPanel { language, targets }
-        };
-    }
-    let offline = launcher(discovery).is_none();
-    let disabled =
-        data.busy || offline || matches!(data.error, Some(Error::NewerSchema | Error::Storage));
-    let revision = run.map_or(0, |run| run.revision);
-    let generation = answer.read().generation;
-    let draft = answer.read();
-    let model = Profile::MODEL;
-    let step = match phase {
-        None | Some(Phase::Launching | Phase::Asking | Phase::Rejected) => 0,
-        Some(Phase::Waiting | Phase::Sending) => 1,
-        _ => 2,
-    };
-    rsx! {
-        {tabs}
-        div { class: "canvas",
-            div { class: "rail",
-                strong { "T3 Code" }
-                span { "{labels.local_project}" }
-                if let Some(run) = run {
-                    code { "{run.project}" }
-                    if let Ok(id) = axiom_engine::ids::RunId::try_from(run.id) {
-                        crate::history::RecordedSettings { key: "{id}", language, run: id }
-                    }
-                    if run.phase != Phase::Rejected { span { "Thread" } }
-                    if let Some(thread) = run.thread {
-                        code { id: "thread", "{thread}" }
-                    } else if run.phase != Phase::Rejected {
-                        code { "Axiom {run.id}" }
+        },
+        WorkspaceView::Overview
+        | WorkspaceView::Request
+        | WorkspaceView::Runs
+        | WorkspaceView::History
+        | WorkspaceView::Settings => {
+            if let Some(project) = active {
+                let session = sessions.for_project(&project);
+                rsx! {
+                    for id in [project.id] {
+                        ProjectScreen { key: "{id}-{current:?}", project: project.clone(), language, discovery, current, session, navigate }
                     }
                 }
-            }
-            div { class: "pipeline",
-                ol {
-                    for (index, label) in [labels.request, labels.decision, labels.result].into_iter().enumerate() {
-                        li { aria_current: if step == index { "step" } else { "false" },
-                            span { "0{index + 1}" }
-                            strong { "{label}" }
-                        }
-                    }
-                }
-            }
-            div { class: "inspector",
-                h1 { "{labels.decision}" }
-                span { "Codex · {model} · {labels.effort}" }
-                div { role: "status", id: "status",
-                    if let Some(phase) = phase { strong { "{language.phase(phase)}" } }
-                    if data.busy || discovery.read().is_none() {
-                        p { "{labels.contacting}" }
-                    }
-                    if let Some(error) = data.error {
-                        p { class: "notice", "{language.problem(error)}" }
-                    }
-                }
-                if let Some(text) = data.text.as_ref().filter(|_| !data.busy) {
-                    if phase == Some(Phase::Waiting) {
-                        label { key: "{generation}", r#for: "answer", id: "question", "{text}" }
-                        textarea { id: "answer", rows: 3, disabled,
-                            initial_value: "{draft.for_revision(revision)}",
-                            oninput: move |event| answer.write().edit(generation, revision, event.value()) }
-                        button { class: "primary", id: "send", disabled: disabled || !valid_input(draft.for_revision(revision)),
-                            onclick: move |_| {
-                                if generation == answer.peek().generation {
-                                    let text = answer.peek().for_revision(revision).to_owned();
-                                    answer.write().reset();
-                                    begin(view, selected, targets, discovery, Action::Answer(text));
-                                }
-                            },
-                            "{labels.send}"
-                        }
-                    } else {
-                        p { id: "result", "{text}" }
-                    }
-                }
-                if run.is_none() || phase.is_some_and(Phase::terminal) {
-                    label { r#for: "project", "{labels.project_id}" }
-                    input { id: "project", initial_value: "{project}", oninput: move |event| project.set(event.value()) }
-                    label { r#for: "brief", "{labels.request}" }
-                    textarea { id: "brief", rows: 3, initial_value: "{brief}", oninput: move |event| brief.set(event.value()) }
-                    small { "{labels.access_warning}" }
-                    button { class: "primary", id: "start",
-                        disabled: disabled || ProjectId::parse(&project()).is_err() || !valid_input(&brief()),
-                        onclick: move |_| {
-                            begin(view, selected, targets, discovery, Action::Start(project(), brief()));
-                        },
-                        "{labels.start}"
-                    }
-                }
-                if run.is_some() && phase != Some(Phase::Rejected) {
-                    button { id: "inspect", disabled,
-                        onclick: move |_| inspect(),
-                        "{labels.inspect}"
-                    }
-                }
+            } else {
+                rsx! { workspace::Empty { language, discovery, catalog, navigate } }
             }
         }
-        DiscoveryPanel { language, discovery, busy: data.busy }
+        WorkspaceView::Clarification => {
+            let offline = launcher(discovery).is_none();
+            let disabled = data.busy
+                || offline
+                || matches!(data.error, Some(Error::NewerSchema | Error::Storage));
+            let revision = run.map_or(0, |run| run.revision);
+            let generation = answer.read().generation;
+            let draft = answer.read();
+            let model = Profile::MODEL;
+            let step = match phase {
+                None | Some(Phase::Launching | Phase::Asking | Phase::Rejected) => 0,
+                Some(Phase::Waiting | Phase::Sending) => 1,
+                _ => 2,
+            };
+            rsx! {
+                div { class: "canvas",
+                    div { class: "rail",
+                        strong { "T3 Code" }
+                        span { "{labels.local_project}" }
+                        if let Some(run) = run {
+                            code { "{run.project}" }
+                            if let Ok(id) = axiom_engine::ids::RunId::try_from(run.id) {
+                                crate::history::RecordedSettings { key: "{id}", language, run: id }
+                            }
+                            if run.phase != Phase::Rejected { span { "Thread" } }
+                            if let Some(thread) = run.thread {
+                                code { id: "thread", "{thread}" }
+                            } else if run.phase != Phase::Rejected {
+                                code { "Axiom {run.id}" }
+                            }
+                        }
+                    }
+                    div { class: "pipeline",
+                        ol {
+                            for (index, label) in [labels.request, labels.decision, labels.result].into_iter().enumerate() {
+                                li { aria_current: if step == index { "step" } else { "false" },
+                                    span { "0{index + 1}" }
+                                    strong { "{label}" }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "inspector",
+                        h1 { "{labels.decision}" }
+                        span { "Codex · {model} · {labels.effort}" }
+                        div { role: "status", id: "status",
+                            if let Some(phase) = phase { strong { "{language.phase(phase)}" } }
+                            if data.busy || discovery.read().is_none() {
+                                p { "{labels.contacting}" }
+                            }
+                            if let Some(error) = data.error {
+                                p { class: "notice", "{language.problem(error)}" }
+                            }
+                        }
+                        if let Some(text) = data.text.as_ref().filter(|_| !data.busy) {
+                            if phase == Some(Phase::Waiting) {
+                                label { key: "{generation}", r#for: "answer", id: "question", "{text}" }
+                                textarea { id: "answer", rows: 3, disabled,
+                                    initial_value: "{draft.for_revision(revision)}",
+                                    oninput: move |event| answer.write().edit(generation, revision, event.value()) }
+                                button { class: "primary", id: "send", disabled: disabled || !valid_input(draft.for_revision(revision)),
+                                    onclick: move |_| {
+                                        if generation == answer.peek().generation {
+                                            let text = answer.peek().for_revision(revision).to_owned();
+                                            answer.write().reset();
+                                            begin(view, selected, targets, discovery, Action::Answer(text));
+                                        }
+                                    },
+                                    "{labels.send}"
+                                }
+                            } else {
+                                p { id: "result", "{text}" }
+                            }
+                        }
+                        if run.is_none() || phase.is_some_and(Phase::terminal) {
+                            label { r#for: "project", "{labels.project_id}" }
+                            input { id: "project", initial_value: "{project}", oninput: move |event| project.set(event.value()) }
+                            label { r#for: "brief", "{labels.request}" }
+                            textarea { id: "brief", rows: 3, initial_value: "{brief}", oninput: move |event| brief.set(event.value()) }
+                            small { "{labels.access_warning}" }
+                            button { class: "primary", id: "start",
+                                disabled: disabled || ProjectId::parse(&project()).is_err() || !valid_input(&brief()),
+                                onclick: move |_| {
+                                    begin(view, selected, targets, discovery, Action::Start(project(), brief()));
+                                },
+                                "{labels.start}"
+                            }
+                        }
+                        if run.is_some() && phase != Some(Phase::Rejected) {
+                            button { id: "inspect", disabled,
+                                onclick: move |_| inspect(),
+                                "{labels.inspect}"
+                            }
+                        }
+                    }
+                }
+                DiscoveryPanel { language, discovery, busy: data.busy }
+            }
+        }
+    };
+    rsx! {
+        Frame { language, switch_language, current, navigate, catalog, locked, discovery,
+            {content}
+        }
     }
 }
 

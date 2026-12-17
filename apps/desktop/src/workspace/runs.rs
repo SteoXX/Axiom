@@ -1,0 +1,334 @@
+use super::navigation::Icon;
+use super::*;
+use axiom_engine::{
+    catalog::Target,
+    decisions::Decision,
+    history::{Entry, History, Status},
+    planning::{Generation, State, Task},
+};
+
+#[derive(Clone, PartialEq)]
+struct Snapshot {
+    history: History,
+    plans: Vec<Generation>,
+    decisions: Vec<Decision>,
+}
+
+async fn load(id: ProjectId) -> Result<Snapshot, Error> {
+    let db = journal().await?;
+    Ok(Snapshot {
+        history: db.history(id).await?,
+        plans: db.generations(id).await.map_err(|_| Error::Storage)?,
+        decisions: db.inbox(Some(id)).await.map_err(|_| Error::Storage)?,
+    })
+}
+
+#[component]
+pub(super) fn Dashboard(
+    project: Project,
+    language: Language,
+    discovery: Report,
+    focus: Signal<Focus>,
+    current: WorkspaceView,
+    navigate: EventHandler<WorkspaceView>,
+) -> Element {
+    let id = project.id;
+    let mut snapshot = use_resource(move || load(id));
+    let copy = language.workspace();
+    rsx! {
+        section { class: "workspace",
+            div { class: "workspace-title",
+                div { h1 { "{language.view(current)}" }
+                    p { "{project.name}" if project.archived { " · {language.catalog().archived}" } }
+                }
+                div { class: "implementation-actions",
+                    button { id: "refresh-project", disabled: snapshot.read().is_none(), onclick: move |_| {
+                        snapshot.clear();
+                        snapshot.restart();
+                    }, "{copy.refresh}" }
+                    if !project.archived {
+                        button { class: "primary", onclick: move |_| navigate.call(WorkspaceView::Request),
+                            Icon { view: WorkspaceView::Request }
+                            "{language.view(WorkspaceView::Request)}"
+                        }
+                    }
+                }
+            }
+            if !ready(discovery) { p { class: "workspace-offline", role: "status", "{copy.offline}" } }
+            match snapshot.read().as_ref() {
+                None => rsx! { p { role: "status", "{language.catalog().loading}" } },
+                Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.history_error(*error)}" } },
+                Some(Ok(data)) if current == WorkspaceView::Overview => rsx! {
+                    Overview { project: project.clone(), language, data: data.clone(), focus, navigate }
+                },
+                Some(Ok(data)) => rsx! {
+                    Runs { language, data: data.clone(), focus, navigate }
+                },
+            }
+        }
+    }
+}
+
+fn short(id: RunId) -> String {
+    id.to_string()[..8].to_string()
+}
+
+#[component]
+fn RunButton(
+    entry: Entry,
+    language: Language,
+    selected: bool,
+    onclick: EventHandler<()>,
+) -> Element {
+    let title = entry
+        .request
+        .brief
+        .as_deref()
+        .unwrap_or(language.workflow(entry.request.workflow));
+    rsx! {
+        button { class: "run-row", aria_pressed: selected, onclick: move |_| onclick.call(()),
+            code { "{short(entry.run)}" }
+            strong { "{title}" }
+            span { class: "run-status status-{entry.status:?}", "{language.run_status(entry.status)}" }
+            span { aria_hidden: "true", "›" }
+        }
+    }
+}
+
+#[component]
+fn Overview(
+    project: Project,
+    language: Language,
+    data: Snapshot,
+    mut focus: Signal<Focus>,
+    navigate: EventHandler<WorkspaceView>,
+) -> Element {
+    let copy = language.workspace();
+    let open: Vec<_> = data
+        .history
+        .entries
+        .iter()
+        .filter(|e| matches!(e.status, Status::Active | Status::Waiting))
+        .collect();
+    let delivered: Vec<_> = data
+        .history
+        .entries
+        .iter()
+        .filter_map(|e| e.evidence.as_ref()?.draft.as_ref().map(|url| (e, url)))
+        .take(5)
+        .collect();
+    rsx! {
+        if !data.decisions.is_empty() {
+            h2 { "{copy.waiting}" small { class: "badge", "{data.decisions.len()}" } }
+            div { class: "decision-cards",
+                for decision in &data.decisions {
+                    {{
+                        let run = decision.context.run;
+                        let decision_id = decision.context.id;
+                        let title = decision.question.as_ref().map_or(language.inbox().native, |q| &q.question);
+                        rsx! {
+                            button { key: "{decision_id}", class: "decision-card",
+                                onclick: move |_| {
+                                    focus.write().decision = Some(decision_id);
+                                    navigate.call(WorkspaceView::Inbox);
+                                },
+                                Icon { view: WorkspaceView::Inbox }
+                                span {
+                                    code { "{short(run)} · {language.inbox().title}" }
+                                    strong { "{title}" }
+                                    small { "{decision.brief}" }
+                                }
+                                span { aria_hidden: "true", "→" }
+                            }
+                        }
+                    }}
+                }
+            }
+        }
+        div { class: "overview-grid",
+            div {
+                h2 { "{copy.open}" small { class: "badge", "{open.len()}" } }
+                div { class: "workspace-block",
+                    if open.is_empty() { p { class: "quiet", "{copy.no_active}" } }
+                    for entry in open {
+                        {{
+                            let id = entry.run;
+                            rsx! {
+                                RunButton { key: "{id}", language, selected: false, entry: entry.clone(),
+                                    onclick: move |_| {
+                                        focus.write().run = Some(id);
+                                        navigate.call(WorkspaceView::Runs);
+                                    }
+                                }
+                            }
+                        }}
+                    }
+                }
+                if !delivered.is_empty() {
+                    h2 { "{copy.recent}" }
+                    for (entry, url) in delivered {
+                        div { class: "delivery-line",
+                            strong { "{entry.request.brief.as_deref().unwrap_or_default()}" }
+                            code { "{url}" }
+                        }
+                    }
+                }
+            }
+            div {
+                h2 { "{language.catalog().repositories}" small { class: "badge", "{project.repositories.len()}" } }
+                div { class: "workspace-block",
+                    if project.repositories.is_empty() { p { class: "quiet", "{copy.no_repos}" } }
+                    for repo in &project.repositories {
+                        {{
+                            let reg = &repo.registration;
+                            rsx! {
+                                div { key: "{repo.id}", class: "workspace-repo",
+                                    match &reg.target {
+                                        Target::Local(path) => rsx! {
+                                            strong { title: "{path.display()}", "{path.file_name().unwrap_or_default().to_string_lossy()}" }
+                                            catalog::Status { language, target: reg.target.clone() }
+                                        },
+                                        Target::T3(reference) => rsx! {
+                                            strong { "{reference}" }
+                                            small { "{copy.linked} · {language.catalog().reference_only}" }
+                                        },
+                                    }
+                                    small { "{language.catalog().base} · {reg.base}" }
+                                }
+                            }
+                        }}
+                    }
+                }
+                button { class: "text-link", onclick: move |_| navigate.call(WorkspaceView::Projects),
+                    "{language.catalog().details} →"
+                }
+            }
+        }
+    }
+}
+
+fn tasks(generation: &Generation) -> &[Task] {
+    match &generation.state {
+        State::NonExecutable { tasks, .. } => tasks,
+        State::TaskQuestion { affected, .. } => std::slice::from_ref(affected.as_ref()),
+        State::Clarified(resolution) => resolution.decision.task.as_slice(),
+        _ => &[],
+    }
+}
+
+impl Focus {
+    fn choose_run<'a>(&self, entries: &'a [Entry]) -> Option<&'a Entry> {
+        entries
+            .iter()
+            .find(|e| Some(e.run) == self.run)
+            .or_else(|| entries.first())
+    }
+
+    fn choose_task<'a>(&self, run: RunId, tasks: &'a [Task]) -> Option<&'a Task> {
+        tasks
+            .iter()
+            .find(|task| {
+                self.task
+                    .as_ref()
+                    .is_some_and(|(owner, id)| *owner == run && id == &task.id)
+            })
+            .or_else(|| tasks.first())
+    }
+}
+
+#[component]
+fn Runs(
+    language: Language,
+    data: Snapshot,
+    mut focus: Signal<Focus>,
+    navigate: EventHandler<WorkspaceView>,
+) -> Element {
+    let copy = language.workspace();
+    let selected = focus.read().choose_run(&data.history.entries);
+    let plan = selected.and_then(|e| data.plans.iter().find(|g| g.input.run == e.run));
+    let nodes = plan.map(tasks).unwrap_or_default();
+    let task = selected.and_then(|e| focus.read().choose_task(e.run, nodes));
+    rsx! {
+        div { class: "overview-grid",
+            div {
+                div { class: "workspace-block",
+                    if selected.is_none() { p { class: "quiet", "{language.history().empty}" } }
+                    for entry in &data.history.entries {
+                        {{
+                            let id = entry.run;
+                            rsx! {
+                                RunButton { key: "{id}", language, entry: entry.clone(),
+                                    selected: selected.is_some_and(|e| e.run == id),
+                                    onclick: move |_| focus.write().run = Some(id)
+                                }
+                            }
+                        }}
+                    }
+                }
+                if let Some(entry) = selected {
+                    h2 { "{copy.tasks}" }
+                    if nodes.is_empty() {
+                        if plan.is_some_and(|plan| plan.state.pending()) { p { "{copy.pending}" } }
+                        else { p { "{copy.no_tasks}" } }
+                    } else {
+                        small { "{copy.proposed}" }
+                        div { class: "run-tasks",
+                            for (i,node) in nodes.iter().enumerate() {
+                                {{
+                                    let id = node.id.clone();
+                                    let run = entry.run;
+                                    let deps = node.dependencies.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+                                    rsx! {
+                                        button { key: "{run}-{id}", aria_pressed: task == Some(node),
+                                            onclick: move |_| focus.write().task = Some((run, id.clone())),
+                                            code { "{i+1:02} · {node.id}" }
+                                            strong { "{node.title}" }
+                                            if !deps.is_empty() { small { "{copy.depends} · {deps}" } }
+                                        }
+                                    }
+                                }}
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(entry) = selected {
+                div { class: "workspace-block run-inspector",
+                    h2 { "{language.history().details}" }
+                    code { "{entry.run}" }
+                    small { "{language.workflow(entry.request.workflow)} · {language.run_status(entry.status)}" }
+                    if let Some(brief) = &entry.request.brief { p { "{brief}" } }
+                    for criterion in &entry.request.criteria { p { "{criterion}" } }
+                    if let Some(decision) = data.decisions.iter().find(|d| d.context.run == entry.run) {
+                        {{
+                            let id = decision.context.id;
+                            rsx! {
+                                button { onclick: move |_| {
+                                    focus.write().decision = Some(id);
+                                    navigate.call(WorkspaceView::Inbox);
+                                }, "{language.inbox().title} →" }
+                            }
+                        }}
+                    }
+                    if let Some(task) = task {
+                        div { class: "task-detail", aria_live: "polite",
+                            small { "{copy.selected} · {task.id}" }
+                            h2 { "{task.title}" }
+                            p { "{task.objective}" }
+                            if !task.checks.is_empty() {
+                                small { "{copy.checks}" }
+                                for check in &task.checks { code { "{check.command}" } }
+                            }
+                        }
+                    }
+                    if let Some(settings) = &entry.settings {
+                        small { "{language.history().policy} · {settings.revision} · {language.autonomy(settings.autonomy.value)}" }
+                    }
+                    button { class: "text-link", onclick: move |_| navigate.call(WorkspaceView::History),
+                        "{language.history().history} →"
+                    }
+                }
+            }
+        }
+    }
+}
