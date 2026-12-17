@@ -1,4 +1,5 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
+mod candidate;
 mod git;
 pub use git::Git;
 
@@ -42,7 +43,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 2 {
+        if version > 3 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -53,6 +54,13 @@ impl SqliteJournal {
         }
         if version < 2 {
             sqlx::raw_sql(include_str!("../migrations/0002_features.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 3 {
+            // Older engines must not drop implementation data on their next append.
+            sqlx::query("PRAGMA user_version = 3")
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -105,24 +113,33 @@ impl feature::Journal for SqliteJournal {
                 .fetch_optional(&self.0)
                 .await
                 .map_err(|_| feature::Error::Storage)?;
-        row.map(|(revision, state)| {
-            let run: feature::Run =
-                serde_json::from_str(&state).map_err(|_| feature::Error::Storage)?;
-            if run.revision != revision {
-                return Err(feature::Error::Storage);
-            }
-            Ok(run)
+        tokio::task::spawn_blocking(move || {
+            row.map(|(revision, state)| {
+                let run: feature::Run =
+                    serde_json::from_str(&state).map_err(|_| feature::Error::Storage)?;
+                if run.revision != revision {
+                    return Err(feature::Error::Storage);
+                }
+                Ok(run)
+            })
+            .transpose()
         })
-        .transpose()
+        .await
+        .map_err(|_| feature::Error::Storage)?
     }
 
     async fn append(&self, next: &feature::Run) -> Result<(), feature::Error> {
+        let snapshot = next.clone();
+        let data = tokio::task::spawn_blocking(move || serde_json::to_string(&snapshot))
+            .await
+            .map_err(|_| feature::Error::Storage)?
+            .map_err(|_| feature::Error::Storage)?;
         let result = sqlx::query(
             "INSERT INTO features (revision, state)
             SELECT ?1, ?2 WHERE ?1 = 1 + (SELECT coalesce(max(revision), 0) FROM features)",
         )
         .bind(next.revision)
-        .bind(serde_json::to_string(next).map_err(|_| feature::Error::Storage)?)
+        .bind(data)
         .execute(&self.0)
         .await
         .map_err(|_| feature::Error::Storage)?;
@@ -159,10 +176,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn version_two_feature_without_a_brief_remains_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(r#"PRAGMA user_version = 2;
+            INSERT INTO features (revision, state) VALUES (1,
+              '{"id":"e286e9b4-9a65-448c-ad64-49564c133c76","profile":"local/t3@0.1.16/codex/gpt-6.2-sol/medium",
+                "revision":1,"repository":"source","base":"abc","branch":"fixture","path":"checkout",
+                "phase":"Preparing","cancelled":false,"project":null,"binding":null}')"#)
+            .execute(&db.0).await.unwrap();
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let run = feature::Journal::current(&db).await.unwrap().unwrap();
+        assert_eq!(run.phase, feature::Phase::Preparing);
+        assert!(run.implementation.is_none());
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&db.0)
+            .await
+            .unwrap();
+        assert_eq!(version, 3);
+    }
+
+    #[tokio::test]
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 3")
+        sqlx::query("PRAGMA user_version = 4")
             .execute(&db.0)
             .await
             .unwrap();
@@ -174,6 +213,6 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
     }
 }

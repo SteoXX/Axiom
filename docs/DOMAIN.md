@@ -33,3 +33,7 @@ The desktop uses the OS local data directory under `Axiom` or an absolute `AXIOM
 Built-in defaults → user preferences → project overrides → run overrides. A global hard limit remains a ceiling. Resolve once per run and show the winning source. A deliberate tightening can pause future dispatch immediately. Record it as a policy change. A later relaxation never reauthorizes paused work silently.
 
 A multi-repository run records one revision vector and one delivery state per repository. Partial publication is visible and recoverable. There is no cross-repository atomic merge guarantee.
+
+### M2 implementation evidence
+
+Version 3 of the profile preserves the two existing tables and adds an optional implementation to the serialized feature journal. Old snapshots without this field remain readable. The [implementation state](../crates/engine/src/implementation.rs) records the request, exact candidate and independent check separately from the T3 binding. The same SQLite revision check protects dispatch, local commit and command intent. A newer profile cannot be opened by a version 2 client. Follow the [private profile and recovery rules](adr/006-implementation-evidence.md) before upgrading or restoring.

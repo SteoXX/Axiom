@@ -1,5 +1,6 @@
 //! One local feature at a time. Each mutating operation has a durable intent.
 use crate::clarification::{self, Profile, ProjectId, ThreadId, TurnId, valid_input};
+use crate::implementation::{Implementation, Stage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -47,10 +48,18 @@ pub struct Run {
     pub cancelled: bool,
     pub project: Option<ProjectId>,
     pub binding: Option<Binding>,
+    pub implementation: Option<Implementation>,
 }
 
 impl Run {
-    fn permits_replacement(&self) -> bool {
+    pub fn permits_replacement(&self) -> bool {
+        if self
+            .implementation
+            .as_ref()
+            .is_some_and(|i| matches!(i.stage, Stage::Testing | Stage::Committing))
+        {
+            return false;
+        }
         match self.phase {
             Phase::Bound => self
                 .binding
@@ -82,6 +91,9 @@ impl Run {
 pub enum Error {
     InvalidInput,
     Git,
+    NoChanges,
+    InvalidCandidate,
+    TestUnavailable,
     Collision,
     Unowned,
     Dirty,
@@ -176,7 +188,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         }
     }
 
-    async fn current(&self, expected: i64) -> Result<Run, Error> {
+    pub(crate) async fn current(&self, expected: i64) -> Result<Run, Error> {
         self.journal
             .current()
             .await?
@@ -190,6 +202,17 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         repository: &Path,
         root: &Path,
         brief: &str,
+    ) -> Result<Run, Error> {
+        self.begin(expected, repository, root, brief, None).await
+    }
+
+    pub(crate) async fn begin(
+        &self,
+        expected: i64,
+        repository: &Path,
+        root: &Path,
+        brief: &str,
+        implementation: Option<Implementation>,
     ) -> Result<Run, Error> {
         if !valid_input(brief) {
             return Err(Error::InvalidInput);
@@ -214,6 +237,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
             phase: Phase::Preparing,
             project: None,
             binding: None,
+            implementation,
             cancelled: false,
         };
         self.save(&mut run, Phase::Preparing).await?;
@@ -289,6 +313,13 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
     /// Stop further dispatch. T3 may still be running. Never infer it stopped.
     pub async fn cancel(&self, expected: i64) -> Result<Run, Error> {
         let mut run = self.current(expected).await?;
+        if run
+            .implementation
+            .as_ref()
+            .is_some_and(|i| i.stage != Stage::Worker)
+        {
+            return Err(Error::Busy);
+        }
         if matches!(run.phase, Phase::Removing | Phase::Removed) {
             return Err(Error::Stale);
         }

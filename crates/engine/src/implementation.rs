@@ -1,0 +1,236 @@
+//! One local worker. Only the engine can turn a committed revision into a
+//! verified candidate. Reopening the window never executes a test or a commit.
+use crate::{
+    clarification::valid_input,
+    feature::{AgentStatus, Error, Feature, FeatureThreads, Journal, Phase, Run, Worktrees},
+};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub brief: String,
+    pub criteria: String,
+    pub command: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestCommand {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl TestCommand {
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        if !valid_input(text) || text.contains(['\0', '\n', '\r']) {
+            return Err(Error::InvalidInput);
+        }
+        let mut words = shlex::split(text).ok_or(Error::InvalidInput)?.into_iter();
+        let program = words
+            .next()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(Error::InvalidInput)?;
+        Ok(Self {
+            program,
+            args: words.collect(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    pub sha: String,
+    pub files: Vec<String>,
+    pub diff: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub exit: Option<i32>,
+    pub duration_ms: u64,
+    pub output: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stage {
+    Worker,
+    Committing,
+    Committed,
+    Testing,
+    Passed,
+    Failed,
+    Stale,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Implementation {
+    pub request: Request,
+    pub stage: Stage,
+    pub candidate: Option<Candidate>,
+    pub evidence: Option<Evidence>,
+}
+
+pub trait CandidateOps {
+    fn commit(&self, run: &Run) -> impl Future<Output = Result<Candidate, Error>>;
+    fn inspect(&self, run: &Run) -> impl Future<Output = Result<Candidate, Error>>;
+    fn test(
+        &self,
+        run: &Run,
+        command: &TestCommand,
+    ) -> impl Future<Output = Result<Evidence, Error>>;
+}
+
+fn completed(run: &Run) -> bool {
+    !run.cancelled
+        && run.phase == Phase::Bound
+        && run
+            .binding
+            .as_ref()
+            .is_some_and(|b| b.status == AgentStatus::Completed && run.project == Some(b.project))
+}
+
+async fn advance(journal: &impl Journal, run: &mut Run, stage: Stage) -> Result<(), Error> {
+    run.implementation
+        .as_mut()
+        .ok_or(Error::InvalidInput)?
+        .stage = stage;
+    run.revision += 1;
+    journal.append(run).await
+}
+
+/// Validate stored evidence against the actual checkout even when T3 is offline.
+/// Keep failed evidence and historical diffs visible, labelled with their SHA.
+pub async fn inspect_local(
+    journal: &impl Journal,
+    git: &impl CandidateOps,
+) -> Result<Option<Run>, Error> {
+    let Some(mut run) = journal.current().await? else {
+        return Ok(None);
+    };
+    if let Some(task) = &run.implementation {
+        match task.stage {
+            Stage::Committing if completed(&run) => {
+                if let Ok(candidate) = git.inspect(&run).await {
+                    run.implementation.as_mut().unwrap().candidate = Some(candidate);
+                    advance(journal, &mut run, Stage::Committed).await?;
+                }
+            }
+            Stage::Passed | Stage::Committed | Stage::Failed if task.candidate.is_some() => {
+                let current = completed(&run)
+                    && git.inspect(&run).await.ok().as_ref() == task.candidate.as_ref();
+                if !current
+                    || (task.stage == Stage::Passed
+                        && task.evidence.as_ref().and_then(|e| e.exit) != Some(0))
+                {
+                    advance(journal, &mut run, Stage::Stale).await?;
+                }
+            }
+            Stage::Passed | Stage::Committed => advance(journal, &mut run, Stage::Stale).await?,
+            _ => {}
+        }
+    }
+    Ok(Some(run))
+}
+
+impl<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads> Feature<J, G, P> {
+    pub async fn implement(
+        &self,
+        expected: i64,
+        repository: &Path,
+        root: &Path,
+        request: Request,
+    ) -> Result<Run, Error> {
+        if !valid_input(&request.brief) || !valid_input(&request.criteria) {
+            return Err(Error::InvalidInput);
+        }
+        TestCommand::parse(&request.command)?;
+        let prompt = format!(
+            "Implement this request.\n{}\n\nAcceptance criteria\n{}",
+            request.brief, request.criteria
+        );
+        let task = Implementation {
+            request,
+            stage: Stage::Worker,
+            candidate: None,
+            evidence: None,
+        };
+        self.begin(expected, repository, root, &prompt, Some(task))
+            .await
+    }
+
+    pub async fn verify_candidate(&self, expected: i64) -> Result<Run, Error> {
+        let mut run = self.current(expected).await?;
+        if !completed(&run) {
+            return Err(Error::Busy);
+        }
+        let task = run.implementation.as_ref().ok_or(Error::InvalidInput)?;
+        let command = TestCommand::parse(&task.request.command)?;
+        match task.stage {
+            Stage::Worker => {
+                advance(&self.journal, &mut run, Stage::Committing).await?;
+                match self.git.commit(&run).await {
+                    Ok(candidate) => {
+                        run.implementation.as_mut().unwrap().candidate = Some(candidate);
+                        advance(&self.journal, &mut run, Stage::Committed).await?;
+                    }
+                    Err(error) => {
+                        if !matches!(error, Error::Uncertain) {
+                            advance(&self.journal, &mut run, Stage::Failed).await?;
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            Stage::Committed => {}
+            _ => return Err(Error::Busy),
+        }
+        let candidate = run
+            .implementation
+            .as_ref()
+            .unwrap()
+            .candidate
+            .as_ref()
+            .ok_or(Error::InvalidCandidate)?;
+        if self.git.inspect(&run).await.as_ref() != Ok(candidate) {
+            advance(&self.journal, &mut run, Stage::Stale).await?;
+            return Err(Error::InvalidCandidate);
+        }
+        advance(&self.journal, &mut run, Stage::Testing).await?;
+        let evidence = match self.git.test(&run, &command).await {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                if error != Error::Uncertain {
+                    advance(&self.journal, &mut run, Stage::Failed).await?;
+                }
+                return Err(error);
+            }
+        };
+        let observed = self.git.inspect(&run).await;
+        let task = run.implementation.as_mut().unwrap();
+        let stage = if observed.as_ref().ok() != task.candidate.as_ref() {
+            Stage::Stale
+        } else if evidence.exit == Some(0) {
+            Stage::Passed
+        } else {
+            Stage::Failed
+        };
+        task.evidence = Some(evidence);
+        advance(&self.journal, &mut run, stage).await?;
+        Ok(run)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accept_explicit_argv_and_reject_missing_or_ambiguous_commands() {
+        let command =
+            TestCommand::parse(r#""/workspace/Check build" 'test case' "$HOME" &&"#).unwrap();
+        assert_eq!(command.program, "/workspace/Check build");
+        assert_eq!(command.args, ["test case", "$HOME", "&&"]);
+        for invalid in ["", "  ", "''", "'open", "test\nsecond", "test\0"] {
+            assert_eq!(TestCommand::parse(invalid), Err(Error::InvalidInput));
+        }
+    }
+}
