@@ -1,4 +1,5 @@
 use crate::{
+    catalog::{self, Projects},
     discovery::{DiscoveryPanel, Report},
     implementation::{self, ImplementationPanel},
     linked::{LinkedPanel, Targets},
@@ -65,6 +66,7 @@ enum Action {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkspaceView {
+    Projects,
     Clarification,
     Implementation,
     Linked,
@@ -190,7 +192,9 @@ impl Hydration {
 }
 
 #[component]
-pub fn Canvas(language: Language) -> Element {
+pub fn Canvas(language: Language, count: Signal<usize>) -> Element {
+    let catalog = use_signal(catalog::State::default);
+    use_effect(move || catalog::dispatch(catalog, count, None));
     let discovery = use_resource(|| async { T3.local().await });
     let view = use_signal(View::default);
     let mut selected = use_signal(|| WorkspaceView::Clarification);
@@ -215,17 +219,21 @@ pub fn Canvas(language: Language) -> Element {
     let run = data.run.as_ref();
     let phase = run.map(|run| run.phase);
     let current = selected();
-    let locked = data.busy || implementation.read().busy();
+    let locked = data.busy || implementation.read().busy() || catalog.read().busy;
     let mut select = move |next: WorkspaceView| {
         if *selected.peek() == next
             || view.peek().busy
             || implementation.peek().busy()
+            || catalog.peek().busy
             || (next == WorkspaceView::Linked && discovery.peek().is_none())
         {
             return;
         }
         if *selected.peek() == WorkspaceView::Clarification {
             answer.write().detach();
+        }
+        if next == WorkspaceView::Projects {
+            catalog::dispatch(catalog, count, None);
         }
         if next == WorkspaceView::Implementation {
             implementation.write().require_observation();
@@ -239,6 +247,10 @@ pub fn Canvas(language: Language) -> Element {
     let implement = language.implementation_messages().tab;
     let tabs = rsx! {
         nav {
+            button { id: "projects", aria_pressed: current == WorkspaceView::Projects,
+                disabled: locked, onclick: move |_| select(WorkspaceView::Projects),
+                "{labels.projects}"
+            }
             button { id: "local", aria_pressed: current == WorkspaceView::Clarification,
                 disabled: locked, onclick: move |_| select(WorkspaceView::Clarification),
                 "{labels.local_project}"
@@ -253,6 +265,17 @@ pub fn Canvas(language: Language) -> Element {
             }
         }
     };
+    if current == WorkspaceView::Projects {
+        return rsx! {
+            {tabs}
+            Projects { language, state: catalog, count, reopen: move |next| {
+                select(next);
+                if next == WorkspaceView::Clarification {
+                    inspect();
+                }
+            }}
+        };
+    }
     if current == WorkspaceView::Implementation {
         return rsx! {
             {tabs}

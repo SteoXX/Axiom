@@ -16,6 +16,7 @@ impl Engine {
         self.workspace
     }
 }
+pub mod catalog;
 pub mod clarification;
 pub mod delivery;
 pub mod feature;

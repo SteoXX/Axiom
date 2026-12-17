@@ -1,5 +1,6 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
 mod candidate;
+pub mod catalog;
 mod delivery;
 pub use delivery::Github;
 mod git;
@@ -112,7 +113,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 5 {
+        if version > 6 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -136,6 +137,12 @@ impl SqliteJournal {
         }
         if version < 5 {
             sqlx::raw_sql(include_str!("../migrations/0005_planning.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 6 {
+            sqlx::raw_sql(include_str!("../migrations/0006_catalog.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -234,7 +241,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         sqlx::raw_sql(
-            "DROP TABLE features; DROP TABLE planning; PRAGMA user_version = 1;
+            "DROP TABLE features; DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 1;
              INSERT INTO clarifications (revision, state) VALUES (1, 'fixture')",
         )
         .execute(&db.0)
@@ -291,7 +298,7 @@ mod tests {
     async fn version_two_feature_without_a_brief_remains_readable() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::raw_sql(r#"DROP TABLE planning; PRAGMA user_version = 2;
+        sqlx::raw_sql(r#"DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 2;
             INSERT INTO features (revision, state) VALUES (1,
               '{"id":"e286e9b4-9a65-448c-ad64-49564c133c76","profile":"local/t3@0.1.16/codex/gpt-6.2-sol/medium",
                 "revision":1,"repository":"source","base":"abc","branch":"fixture","path":"checkout",
@@ -306,14 +313,14 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
     }
 
     #[tokio::test]
     async fn upgrade_preserves_pre_delivery_request_without_authorization() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::raw_sql(r#"DROP TABLE planning; PRAGMA user_version = 3;
+        sqlx::raw_sql(r#"DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 3;
             INSERT INTO features (revision, state) VALUES (1,
               '{"id":"e286e9b4-9a65-448c-ad64-49564c133c76","profile":"local/t3@0.1.16/codex/gpt-6.2-sol/medium",
                 "revision":1,"repository":"source","base":"abc","branch":"fixture","path":"checkout",
@@ -332,7 +339,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 6")
+        sqlx::query("PRAGMA user_version = 7")
             .execute(&db.0)
             .await
             .unwrap();
@@ -344,6 +351,6 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
     }
 }

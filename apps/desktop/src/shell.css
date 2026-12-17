@@ -271,3 +271,30 @@ button[aria-pressed="true"] { border-color: #88b9ff; color: #88b9ff; }
   .implementation-inspector { padding: 1rem; }
   .delivery-revisions { grid-template-columns: minmax(0, 1fr); }
 }
+
+.catalog > * { min-width: 0; }
+.catalog h2 { margin: 0; font-size: 1.15rem; }
+.catalog .rail { padding: 1.25rem 0.9rem; }
+.catalog-center {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1rem;
+  padding: 1.5rem;
+}
+.catalog-center h2 { margin-top: 0.6rem; }
+.catalog-center p { max-width: 48ch; margin: 0; color: #adb3be; }
+.catalog-center .notice { color: #ffc66d; }
+.catalog-repo, .catalog-project { text-align: start; width: 100%; }
+.catalog-repo { display: grid; gap: 0.3rem; padding: 0.85rem; }
+.catalog-repo code { color: #adb3be; font-size: 0.85rem; }
+.catalog button small { display: block; }
+.catalog-editor label { margin-top: 0.3rem; }
+.catalog-editor .primary { margin-top: 0.5rem; }
+.catalog-option { display: flex; align-items: center; gap: 0.4rem; }
+@media (max-width: 900px) {
+  .catalog { grid-template-columns: minmax(0, 1fr); }
+  .catalog .rail { flex-flow: row wrap; align-items: center; gap: 0.5rem; }
+  .catalog-project { width: auto; max-width: 100%; }
+  .catalog-center, .catalog-editor { padding: 1rem; }
+}

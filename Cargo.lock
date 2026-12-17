@@ -204,6 +204,7 @@ dependencies = [
  "axiom-providers",
  "dunce",
  "process-wrap",
+ "same-file",
  "serde_json",
  "sqlx",
  "tempfile",

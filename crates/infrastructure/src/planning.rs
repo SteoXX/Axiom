@@ -22,13 +22,20 @@ fn decode((project, run, sequence, id, state): Row) -> Result<Generation, Error>
 impl SqliteJournal {
     /// Latest snapshots for this project only, including unresolved launches.
     pub async fn generations(&self, project: ProjectId) -> Result<Vec<Generation>, Error> {
+        self.latest_generations(Some(project)).await
+    }
+
+    pub(crate) async fn latest_generations(
+        &self,
+        project: Option<ProjectId>,
+    ) -> Result<Vec<Generation>, Error> {
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT project_id, run_id, sequence, plan_id, state FROM planning
              WHERE (run_id, sequence) IN (
-                SELECT run_id, max(sequence) FROM planning WHERE project_id = ?1 GROUP BY run_id
+                SELECT run_id, max(sequence) FROM planning WHERE ?1 IS NULL OR project_id = ?1 GROUP BY run_id
              ) ORDER BY run_id",
         )
-        .bind(project.to_string())
+        .bind(project.map(|id| id.to_string()))
         .fetch_all(&self.0)
         .await
         .map_err(|_| Error::Storage)?;
@@ -84,7 +91,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         sqlx::raw_sql(
-            "DROP TABLE planning; PRAGMA user_version = 4;
+            "DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 4;
              INSERT INTO features (revision, state) VALUES (1, 'existing')",
         )
         .execute(&db.0)

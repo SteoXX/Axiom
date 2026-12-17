@@ -84,6 +84,47 @@ for (const language of [nextLanguage, initialLanguage]) {
     }
 }
 
+// The project catalog is available without a provider. Preserve input and
+// localized actions across a language switch, including the confirmation step.
+(await waitFor("#projects:enabled")).click();
+const input = await waitFor("#catalog-name:enabled");
+input.value = "Città di prova";
+input.dispatchEvent(new Event("input", { bubbles: true }));
+for (const language of [nextLanguage, initialLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const save = await waitFor("#catalog-save:enabled");
+    if (save.textContent.trim() !== (language === "it" ? "Salva" : "Save")
+        || shell.querySelector("#catalog-name").value !== "Città di prova") {
+        throw new Error("Missing catalog translation or project draft");
+    }
+}
+(await waitFor("#catalog-save:enabled")).click();
+(await waitFor("#catalog-archive:enabled")).click();
+(await waitFor("#catalog-restore:enabled")).click();
+for (const name of ["alpha", "beta"]) {
+    (await waitFor("#catalog-attach:enabled")).click();
+    const linked = await waitFor("#catalog-linked:enabled");
+    if (linked.checked || shell.querySelector("#catalog-checks").value || shell.querySelector("#catalog-location").value) {
+        throw new Error("Old repository draft was reused");
+    }
+    linked.click();
+    const ref = await waitFor("#catalog-location[data-linked=true]");
+    ref.value = "fixture/" + name;
+    ref.dispatchEvent(new Event("input", { bubbles: true }));
+    const checks = shell.querySelector("#catalog-checks");
+    checks.value = "test " + name;
+    checks.dispatchEvent(new Event("input", { bubbles: true }));
+    (await waitFor("#catalog-save:enabled")).click();
+    await waitFor("#catalog-name:enabled");
+}
+if (Array.from(shell.querySelectorAll(".catalog-repo code")).map(e => e.textContent).join(",") !== "test alpha,test beta") {
+    throw new Error("Repository commands did not remain separate");
+}
+(await waitFor("#catalog-remove:enabled")).click();
+(await waitFor("#catalog-confirm:enabled")).click();
+await waitFor("#catalog-new[aria-pressed=true]:enabled");
+
 // Linked mode stays selected on failure and exposes no local action.
 (await waitFor("#linked:enabled")).click();
 (await waitFor("#check-links")).click();
@@ -97,4 +138,4 @@ for (const language of [nextLanguage, initialLanguage]) {
         throw new Error("Missing CLI did not leave the linked view unavailable");
     }
 }
-return `${width}x${height}, Axiom, T3 setup, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
+return `${width}x${height}, Axiom, T3 setup, offline projects, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
