@@ -269,6 +269,7 @@ async fn pause_cancel_and_unknown_keep_file_and_resource_ownership_until_observe
         .await
         .unwrap();
     db.control(&first, Control::Pause).await.unwrap();
+    assert!(!db.waiting_for_capacity(&provider()).await.unwrap());
     assert!(db.reserve(&provider()).await.unwrap().is_none());
     assert_eq!(
         db.control(&first, Control::Resume).await,
@@ -328,6 +329,7 @@ async fn pause_cancel_and_unknown_keep_file_and_resource_ownership_until_observe
         "independent"
     );
     assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert!(db.waiting_for_capacity(&provider()).await.unwrap());
     db.observe(op, Observation::Cancelled).await.unwrap();
     assert_eq!(
         db.observe(op, Observation::Succeeded).await,
@@ -474,6 +476,7 @@ async fn stage_approval_provider_and_catalog_are_independent_gates() {
         ),
     ] {
         assert!(db.reserve(&pool).await.unwrap().is_none());
+        assert!(!db.waiting_for_capacity(&pool).await.unwrap());
         let shown = db.schedule(g.input.run, &pool).await.unwrap().unwrap();
         assert_eq!(shown.tasks[0].state, TaskState::Queued(Some(reason)));
     }
@@ -566,5 +569,204 @@ async fn v9_approval_survives_without_worker_intent_and_join_requires_every_succ
         db.control(&view(&db, &g).await, Control::Retry(join.task.id))
             .await,
         Err(ScheduleError::Limit)
+    );
+}
+
+#[tokio::test]
+async fn inherited_limits_do_not_revoke_a_frozen_override_until_a_relevant_tightening() {
+    use Limit::{Attempts, Depth, ProjectAgents, RepairCycles};
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    set(
+        db,
+        a.id,
+        Layer::Project,
+        &[(ProjectAgents, 2), (Depth, 1), (Attempts, 1)],
+    )
+    .await;
+    set(
+        db,
+        a.id,
+        Layer::NextRun,
+        &[(ProjectAgents, 4), (Depth, 3), (Attempts, 3)],
+    )
+    .await;
+    let g = graph(&p, &a, &request, &["group"]).await;
+    let requirements = [delegation(
+        &g,
+        0,
+        Delegation::Managed {
+            descendants: 3,
+            depth: 3,
+        },
+    )]
+    .into();
+    db.enqueue(&g, requirements, false).await.unwrap();
+    assert!(db.settings(a.id).await.unwrap().next_run.limits.is_empty());
+    assert_eq!(view(db, &g).await.tasks[0].state, TaskState::Queued(None));
+    set(db, a.id, Layer::Project, &[(RepairCycles, 1)]).await;
+    set(db, a.id, Layer::NextRun, &[(ProjectAgents, 1)]).await;
+    let first = db.reserve(&provider()).await.unwrap().unwrap();
+    assert_eq!(first.lease.slots, 4);
+    db.observe(first.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    db.control(&view(db, &g).await, Control::Retry(first.task.id))
+        .await
+        .unwrap();
+    assert!(db.waiting_for_capacity(&provider()).await.unwrap());
+    set(db, a.id, Layer::Project, &[(ProjectAgents, 1)]).await;
+    assert_eq!(
+        view(db, &g).await.tasks[0].state,
+        TaskState::Queued(Some(Blocked::Project))
+    );
+    // No release can make this group fit. An operator must change its limit.
+    assert!(!db.waiting_for_capacity(&provider()).await.unwrap());
+    set(db, a.id, Layer::Ceilings, &[(Depth, 2)]).await;
+    assert_eq!(
+        view(db, &g).await.tasks[0].state,
+        TaskState::Queued(Some(Blocked::Depth))
+    );
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn wait_for_an_external_workflow_to_release_capacity_even_if_the_driver_has_no_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let other = SqliteJournal::open(dir.path()).await.unwrap();
+    let g = graph(&p, &a, &request, &["one"]).await;
+    let pool = Provider {
+        capacity: 1,
+        ..provider()
+    };
+    let mut existing = input();
+    existing.run = RunId::new();
+    let id = existing.project;
+    let mut launch = p.start(existing, id, Model::SolMedium).await.unwrap();
+    db.enqueue(&g, Default::default(), false).await.unwrap();
+    assert!(db.active().await.unwrap().is_empty());
+    assert!(db.reserve(&pool).await.unwrap().is_none());
+    assert!(db.waiting_for_capacity(&pool).await.unwrap());
+    launch.sequence += 1;
+    launch.state = State::Failed;
+    other.append(&launch).await.unwrap();
+    // Closing the race between a failed reserve and checking the wait state.
+    assert!(db.waiting_for_capacity(&pool).await.unwrap());
+    let worker = db.reserve(&pool).await.unwrap().unwrap();
+    assert!(worker.may_start());
+    assert!(!other.active().await.unwrap()[0].may_start());
+    assert!(!db.waiting_for_capacity(&pool).await.unwrap());
+    let mut substituted = worker.clone();
+    substituted.lease.operation = Default::default();
+    assert!(!substituted.may_start());
+}
+
+#[tokio::test]
+async fn only_the_last_safe_phase_can_fence_a_worker_and_only_one_recovery_wins() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let other = SqliteJournal::open(dir.path()).await.unwrap();
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    let phases = [
+        "Preparing",
+        "Prepared",
+        "Registering",
+        "Registered",
+        "Collision",
+        "Rejected",
+        "Launching",
+        "Bound",
+    ];
+    let g = graph(&p, &a, &request, &phases).await;
+    db.enqueue(&g, Default::default(), false).await.unwrap();
+    for phase in phases {
+        let launch = db.reserve(&provider()).await.unwrap().unwrap();
+        assert_eq!(launch.task.id.to_string(), phase);
+        let op = launch.lease.operation;
+        sqlx::query(
+            "INSERT INTO worker_steps(operation,revision,state)
+            VALUES(?1,1,json_object('phase','Preparing')),(?1,2,json_object('phase',?2))",
+        )
+        .bind(op.to_string())
+        .bind(phase)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        let (x, y) = tokio::join!(db.recover_prelaunch(op), other.recover_prelaunch(op));
+        let outcomes = [x.unwrap(), y.unwrap()];
+        if matches!(phase, "Launching" | "Bound") {
+            assert_eq!(outcomes, [false, false]);
+            assert_eq!(db.active().await.unwrap().len(), 1);
+            db.observe(op, Observation::Failed).await.unwrap();
+        } else {
+            assert_eq!(outcomes.iter().filter(|&&b| b).count(), 1);
+        }
+        assert!(db.active().await.unwrap().is_empty());
+    }
+    assert!(!db.waiting_for_capacity(&provider()).await.unwrap());
+}
+
+#[tokio::test]
+async fn observations_and_invalidation_reference_one_grant_without_advancing_fairness() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let g = graph(&p, &a, &request, &["one"]).await;
+    db.enqueue(&g, Default::default(), false).await.unwrap();
+    let launch = db.reserve(&provider()).await.unwrap().unwrap();
+    let op = launch.lease.operation;
+    db.observe(op, Observation::Running).await.unwrap();
+    assert_eq!(
+        db.invalidate_worker(g.input.run, op).await,
+        Err(ScheduleError::Stale)
+    );
+    db.observe(op, Observation::Succeeded).await.unwrap();
+    db.invalidate_worker(g.input.run, op).await.unwrap();
+    let failed = view(db, &g).await;
+    db.control(&failed, Control::Retry(launch.task.id))
+        .await
+        .unwrap();
+    let second = db.reserve(&provider()).await.unwrap().unwrap();
+    assert_eq!(
+        db.invalidate_worker(g.input.run, op).await,
+        Err(ScheduleError::Stale)
+    );
+    db.control(&view(db, &g).await, Control::Cancel)
+        .await
+        .unwrap();
+    assert!(db.recover_prelaunch(second.lease.operation).await.unwrap());
+    assert_eq!(view(db, &g).await.tasks[0].state, TaskState::Cancelled);
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(DISTINCT command_id), count(operation) FROM schedules",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(counts, (9, 9, 2));
+    let events: Vec<String> = sqlx::query_scalar(
+        "SELECT kind FROM schedules WHERE related_operation=? ORDER BY sequence",
+    )
+    .bind(op.to_string())
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        ["Grant", "Running", "Succeeded", "InvalidateWorker", "Retry"]
     );
 }
