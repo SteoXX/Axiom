@@ -14,12 +14,12 @@ fn text(path: &Path) -> Result<&str, Error> {
     path.to_str().ok_or(Error::InvalidInput)
 }
 
-async fn canonical(path: &Path) -> Result<PathBuf, Error> {
+pub(super) async fn canonical(path: &Path) -> Result<PathBuf, Error> {
     let path = fs::canonicalize(path).await.map_err(|_| Error::Unowned)?;
     Ok(dunce::simplified(&path).to_owned())
 }
 
-async fn exists(path: &Path) -> Result<bool, Error> {
+pub(super) async fn exists(path: &Path) -> Result<bool, Error> {
     match fs::symlink_metadata(path).await {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -129,8 +129,34 @@ pub(super) fn local_command(dir: &Path, program: &Path) -> Command {
 }
 
 pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+    run_git(dir, args, false).await
+}
+
+pub(super) async fn isolated_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+    run_git(dir, args, true).await
+}
+
+async fn run_git(dir: &Path, args: &[&str], isolated: bool) -> Result<Vec<u8>, Error> {
     let program = executable(dir, "git").await.ok_or(Error::Git)?;
     let mut command = local_command(dir, &program);
+    if isolated {
+        // No URL rewriting, custom templates or global filters in a check copy.
+        command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .args([
+                "-c",
+                "core.excludesFile=/dev/null",
+                "-c",
+                "core.attributesFile=/dev/null",
+            ]);
+    }
+    #[cfg(unix)]
+    command.args(["-c", "core.fileMode=true"]);
     command
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args([
@@ -176,7 +202,7 @@ pub(super) async fn line(dir: &Path, args: &[&str]) -> Result<String, Error> {
     String::from_utf8(data).map_err(|_| Error::InvalidInput)
 }
 
-async fn checkout(path: &Path) -> Result<(), Error> {
+pub(super) async fn checkout(path: &Path) -> Result<(), Error> {
     let top = line(path, &["rev-parse", "--show-toplevel"]).await?;
     if canonical(Path::new(&top)).await? != path || canonical(path).await? != path {
         return Err(Error::Unowned);

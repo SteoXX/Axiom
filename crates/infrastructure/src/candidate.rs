@@ -1,11 +1,15 @@
 //! Candidate commits and explicit local checks in a single owned worktree.
-use crate::git::{Git, OwnedChild, executable, git, head, line, local_command, visible_index};
+use crate::git::{
+    Git, OwnedChild, canonical, checkout, executable, exists, git, head, isolated_git, line,
+    local_command, visible_index,
+};
 use axiom_engine::{
-    feature::{AgentStatus, Error, Phase, Run, Worktrees},
+    feature::{Error, Run, Worktrees},
     implementation::{Candidate, CandidateOps, Evidence, TestCommand},
 };
 use std::{path::Path, time::Duration};
 use tokio::{
+    fs,
     io::{AsyncRead, AsyncReadExt},
     time::{Instant, timeout},
 };
@@ -15,13 +19,7 @@ fn marker(run: &Run) -> String {
 }
 
 async fn checked_head(run: &Run) -> Result<String, Error> {
-    if run.cancelled
-        || run.phase != Phase::Bound
-        || !run
-            .binding
-            .as_ref()
-            .is_some_and(|b| b.status == AgentStatus::Completed && run.project == Some(b.project))
-    {
+    if !run.completed() {
         return Err(Error::InvalidCandidate);
     }
     Git.verify(run).await?;
@@ -84,7 +82,92 @@ async fn changes(run: &Run, sha: String) -> Result<Candidate, Error> {
     Ok(Candidate { sha, files, diff })
 }
 
+async fn prepare_copy(run: &Run, sha: &str) -> Result<(), Error> {
+    let dir = run.check_path();
+    fs::create_dir(&dir)
+        .await
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => Error::Collision,
+            _ => Error::Git,
+        })?;
+    if canonical(&dir).await? != dir {
+        return Err(Error::Unowned);
+    }
+    // The local fast path copies the entire object store, even with
+    // --single-branch. Use file transport to copy just the reachable history.
+    isolated_git(
+        &dir,
+        &[
+            "clone",
+            "--no-local",
+            "--no-hardlinks",
+            "--single-branch",
+            "--branch",
+            &run.branch,
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--template=",
+            "--no-checkout",
+            "--",
+            run.repository.to_str().ok_or(Error::InvalidInput)?,
+            ".",
+        ],
+    )
+    .await?;
+    if head(&dir).await? != sha {
+        return Err(Error::InvalidCandidate);
+    }
+    isolated_git(&dir, &["remote", "remove", "origin"]).await?;
+    isolated_git(
+        &dir,
+        &["checkout", "--detach", "--no-recurse-submodules", sha],
+    )
+    .await?;
+    validate_copy(run, sha, true).await
+}
+
+async fn validate_copy(run: &Run, sha: &str, pristine: bool) -> Result<(), Error> {
+    let dir = run.check_path();
+    let admin = dir.join(".git");
+    if canonical(&dir).await? != dir
+        || canonical(&admin).await? != admin
+        || !fs::metadata(&admin)
+            .await
+            .map_err(|_| Error::Unowned)?
+            .is_dir()
+        || exists(&admin.join("objects/info/alternates")).await?
+        || exists(&admin.join("info/exclude")).await?
+        || isolated_git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await? != b"HEAD\n"
+        || head(&dir).await? != sha
+        || isolated_git(&dir, &["for-each-ref", "--format=%(objectname) %(refname)"]).await?
+            != format!("{sha} refs/heads/{}\n", run.branch).as_bytes()
+        || !isolated_git(&dir, &["remote"]).await?.is_empty()
+    {
+        return Err(Error::InvalidCandidate);
+    }
+    checkout(&dir).await?;
+    visible_index(&dir).await?;
+    let mut args = vec![
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ];
+    if pristine {
+        args.push("--ignored");
+    }
+    if !isolated_git(&dir, &args).await?.is_empty() {
+        return Err(Error::Dirty);
+    }
+    Ok(())
+}
+
 impl CandidateOps for Git {
+    async fn check_copy(&self, run: &Run, sha: &str) -> Result<(), Error> {
+        validate_copy(run, sha, false).await
+    }
+
     async fn commit(&self, run: &Run) -> Result<Candidate, Error> {
         at_base(run).await?;
         let dir = &run.path;
@@ -180,10 +263,12 @@ impl CandidateOps for Git {
         {
             return Err(Error::InvalidCandidate);
         }
-        let program = executable(&run.path, &command.program)
+        prepare_copy(run, &current.sha).await?;
+        let directory = run.check_path();
+        let program = executable(&directory, &command.program)
             .await
             .ok_or(Error::TestUnavailable)?;
-        let mut process = local_command(&run.path, &program);
+        let mut process = local_command(&directory, &program);
         process.args(&command.args).env_remove("CARGO_TARGET_DIR");
         let start = Instant::now();
         let mut child = OwnedChild::spawn(process).map_err(|_| Error::TestUnavailable)?;
@@ -214,6 +299,8 @@ impl CandidateOps for Git {
             output.push_str(&render(&err));
         }
         Ok(Evidence {
+            checkout_changed: self.check_copy(run, &current.sha).await.is_err(),
+            directory,
             exit,
             duration_ms,
             output,
