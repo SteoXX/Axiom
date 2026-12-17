@@ -289,7 +289,10 @@ async fn real_v6_upgrade_preserves_unfinished_work_without_inventing_ownership_o
         clarification::Journal::current(&db).await.unwrap(),
         Some(clarification.clone())
     );
-    assert_eq!(db.catalog().await.unwrap().active.len(), 3);
+    let catalog = db.catalog().await.unwrap();
+    assert_eq!(catalog.active.len(), 2);
+    assert_eq!(catalog.unassigned.len(), 1);
+    assert_eq!(catalog.unassigned[0].run, other.input.run);
     assert_eq!(
         db.generation(other.input.run).await.unwrap(),
         Some(other.clone())
