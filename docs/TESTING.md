@@ -142,3 +142,15 @@ The native smoke test creates a project offline, switches language with a draft 
 4. Detach one repository, then archive, restore and remove the project. Verify both checkouts, local changes, remotes and saved work remain intact.
 
 The [English inspector at 1,440 px](images/catalog-en.png) and [Italian layout at 590 px](images/catalog-it.png) show the Linux WebView with disposable local checkouts. The keyboard check exercised two projects, three local repositories, alias rejection and archive/restore.
+
+## Project history and settings
+
+Run `cargo test --locked -p axiom-engine settings` and `cargo test --locked -p axiom-infrastructure --test history --test m2_upgrade`. The [history tests](../crates/infrastructure/tests/history.rs) use a version 6 profile with two unfinished workflows, two projects, repeated runs, reused paths and T3 bindings, persisted filters and competing SQLite connections. The [frozen M2 profile](../crates/infrastructure/tests/m2_upgrade.rs) retains an unresolved answer and draft creation receipt, exact evidence, files and original row bytes through two opens. All tests are offline.
+
+The native smoke test saves a history filter and reopens the view, rejects zero concurrency and checks the translated source of a capped setting. To verify manually with an isolated profile, follow these steps.
+
+1. Select **Projects → Settings**. Set the user preference for agents per project to two, the project override to three and the next-run override to seven. Leave the global ceiling at five. Check that the preview resolves to five and identifies global concurrency as the source. Save each layer separately.
+2. Start a permitted request bound to that project. Check the original run in **History**. Change the project override and verify the run still shows the recorded revision and values. Confirm the next-run override was consumed only once.
+3. Save different filters on two projects. Close and reopen the same profile. Check the projects, filter values, run IDs and settings again in both languages. Reusing an old registration in another project must not transfer its history. Do not publish profile contents.
+
+The [English settings preview at 1,550 px](images/settings-en.png) and [Italian run history at 1,440 px](images/history-it.png) show the Linux WebView with disposable projects and synthetic request data. The two-project check used separate T3 planning launches. Northstar retained Autonomous mode and the one-run attempt limit of one. Orchard retained Supervised mode and its own filters. The global hard ceiling applied to both projects.
