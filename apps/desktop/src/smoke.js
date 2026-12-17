@@ -8,8 +8,8 @@ if (!heading || !languageButton || !["en", "it"].includes(initialLanguage)) {
 }
 
 // A background WebView can coalesce each short timer into a long wait.
-// Subscribe only while a condition is pending and keep a fixed deadline.
-async function until(read, error, timeout = 3000) {
+// Observe only while waiting. The Python harness owns the wall-clock limit.
+async function until(read, timeoutMessage, timeout = 3000) {
     const current = read();
     if (current) return current;
     let observer, timer;
@@ -26,7 +26,7 @@ async function until(read, error, timeout = 3000) {
             observer.observe(document.documentElement, {
                 attributes: true, childList: true, characterData: true, subtree: true
             });
-            timer = setTimeout(() => reject(new Error(error())), timeout);
+            timer = setTimeout(() => reject(new Error(timeoutMessage())), timeout);
         });
     } finally {
         observer?.disconnect();
@@ -243,6 +243,15 @@ async function enter(selector, text) {
     field.value = text;
     field.dispatchEvent(new Event("input", { bubbles: true }));
 }
+async function enterDraft(selector, text) {
+    await enter(selector, text);
+    // Setting .value only edits the WebView. Dioxus writes initial_value
+    // back to defaultValue once the project's draft has received the input.
+    await until(
+        () => shell.querySelector(selector)?.defaultValue === text,
+        () => `Unconfirmed project draft field ${selector}`
+    );
+}
 async function switchTo(index, view) {
     const picker = await waitFor("#project-switch:enabled");
     picker.value = projectId(index);
@@ -267,17 +276,20 @@ for (const index of [3, 4]) {
 dioxus.send("drafts");
 (await waitFor("#new-request:enabled")).click();
 await waitFor(`[data-draft="${projectId(4)}"]`);
-await enter("#request-brief", "Draft 4");
-await enter("#request-criteria", "Criteria 4");
-await enter("#request-conventions", "Conventions 4");
+await enterDraft("#request-brief", "Draft 4");
+await enterDraft("#request-criteria", "Criteria 4");
+await enterDraft("#request-conventions", "Conventions 4");
 (await waitFor(".request-repo input")).click();
+// The offline launch controls are disabled before and after selection.
+// The grant appears only once the project has processed the change.
+await waitFor(".request-scope .plan-grant");
 await waitFor("#generate-plan:disabled");
 await waitFor("#plan-consent:disabled");
 await switchTo(3, "draft");
 if (shell.querySelector("#request-brief").value || shell.querySelector(".request-repo input").checked) {
     throw new Error("Project inherited a previous request");
 }
-await enter("#request-brief", "Draft 3");
+await enterDraft("#request-brief", "Draft 3");
 await switchTo(4, "draft");
 if (shell.querySelector("#request-brief").value !== "Draft 4" ||
     shell.querySelector("#request-criteria").value !== "Criteria 4" ||
