@@ -17,4 +17,5 @@ impl Engine {
     }
 }
 pub mod clarification;
+pub mod feature;
 pub mod linked;

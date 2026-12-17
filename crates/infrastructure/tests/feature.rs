@@ -1,0 +1,418 @@
+use axiom_engine::{
+    clarification::{Error as ProviderError, ProjectId, ThreadId, TurnId},
+    feature::*,
+};
+use axiom_infrastructure::{Git, SqliteJournal};
+use std::{
+    cell::Cell,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+struct Repo {
+    dir: tempfile::TempDir,
+    main: PathBuf,
+    root: PathBuf,
+}
+
+impl Repo {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("Città di prova");
+        let root = dir.path().join("Alberi α");
+        fs::create_dir(&main).unwrap();
+        fs::create_dir(&root).unwrap();
+        git(&main, &["init", "-b", "main"]);
+        fs::write(main.join("tracked"), "committed").unwrap();
+        fs::write(main.join(".gitignore"), "private").unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-m", "base"]);
+        Self { dir, main, root }
+    }
+
+    async fn feature<'a>(&self, threads: &'a Fake) -> Feature<SqliteJournal, Git, &'a Fake> {
+        Feature {
+            journal: SqliteJournal::open(self.dir.path()).await.unwrap(),
+            git: Git,
+            threads,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Fake {
+    fail_preflight: Cell<bool>,
+    move_head: Cell<bool>,
+    registrations: Cell<usize>,
+    launches: Cell<usize>,
+    lose_register: Cell<bool>,
+    lose_launch: Cell<bool>,
+    running: Cell<bool>,
+    shifted: Cell<bool>,
+}
+
+fn project() -> ProjectId {
+    ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap()
+}
+
+impl FeatureThreads for &Fake {
+    async fn preflight(&self, run: &Run) -> Result<(), ProviderError> {
+        assert_eq!(run.phase, Phase::Prepared);
+        if self.fail_preflight.get() {
+            return Err(ProviderError::ProjectAmbiguous);
+        }
+        Ok(())
+    }
+
+    async fn register(&self, run: &Run) -> Result<ProjectId, ProviderError> {
+        assert_eq!(run.phase, Phase::Registering);
+        Git.verify(run).await.unwrap();
+        self.registrations.set(self.registrations.get() + 1);
+        if self.move_head.get() {
+            git(&run.path, &["commit", "--allow-empty", "-m", "other"]);
+        }
+        if self.lose_register.get() {
+            return Err(ProviderError::Timeout);
+        }
+        Ok(project())
+    }
+
+    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, ProviderError> {
+        assert_eq!(brief, "synthetic request");
+        assert_eq!(run.phase, Phase::Launching);
+        assert_eq!(run.project, Some(project()));
+        assert_eq!(git(&run.path, &["rev-parse", "HEAD"]), run.base);
+        assert_eq!(git(&run.path, &["branch", "--show-current"]), run.branch);
+        self.launches.set(self.launches.get() + 1);
+        if self.lose_launch.get() {
+            return Err(ProviderError::Timeout);
+        }
+        Ok(self.find(run).await?.unwrap())
+    }
+
+    async fn find(&self, run: &Run) -> Result<Option<Binding>, ProviderError> {
+        Ok(Some(Binding {
+            project: project(),
+            thread: ThreadId::try_from(run.id.to_string()).unwrap(),
+            turn: TurnId(
+                if self.shifted.get() {
+                    "different"
+                } else {
+                    "turn"
+                }
+                .into(),
+            ),
+            status: if self.running.get() {
+                AgentStatus::Running
+            } else {
+                AgentStatus::Completed
+            },
+        }))
+    }
+}
+
+fn dirty(path: &Path) {
+    fs::write(path.join("tracked"), b"staged").unwrap();
+    git(path, &["add", "tracked"]);
+    fs::write(path.join("tracked"), b"unstaged").unwrap();
+    fs::write(path.join("untracked"), [0, 0xff]).unwrap();
+}
+
+fn snapshot(path: &Path) -> Vec<Vec<u8>> {
+    let admin = git(path, &["rev-parse", "--absolute-git-dir"]);
+    ["tracked", "untracked"]
+        .map(|file| path.join(file))
+        .into_iter()
+        .chain(["HEAD", "index"].map(|file| Path::new(&admin).join(file)))
+        .map(|file| fs::read(file).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn identical_requests_isolate_committed_base_and_leave_two_dirty_trees_byte_exact() {
+    let repo = Repo::new();
+    fs::create_dir(repo.dir.path().join(".git")).unwrap();
+    let other = repo.dir.path().join("other");
+    git(
+        &repo.main,
+        &["worktree", "add", "-b", "other", other.to_str().unwrap()],
+    );
+    dirty(&repo.main);
+    dirty(&other);
+    let initial = [snapshot(&repo.main), snapshot(&other)];
+    let base = git(&repo.main, &["rev-parse", "HEAD"]);
+    let fake = Fake::default();
+    let engine = repo.feature(&fake).await;
+    let start = |revision| engine.start(revision, &repo.main, &repo.root, "synthetic request");
+    let (a, b) = tokio::join!(start(0), start(0));
+    let first = match (a, b) {
+        (Ok(run), Err(Error::Stale)) | (Err(Error::Stale), Ok(run)) => run,
+        outcome => panic!("unexpected admission: {outcome:?}"),
+    };
+    let second = start(first.revision).await.unwrap();
+    assert_ne!(first.id, second.id);
+    assert_ne!(first.path, second.path);
+    assert_ne!(first.branch, second.branch);
+    for run in [&first, &second] {
+        assert_eq!(run.base, base);
+        assert_eq!(fs::read(run.path.join("tracked")).unwrap(), b"committed");
+        assert!(!run.path.join("untracked").exists());
+    }
+    let removed = engine.cleanup(second.revision).await.unwrap();
+    assert_eq!(removed.phase, Phase::Removed);
+    assert!(!second.path.exists());
+    assert!(first.path.exists());
+    assert_eq!(git(&repo.main, &["rev-parse", &second.branch]), base);
+    assert_eq!([snapshot(&repo.main), snapshot(&other)], initial);
+    assert_eq!(fake.launches.get(), 2);
+    engine.journal.close().await;
+    let bytes = fs::read(repo.dir.path().join("clarifications.sqlite3")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("synthetic request"));
+}
+
+#[tokio::test]
+async fn cancellation_does_not_stop_a_turn_or_discard_dirty_ignored_or_hidden_changes() {
+    let repo = Repo::new();
+    let fake = Fake::default();
+    fake.running.set(true);
+    let engine = repo.feature(&fake).await;
+    let run = engine
+        .start(0, &repo.main, &repo.root, "synthetic request")
+        .await
+        .unwrap();
+    dirty(&run.path);
+    let before = snapshot(&run.path);
+    let cancelled = engine.cancel(run.revision).await.unwrap();
+    assert!(cancelled.cancelled);
+    engine.journal.close().await;
+    let engine = repo.feature(&fake).await;
+    assert_eq!(engine.reconcile().await.unwrap(), cancelled);
+    let cleanup = || engine.cleanup(cancelled.revision);
+    assert_eq!(cleanup().await, Err(Error::Busy));
+    fake.running.set(false);
+    assert_eq!(cleanup().await, Err(Error::Dirty));
+    assert_eq!(snapshot(&run.path), before);
+    git(
+        &run.path,
+        &[
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "tracked",
+        ],
+    );
+    assert_eq!(cleanup().await, Err(Error::Dirty));
+    fs::rename(run.path.join("untracked"), run.path.join("private")).unwrap();
+    assert_eq!(cleanup().await, Err(Error::Dirty));
+    assert_eq!(fs::read(run.path.join("private")).unwrap(), [0, 0xff]);
+    fs::remove_file(run.path.join("private")).unwrap();
+    git(
+        &run.path,
+        &["update-index", "--assume-unchanged", "tracked"],
+    );
+    fs::write(run.path.join("tracked"), "unseen").unwrap();
+    assert_eq!(cleanup().await, Err(Error::Dirty));
+    assert_eq!(fs::read(run.path.join("tracked")).unwrap(), b"unseen");
+}
+
+#[tokio::test]
+async fn restart_after_unknown_registration_or_launch_never_repeats_a_dispatch() {
+    for registration in [true, false] {
+        let repo = Repo::new();
+        let fake = Fake::default();
+        fake.lose_register.set(registration);
+        fake.lose_launch.set(true);
+        let engine = repo.feature(&fake).await;
+        assert_eq!(
+            engine
+                .start(0, &repo.main, &repo.root, "synthetic request")
+                .await,
+            Err(Error::Provider(ProviderError::Timeout))
+        );
+        engine.journal.close().await;
+        let engine = repo.feature(&fake).await;
+        let intent = engine.journal.current().await.unwrap().unwrap();
+        assert_eq!(
+            engine
+                .start(intent.revision, &repo.main, &repo.root, "synthetic request")
+                .await,
+            Err(Error::Busy)
+        );
+        assert_eq!(engine.cleanup(intent.revision).await, Err(Error::Uncertain));
+        if registration {
+            assert_eq!(intent.phase, Phase::Registering);
+            assert_eq!(engine.reconcile().await, Err(Error::Uncertain));
+        } else {
+            assert_eq!(intent.phase, Phase::Launching);
+            let run = engine.reconcile().await.unwrap();
+            assert_eq!(run.id, intent.id);
+            assert_eq!(run.phase, Phase::Bound);
+            fake.shifted.set(true);
+            assert_eq!(engine.cleanup(run.revision).await, Err(Error::Stale));
+        }
+        assert!(intent.path.exists());
+        assert_eq!(fake.registrations.get(), 1);
+        assert_eq!(fake.launches.get(), usize::from(!registration));
+    }
+}
+
+#[tokio::test]
+async fn same_path_and_branch_do_not_prove_ownership_after_replacement() {
+    let repo = Repo::new();
+    let fake = Fake::default();
+    let engine = repo.feature(&fake).await;
+    let run = engine
+        .start(0, &repo.main, &repo.root, "synthetic request")
+        .await
+        .unwrap();
+    let path = run.path.to_str().unwrap();
+    git(&run.path, &["switch", "-c", "user"]);
+    assert_eq!(engine.cleanup(run.revision).await, Err(Error::Unowned));
+    git(&repo.main, &["worktree", "remove", path]);
+    git(&repo.main, &["worktree", "add", path, &run.branch]);
+    assert_eq!(engine.cleanup(run.revision).await, Err(Error::Unowned));
+    assert_eq!(engine.reconcile().await, Err(Error::Unowned));
+    assert!(run.path.exists());
+}
+
+// Lose an engine acknowledgement after Git returned success.
+struct Interrupted(SqliteJournal, Phase);
+
+impl Journal for Interrupted {
+    async fn current(&self) -> Result<Option<Run>, Error> {
+        self.0.current().await
+    }
+    async fn append(&self, run: &Run) -> Result<(), Error> {
+        if run.phase == self.1 {
+            return Err(Error::Storage);
+        }
+        self.0.append(run).await
+    }
+}
+
+#[tokio::test]
+async fn recover_creation_and_removal_without_replaying_git_or_starting_a_turn() {
+    let repo = Repo::new();
+    let fake = Fake::default();
+    let engine = Feature {
+        journal: Interrupted(repo.feature(&fake).await.journal, Phase::Prepared),
+        git: Git,
+        threads: &fake,
+    };
+    assert_eq!(
+        engine
+            .start(0, &repo.main, &repo.root, "synthetic request")
+            .await,
+        Err(Error::Storage)
+    );
+    let intent = engine.journal.current().await.unwrap().unwrap();
+    assert_eq!(intent.phase, Phase::Preparing);
+    engine.journal.0.close().await;
+    let engine = Feature {
+        journal: Interrupted(repo.feature(&fake).await.journal, Phase::Removed),
+        git: Git,
+        threads: &fake,
+    };
+    let restored = engine.reconcile().await.unwrap();
+    assert_eq!(restored.id, intent.id);
+    assert_eq!(restored.phase, Phase::Prepared);
+    assert_eq!(engine.cleanup(restored.revision).await, Err(Error::Storage));
+    engine.journal.0.close().await;
+    let engine = repo.feature(&fake).await;
+    let done = engine.reconcile().await.unwrap();
+    assert_eq!(done.phase, Phase::Removed);
+    assert!(!intent.path.exists());
+    assert_eq!(fake.registrations.get(), 0);
+    assert_eq!(fake.launches.get(), 0);
+}
+
+#[tokio::test]
+async fn reject_nested_root_and_collisions_and_never_follow_a_moving_source_head() {
+    let repo = Repo::new();
+    let fake = Fake::default();
+    let engine = repo.feature(&fake).await;
+    assert_eq!(
+        engine
+            .start(0, &repo.main, &repo.main, "synthetic request")
+            .await,
+        Err(Error::InvalidInput)
+    );
+    let run = engine
+        .start(0, &repo.main, &repo.root, "synthetic request")
+        .await
+        .unwrap();
+    let other = Run {
+        path: run.path.with_file_name("collision"),
+        ..run.clone()
+    };
+    fs::create_dir(&other.path).unwrap();
+    assert_eq!(Git.create(&other).await, Err(Error::Collision));
+    fs::remove_dir(&other.path).unwrap();
+    assert_eq!(Git.create(&other).await, Err(Error::Git));
+    assert!(!other.path.exists());
+    git(&repo.main, &["commit", "--allow-empty", "-m", "moved"]);
+    let pinned = Run {
+        branch: "axiom/pinned".into(),
+        ..other
+    };
+    Git.create(&pinned).await.unwrap();
+    assert_eq!(git(&pinned.path, &["rev-parse", "HEAD"]), run.base);
+    Git.verify(&run).await.unwrap();
+}
+
+#[tokio::test]
+async fn block_preflight_failure_and_changed_head_before_launch() {
+    for changed in [true, false] {
+        let repo = Repo::new();
+        let fake = Fake::default();
+        fake.move_head.set(changed);
+        fake.fail_preflight.set(!changed);
+        let engine = repo.feature(&fake).await;
+        let result = engine
+            .start(0, &repo.main, &repo.root, "synthetic request")
+            .await;
+        let current = engine.journal.current().await.unwrap().unwrap();
+        if changed {
+            assert_eq!(result, Err(Error::Stale));
+            assert_eq!(current.phase, Phase::Registered);
+        } else {
+            assert_eq!(
+                result,
+                Err(Error::Provider(ProviderError::ProjectAmbiguous))
+            );
+            assert_eq!(current.phase, Phase::Prepared);
+            engine.cleanup(current.revision).await.unwrap();
+        }
+        assert_eq!(fake.registrations.get(), usize::from(changed));
+        assert_eq!(fake.launches.get(), 0);
+    }
+}
