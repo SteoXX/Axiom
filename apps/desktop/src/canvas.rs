@@ -64,7 +64,7 @@ enum Action {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum WorkspaceView {
+pub(crate) enum WorkspaceView {
     Clarification,
     Implementation,
     Linked,
@@ -196,12 +196,11 @@ pub fn Canvas(language: Language) -> Element {
     let run = data.run.as_ref();
     let phase = run.map(|run| run.phase);
     let current = selected();
-    let locked = data.busy || implementation.read().busy() || targets.read().is_checking();
+    let locked = data.busy || implementation.read().busy();
     let mut select = move |next: WorkspaceView| {
         if *selected.peek() == next
             || view.peek().busy
             || implementation.peek().busy()
-            || targets.peek().is_checking()
             || (next == WorkspaceView::Linked && discovery.peek().is_none())
         {
             return;
@@ -212,14 +211,10 @@ pub fn Canvas(language: Language) -> Element {
         if next == WorkspaceView::Implementation {
             implementation.write().require_observation();
         }
-        targets.set(if next == WorkspaceView::Linked {
-            Targets::linked()
-        } else {
-            Targets::default()
-        });
+        targets.write().show_linked(next == WorkspaceView::Linked);
         selected.set(next);
     };
-    let implement = language.translated("Implement", "Implementa");
+    let implement = language.implementation_messages().tab;
     let tabs = rsx! {
         nav {
             button { id: "local", aria_pressed: current == WorkspaceView::Clarification,
@@ -239,7 +234,7 @@ pub fn Canvas(language: Language) -> Element {
     if current == WorkspaceView::Implementation {
         return rsx! {
             {tabs}
-            ImplementationPanel { language, discovery, state: implementation, draft: implementation_draft }
+            ImplementationPanel { language, selected, discovery, state: implementation, draft: implementation_draft }
         };
     }
     if current == WorkspaceView::Linked {

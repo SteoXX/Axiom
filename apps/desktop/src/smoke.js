@@ -54,12 +54,13 @@ async function waitFor(selector) {
 // draft still cannot start a task when the CLI is missing.
 (await waitFor("#implementation:enabled")).click();
 await waitFor("#implementation-heading");
+const repositoryPath = navigator.userAgent.includes("Windows") ? "C:\\Axiom Smoke\\fixture" : "/tmp/axiom-smoke-fixture";
 for (const language of [nextLanguage, initialLanguage]) {
     if (language !== shell.lang) languageButton.click();
     await verifyMetadata(language);
     await verifySetup(language);
     for (const [id, value] of [
-        ["repository", "/tmp/axiom-smoke-fixture"],
+        ["repository", repositoryPath],
         ["brief", "Add a date filter"],
         ["criteria", "Respect both boundaries"],
         ["command", "test"],
@@ -71,10 +72,13 @@ for (const language of [nextLanguage, initialLanguage]) {
     const heading = shell.querySelector("#implementation-heading");
     const start = shell.querySelector("#implementation-start");
     const expected = language === "it" ? ["Implementazione", "Avvia implementazione"] : ["Implementation", "Start implementation"];
+    const billing = language === "it" ? "Fatturazione non verificata" : "Billing unverified";
+    const checkout = language === "it" ? "copia locale pulita" : "clean local copy";
     if (heading.textContent.trim() !== expected[0]
         || start?.textContent.trim() !== expected[1]
         || !start.disabled
-        || !shell.querySelector("#implementation-command-help")
+        || !shell.querySelector("#implementation-billing")?.textContent.includes(billing)
+        || !shell.querySelector("#implementation-command-help")?.textContent.includes(checkout)
         || shell.querySelector("#send, #start, #implementation-verify")) {
         throw new Error("Missing CLI did not leave the localized implementation form unavailable");
     }

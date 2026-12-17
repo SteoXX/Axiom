@@ -16,39 +16,40 @@ enum Check {
 pub struct Targets {
     pub target: Target,
     check: Check,
+    generation: u64,
 }
 
 impl Targets {
-    pub fn linked() -> Self {
-        Self {
-            target: Target::Linked(None),
-            check: Check::Idle,
-        }
+    pub fn show_linked(&mut self, linked: bool) {
+        self.target = if linked {
+            Target::Linked(None)
+        } else {
+            Target::Local
+        };
+        self.check = Check::Idle;
     }
 
-    pub fn is_checking(&self) -> bool {
-        matches!(self.check, Check::Checking)
-    }
-
-    fn select(&mut self, id: EnvironmentId) {
-        if let Check::Listed(links) = &self.check
+    fn select(&mut self, generation: u64, id: EnvironmentId) {
+        if self.generation == generation
+            && let Check::Listed(links) = &self.check
             && links.contains_key(&id)
         {
             self.target = Target::Linked(Some(id));
         }
     }
 
-    fn refresh(&mut self) -> bool {
+    fn refresh(&mut self) -> Option<u64> {
         if self.target == Target::Local || matches!(self.check, Check::Checking) {
-            return false;
+            return None;
         }
         // Invalidate all old status and permission data, keeping only the ID.
+        self.generation += 1;
         self.check = Check::Checking;
-        true
+        Some(self.generation)
     }
 
-    fn finish(&mut self, result: Result<Inventory, LinkError>) {
-        if matches!(self.check, Check::Checking) {
+    fn finish(&mut self, generation: u64, result: Result<Inventory, LinkError>) {
+        if self.generation == generation && matches!(self.check, Check::Checking) {
             self.check = match result {
                 Ok(links) => Check::Listed(links),
                 Err(error) => Check::Failed(error),
@@ -64,6 +65,7 @@ pub fn LinkedPanel(language: Language, mut targets: Signal<Targets>) -> Element 
         return rsx! {};
     };
     let pending = matches!(state.check, Check::Checking);
+    let generation = state.generation;
     let labels = language.messages();
     rsx! {
         div { class: "links",
@@ -72,10 +74,11 @@ pub fn LinkedPanel(language: Language, mut targets: Signal<Targets>) -> Element 
                 p { "{labels.links_help}" }
                 button { class: "primary", id: "check-links", disabled: pending,
                     onclick: move |_| {
-                        if targets.write().refresh() {
+                        let generation = targets.write().refresh();
+                        if let Some(generation) = generation {
                             spawn(async move {
                                 let result = T3.links().await;
-                                targets.write().finish(result);
+                                targets.write().finish(generation, result);
                             });
                         }
                     },
@@ -93,7 +96,7 @@ pub fn LinkedPanel(language: Language, mut targets: Signal<Targets>) -> Element 
                             p { "{labels.select_link}" }
                             for (&id, &link) in links {
                                 button { key: "{id}", class: "link", aria_pressed: selected == Some(id),
-                                    onclick: move |_| targets.write().select(id),
+                                    onclick: move |_| targets.write().select(generation, id),
                                     code { "{id}" }
                                     span { "{language.link_summary(link)}" }
                                 }
@@ -148,24 +151,25 @@ mod tests {
             access: Access::ReadOnly,
             ..available
         };
-        let mut state = Targets::linked();
-        assert!(state.refresh());
-        state.finish(Ok(Inventory::from([
-            (first, available),
-            (other, available),
-        ])));
+        let mut state = Targets::default();
+        state.show_linked(true);
+        let initial = state.refresh().unwrap();
+        state.finish(
+            initial,
+            Ok(Inventory::from([(first, available), (other, available)])),
+        );
         assert!(state.target == Target::Linked(None));
-        state.select(first);
+        state.select(initial, first);
         for result in [
             Err(LinkError::ServerOffline),
             Ok(Inventory::from([(other, available)])),
             Ok(Inventory::from([(other, available), (first, denied)])),
         ] {
-            assert!(state.refresh());
-            assert!(!state.refresh());
-            state.select(other); // Late event from the previous list.
+            let generation = state.refresh().unwrap();
+            assert!(state.refresh().is_none());
+            state.select(initial, other);
             assert!(matches!(state.check, Check::Checking));
-            state.finish(result);
+            state.finish(generation, result);
             assert!(state.target == Target::Linked(Some(first)));
             assert!(
                 state
@@ -178,12 +182,31 @@ mod tests {
             panic!("missing refreshed list")
         };
         assert!(!links[&first].can_suggest_handoff());
-        assert!(state.refresh());
-        state.finish(Ok(Inventory::from([(first, available)])));
-        state.select(other); // Absent ID cannot replace the original.
+        let generation = state.refresh().unwrap();
+        state.finish(generation, Ok(Inventory::from([(first, available)])));
+        state.select(generation, other); // Absent ID cannot replace the original.
         assert!(state.target == Target::Linked(Some(first)));
         assert!(
             matches!(&state.check, Check::Listed(links) if links[&first].can_suggest_handoff())
         );
+    }
+
+    #[test]
+    fn late_inventory_cannot_replace_the_new_visit() {
+        let mut state = Targets::default();
+        state.show_linked(true);
+        let old = state.refresh().unwrap();
+        state.show_linked(false);
+        state.finish(old, Err(LinkError::ServerOffline));
+        assert!(state.target == Target::Local);
+        assert!(matches!(state.check, Check::Idle));
+
+        state.show_linked(true);
+        let current = state.refresh().unwrap();
+        state.finish(old, Err(LinkError::ServerOffline));
+        assert!(state.target == Target::Linked(None));
+        assert!(matches!(state.check, Check::Checking));
+        state.finish(current, Ok(Inventory::new()));
+        assert!(matches!(state.check, Check::Listed(_)));
     }
 }

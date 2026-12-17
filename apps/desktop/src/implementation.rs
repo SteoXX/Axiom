@@ -1,5 +1,5 @@
 use crate::{
-    canvas::launcher,
+    canvas::{WorkspaceView, launcher},
     discovery::{DiscoveryPanel, Report},
     messages::Language,
     profile_path,
@@ -46,7 +46,14 @@ enum Action {
     Inspect,
     Start(PathBuf, Request),
     Verify,
-    Cancel,
+    Cancel(Cancellation),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cancellation {
+    Abandon,
+    ActiveThread,
+    ConfirmStopped,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,7 +70,7 @@ impl Action {
             Self::Inspect => Activity::Inspecting,
             Self::Start(..) => Activity::Starting,
             Self::Verify => Activity::Verifying,
-            Self::Cancel => Activity::Cancelling,
+            Self::Cancel(_) => Activity::Cancelling,
         }
     }
 }
@@ -95,11 +102,18 @@ impl View {
         self.loaded && self.run.as_ref().is_some_and(can_verify)
     }
 
-    fn can_cancel(&self) -> bool {
-        self.loaded
-            && self.run.as_ref().is_some_and(|run| {
-                !run.cancelled && matches!(run.phase, Phase::Prepared | Phase::Registered)
-            })
+    fn cancellation(&self) -> Option<Cancellation> {
+        let run = self.run.as_ref()?;
+        if !self.loaded || run.cancelled {
+            return None;
+        }
+        if verification_unconfirmed(run) {
+            return Some(Cancellation::ConfirmStopped);
+        }
+        if thread_unconfirmed(run) {
+            return Some(Cancellation::ActiveThread);
+        }
+        matches!(run.phase, Phase::Prepared | Phase::Registered).then_some(Cancellation::Abandon)
     }
 
     fn observe(&mut self, run: Option<Run>) {
@@ -132,12 +146,7 @@ impl View {
 }
 
 fn can_verify(run: &Run) -> bool {
-    run.phase == Phase::Bound
-        && !run.cancelled
-        && run
-            .binding
-            .as_ref()
-            .is_some_and(|binding| binding.status == AgentStatus::Completed)
+    run.completed()
         && run
             .implementation
             .as_ref()
@@ -145,7 +154,11 @@ fn can_verify(run: &Run) -> bool {
 }
 
 fn needs_t3_observation(run: &Run) -> bool {
-    matches!(run.phase, Phase::Preparing | Phase::Launching)
+    run.phase == Phase::Preparing || thread_unconfirmed(run)
+}
+
+fn thread_unconfirmed(run: &Run) -> bool {
+    run.phase == Phase::Launching
         || (run.phase == Phase::Bound
             && run
                 .binding
@@ -153,7 +166,21 @@ fn needs_t3_observation(run: &Run) -> bool {
                 .is_some_and(|binding| binding.status == AgentStatus::Running))
 }
 
-fn begin(mut state: Signal<View>, discovery: Report, action: Action) {
+fn verification_unconfirmed(run: &Run) -> bool {
+    run.implementation
+        .as_ref()
+        .is_some_and(|task| matches!(task.stage, Stage::Committing | Stage::Testing))
+}
+
+fn begin(
+    selected: Signal<WorkspaceView>,
+    mut state: Signal<View>,
+    discovery: Report,
+    action: Action,
+) {
+    if *selected.peek() != WorkspaceView::Implementation {
+        return;
+    }
     let cli = launcher(discovery);
     {
         let current = state.peek();
@@ -162,7 +189,7 @@ fn begin(mut state: Signal<View>, discovery: Report, action: Action) {
                 Action::Inspect => false,
                 Action::Start(..) => cli.is_none() || !current.can_start(),
                 Action::Verify => cli.is_none() || !current.can_verify(),
-                Action::Cancel => cli.is_none() || !current.can_cancel(),
+                Action::Cancel(kind) => cli.is_none() || current.cancellation() != Some(*kind),
             }
         {
             return;
@@ -257,7 +284,10 @@ async fn execute(
             run
         }
         Action::Verify => engine.verify_candidate(revision).await?,
-        Action::Cancel => engine.cancel(revision).await?,
+        Action::Cancel(_) => {
+            state.write().auto_verify = None;
+            engine.cancel(revision).await?
+        }
         Action::Inspect => unreachable!("inspections return before dispatch"),
     };
     Ok(Some(run))
@@ -266,16 +296,17 @@ async fn execute(
 #[component]
 pub(crate) fn ImplementationPanel(
     language: Language,
+    selected: Signal<WorkspaceView>,
     discovery: Report,
     state: Signal<View>,
     draft: Signal<Draft>,
 ) -> Element {
     use_future(move || async move {
-        begin(state, discovery, Action::Inspect);
+        begin(selected, state, discovery, Action::Inspect);
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             if state.peek().should_poll(launcher(discovery).is_some()) {
-                begin(state, discovery, Action::Inspect);
+                begin(selected, state, discovery, Action::Inspect);
             }
         }
     });
@@ -285,13 +316,10 @@ pub(crate) fn ImplementationPanel(
     let task = run.and_then(|run| run.implementation.as_ref());
     let (active, status, tone) = status(language, &current);
     let labels = language.messages();
-    let t = |english, italian| language.translated(english, italian);
-    let steps = [
-        labels.request,
-        t("Implementation", "Implementazione"),
-        t("Verification", "Verifica"),
-    ];
+    let text = language.implementation_messages();
+    let steps = [labels.request, text.implementation, text.verification];
     let dispatch = !current.busy() && online;
+    let cancellation = current.cancellation();
     let model = Profile::MODEL;
     rsx! {
         div { class: "canvas implementation-canvas",
@@ -299,14 +327,14 @@ pub(crate) fn ImplementationPanel(
                 strong { "T3 Code" }
                 span { "{labels.local_project}" }
                 if let Some(run) = run {
-                    span { "Branch" }
+                    span { ""{text.branch}"" }
                     code { "{run.branch}" }
-                    span { {t("Base revision", "Revisione di partenza")} }
+                    span { "{text.base_revision}" }
                     code { "{run.base}" }
-                    span { {t("Isolated checkout", "Checkout isolato")} }
+                    span { "{text.isolated_checkout}" }
                     code { "{run.path.display()}" }
                     if let Some(binding) = &run.binding {
-                        span { "Thread" }
+                        span { ""{text.thread}"" }
                         code { id: "implementation-thread", "{binding.thread}" }
                     }
                 }
@@ -329,36 +357,40 @@ pub(crate) fn ImplementationPanel(
                         p { {problem(language, error)} }
                     }
                     if !online && discovery.read().is_some() {
-                        p { {t("Local T3 is unavailable. Saved evidence can still be checked.", "T3 locale non disponibile. Puoi comunque controllare le verifiche salvate.")} }
+                        p { "{text.offline}" }
                     }
                 }
                 div { class: "implementation-actions",
                     button { id: "implementation-refresh", disabled: current.busy(),
-                        onclick: move |_| begin(state, discovery, Action::Inspect),
-                        {t("Refresh status", "Aggiorna stato")}
+                        onclick: move |_| begin(selected, state, discovery, Action::Inspect),
+                        "{text.refresh}"
                     }
                     if current.can_verify() {
                         button { class: "primary", id: "implementation-verify", disabled: !dispatch,
-                            onclick: move |_| begin(state, discovery, Action::Verify),
-                            {t("Run required test", "Esegui il test richiesto")}
+                            onclick: move |_| begin(selected, state, discovery, Action::Verify),
+                            "{text.verify}"
                         }
                     }
-                    if current.can_cancel() {
+                    if let Some(kind) = cancellation {
                         button { id: "implementation-cancel", disabled: !dispatch,
-                            onclick: move |_| begin(state, discovery, Action::Cancel),
-                            {t("Abandon request", "Abbandona richiesta")}
+                            aria_describedby: (kind != Cancellation::Abandon).then_some("implementation-cancel-warning"),
+                            onclick: move |_| begin(selected, state, discovery, Action::Cancel(kind)),
+                            {cancellation_action(language, kind)}
                         }
                     }
+                }
+                if let Some(warning) = cancellation.and_then(|kind| cancellation_warning(language, kind)) {
+                    small { class: "implementation-warning", id: "implementation-cancel-warning", "{warning}" }
                 }
                 if let Some(task) = task {
                     {details(language, task)}
                 }
                 if run.is_none() {
-                    RequestForm { language, discovery, state, draft }
+                    RequestForm { language, selected, discovery, state, draft }
                 } else if current.can_start() {
                     details { class: "implementation-new",
-                        summary { {t("New request", "Nuova richiesta")} }
-                        RequestForm { language, discovery, state, draft }
+                        summary { "{text.new_request}" }
+                        RequestForm { language, selected, discovery, state, draft }
                     }
                 }
             }
@@ -370,40 +402,29 @@ pub(crate) fn ImplementationPanel(
 #[component]
 fn RequestForm(
     language: Language,
+    selected: Signal<WorkspaceView>,
     discovery: Report,
     state: Signal<View>,
     mut draft: Signal<Draft>,
 ) -> Element {
-    let t = |english, italian| language.translated(english, italian);
+    let text = language.implementation_messages();
     let inputs = draft.read();
     let current = state.read();
     let busy = current.busy();
     let disabled = busy || !current.can_start() || launcher(discovery).is_none() || !inputs.valid();
-    let repository = t(
-        "Repository (absolute path)",
-        "Repository (percorso assoluto)",
-    );
-    let criteria = t("Acceptance criteria", "Criteri di accettazione");
-    let command = t("Required test command", "Comando di test richiesto");
-    let command_help = t(
-        "Runs in the candidate checkout. Quote paths and arguments with spaces. Shell operators are passed as arguments.",
-        "Viene eseguito nel checkout del candidato. Racchiudi tra virgolette percorsi e argomenti con spazi. Gli operatori della shell vengono passati come argomenti.",
-    );
-    let warning = t(
-        "Start authorizes Codex and your test command to run local code. T3 may have full access. Use an authorized disposable repository and a fresh, unmodified T3CODE_HOME. Check Codex billing in T3.",
-        "Avvia autorizza Codex e il comando di test a eseguire codice locale. T3 può avere accesso completo. Usa un repository di prova autorizzato e un profilo T3CODE_HOME nuovo e non modificato. Verifica i costi di Codex in T3.",
-    );
-    let local_note = t(
-        "Axiom keeps the request, criteria, command, diff and output on this computer. Keep secrets out of them.",
-        "Axiom conserva richiesta, criteri, comando, diff e output su questo computer. Non includere dati riservati.",
-    );
+    let repository = text.repository;
+    let criteria = text.criteria;
+    let command = text.command;
+    let command_help = text.command_help;
+    let warning = text.execution_warning;
+    let local_note = text.local_note;
     rsx! {
         form { class: "implementation-form",
             onsubmit: move |event| {
                 event.prevent_default();
                 let inputs = draft.peek();
                 if inputs.valid() {
-                    begin(state, discovery, Action::Start(PathBuf::from(&inputs.repository), inputs.request()));
+                    begin(selected, state, discovery, Action::Start(PathBuf::from(&inputs.repository), inputs.request()));
                 }
             },
             label { r#for: "implementation-repository", "{repository}" }
@@ -421,43 +442,50 @@ fn RequestForm(
                 oninput: move |event| draft.write().command = event.value() }
             small { id: "implementation-command-help", "{command_help}" }
             small { class: "implementation-warning", id: "implementation-warning", "{warning}" }
+            small { class: "implementation-warning", id: "implementation-billing",
+                "{text.billing_warning}"
+            }
             small { "{local_note}" }
             button { class: "primary", id: "implementation-start", r#type: "submit",
-                aria_describedby: "implementation-warning", disabled,
-                {t("Start implementation", "Avvia implementazione")}
+                aria_describedby: "implementation-warning implementation-billing", disabled,
+                "{text.start}"
             }
         }
     }
 }
 
 fn details(language: Language, task: &Implementation) -> Element {
-    let t = |english, italian| language.translated(english, italian);
-    let empty_output = t(
-        "No output was produced.",
-        "Il comando non ha prodotto output.",
-    );
-    let no_exit = t("No exit code", "Nessun codice di uscita");
+    let text = language.implementation_messages();
+    let empty_output = text.empty_output;
+    let no_exit = text.no_exit;
     let request = &task.request;
     rsx! {
         details { class: "implementation-evidence", open: true,
             summary { "{language.messages().request}" }
             p { "{request.brief}" }
-            strong { {t("Acceptance criteria", "Criteri di accettazione")} }
+            strong { "{text.criteria}" }
             p { "{request.criteria}" }
         }
         section { class: "implementation-evidence",
-            h2 { {t("Required test", "Test richiesto")} }
+            h2 { "{text.required_test}" }
             code { id: "implementation-test-command", "{request.command}" }
             if let Some(evidence) = &task.evidence {
+                p { "{text.verification_directory}" }
+                code { id: "implementation-verification-directory", "{evidence.directory.display()}" }
+                if evidence.checkout_changed {
+                    p { class: "implementation-warning",
+                        "{text.checkout_changed}"
+                    }
+                }
                 p { id: "implementation-test-metadata",
                     if let Some(exit) = evidence.exit {
-                        {t("Exit code", "Codice di uscita")} " {exit} · {evidence.duration_ms} ms"
+                        "{text.exit_code}" " {exit} · {evidence.duration_ms} ms"
                     } else {
                         "{no_exit} · {evidence.duration_ms} ms"
                     }
                 }
                 details { open: true,
-                    summary { {t("Test output", "Output del test")} }
+                    summary { "{text.test_output}" }
                     if evidence.output.is_empty() {
                         p { "{empty_output}" }
                     } else {
@@ -465,15 +493,15 @@ fn details(language: Language, task: &Implementation) -> Element {
                     }
                 }
             } else {
-                p { {t("No test result recorded.", "Nessun esito del test registrato.")} }
+                p { "{text.no_result}" }
             }
         }
         if let Some(candidate) = &task.candidate {
             section { class: "implementation-evidence",
-                h2 { {t("Candidate revision", "Revisione candidata")} }
+                h2 { "{text.candidate}" }
                 code { id: "implementation-sha", "{candidate.sha}" }
                 details {
-                    summary { {t("Changed files", "File modificati")} " ({candidate.files.len()})" }
+                    summary { "{text.changed_files}" " ({candidate.files.len()})" }
                     ul { id: "implementation-files",
                         for file in &candidate.files {
                             li { code { "{file}" } }
@@ -481,7 +509,7 @@ fn details(language: Language, task: &Implementation) -> Element {
                     }
                 }
                 details {
-                    summary { {t("Diff", "Differenze")} }
+                    summary { "{text.diff}" }
                     pre { id: "implementation-diff", tabindex: "0", "{candidate.diff}" }
                 }
             }
@@ -490,32 +518,23 @@ fn details(language: Language, task: &Implementation) -> Element {
 }
 
 fn status(language: Language, view: &View) -> (usize, &'static str, &'static str) {
-    let t = |english, italian| language.translated(english, italian);
+    let text = language.implementation_messages();
     if view.activity == Some(Activity::Starting) {
-        return (
-            0,
-            t("Starting local task", "Avvio attività locale"),
-            "working",
-        );
+        return (0, text.starting, "working");
     }
     if view.activity == Some(Activity::Verifying) {
-        return (2, t("Running verification", "Verifica in corso"), "working");
+        return (2, text.verifying, "working");
+    }
+    if view.activity == Some(Activity::Cancelling) {
+        return (1, text.cancelling, "working");
     }
     let Some(run) = &view.run else {
         return if view.loaded {
-            (0, t("New local request", "Nuova richiesta locale"), "")
+            (0, text.new_local, "")
         } else if view.error.is_some() {
-            (
-                0,
-                t("Status unavailable", "Stato non disponibile"),
-                "warning",
-            )
+            (0, text.status_unavailable, "warning")
         } else {
-            (
-                0,
-                t("Checking saved work", "Controllo del lavoro salvato"),
-                "working",
-            )
+            (0, text.checking_saved, "working")
         };
     };
     if !view.loaded
@@ -525,77 +544,34 @@ fn status(language: Language, view: &View) -> (usize, &'static str, &'static str
                 .as_ref()
                 .is_some_and(|task| task.stage == Stage::Passed))
     {
-        return (2, t("Status unconfirmed", "Stato da confermare"), "warning");
+        return (2, text.status_unconfirmed, "warning");
     }
     if run.cancelled {
-        return (
-            0,
-            t("Request abandoned", "Richiesta abbandonata"),
-            "warning",
-        );
+        return if thread_unconfirmed(run) {
+            (1, text.thread_may_continue, "warning")
+        } else if verification_unconfirmed(run) {
+            (2, text.verification_abandoned, "warning")
+        } else if run.phase == Phase::Bound && run.binding.is_some() {
+            (1, text.thread_ended, "warning")
+        } else {
+            (0, text.request_abandoned, "warning")
+        };
     }
     let (active, label, tone) = match run.phase {
-        Phase::Preparing => (
-            0,
-            t("Checkout unconfirmed", "Checkout da confermare"),
-            "warning",
-        ),
-        Phase::Collision => (
-            0,
-            t("Checkout path in use", "Percorso del checkout occupato"),
-            "failed",
-        ),
-        Phase::Prepared => (0, t("Checkout prepared", "Checkout preparato"), ""),
-        Phase::Registering => (
-            1,
-            t(
-                "T3 registration unconfirmed",
-                "Registrazione in T3 da confermare",
-            ),
-            "warning",
-        ),
-        Phase::Registered => (
-            1,
-            t("Project registered in T3", "Progetto registrato in T3"),
-            "",
-        ),
-        Phase::Launching => (
-            1,
-            t(
-                "Thread launch unconfirmed",
-                "Avvio del thread da confermare",
-            ),
-            "warning",
-        ),
-        Phase::Rejected => (
-            1,
-            t("Thread launch rejected", "Avvio del thread rifiutato"),
-            "failed",
-        ),
-        Phase::Removing => (
-            0,
-            t(
-                "Checkout removal unconfirmed",
-                "Rimozione del checkout da confermare",
-            ),
-            "warning",
-        ),
-        Phase::Removed => (0, t("Checkout removed", "Checkout rimosso"), ""),
+        Phase::Preparing => (0, text.checkout_unconfirmed, "warning"),
+        Phase::Collision => (0, text.checkout_in_use, "failed"),
+        Phase::Prepared => (0, text.checkout_prepared, ""),
+        Phase::Registering => (1, text.registration_unconfirmed, "warning"),
+        Phase::Registered => (1, text.project_registered, ""),
+        Phase::Launching => (1, text.launch_unconfirmed, "warning"),
+        Phase::Rejected => (1, text.launch_rejected, "failed"),
+        Phase::Removing => (0, text.removal_unconfirmed, "warning"),
+        Phase::Removed => (0, text.checkout_removed, ""),
         Phase::Bound => match run.binding.as_ref().map(|binding| binding.status) {
-            Some(AgentStatus::Running) => (1, t("Agent working", "Agente al lavoro"), "working"),
-            Some(AgentStatus::Failed) => (
-                1,
-                t("Agent failed", "Attività dell’agente non riuscita"),
-                "failed",
-            ),
-            Some(AgentStatus::Interrupted) => {
-                (1, t("Agent interrupted", "Agente interrotto"), "failed")
-            }
-            None => (
-                1,
-                t("Thread unconfirmed", "Thread da confermare"),
-                "warning",
-            ),
+            Some(AgentStatus::Running) => (1, text.agent_working, "working"),
+            Some(AgentStatus::Failed) => (1, text.agent_failed, "failed"),
+            Some(AgentStatus::Interrupted) => (1, text.agent_interrupted, "failed"),
+            None => (1, text.thread_unconfirmed, "warning"),
             Some(AgentStatus::Completed) => {
                 let (label, tone) = verification_status(language, run.implementation.as_ref());
                 (2, label, tone)
@@ -609,102 +585,60 @@ fn verification_status(
     language: Language,
     task: Option<&Implementation>,
 ) -> (&'static str, &'static str) {
-    let t = |english, italian| language.translated(english, italian);
+    let text = language.implementation_messages();
     match task.map(|task| task.stage) {
         Some(Stage::Passed)
             if task.is_some_and(|task| {
-                task.candidate.is_some() && task.evidence.as_ref().and_then(|e| e.exit) == Some(0)
+                task.candidate.is_some()
+                    && task.evidence.as_ref().is_some_and(|evidence| {
+                        evidence.exit == Some(0) && !evidence.checkout_changed
+                    })
             }) =>
         {
-            (
-                t("Ready · test passed", "Pronto · test superato"),
-                "verified",
-            )
+            (text.ready, "verified")
         }
-        Some(Stage::Committing) => (
-            t(
-                "Candidate commit unconfirmed",
-                "Commit del candidato da confermare",
-            ),
-            "warning",
-        ),
-        Some(Stage::Testing) => (
-            t("Test outcome unconfirmed", "Esito del test da confermare"),
-            "warning",
-        ),
-        Some(Stage::Stale) => (
-            t(
-                "Stale evidence · checkout no longer matches this revision",
-                "Verifica obsoleta · il checkout non corrisponde più a questa revisione",
-            ),
-            "warning",
-        ),
-        Some(Stage::Failed) => (
-            t(
-                "Required check failed or unavailable",
-                "Verifica richiesta non riuscita o non disponibile",
-            ),
-            "failed",
-        ),
-        _ => (
-            t("Required test pending", "Test richiesto in attesa"),
-            "warning",
-        ),
+        Some(Stage::Committing) => (text.commit_unconfirmed, "warning"),
+        Some(Stage::Testing) => (text.test_unconfirmed, "warning"),
+        Some(Stage::Stale) => (text.stale, "warning"),
+        Some(Stage::Failed) => (text.failed, "failed"),
+        _ => (text.test_pending, "warning"),
     }
 }
 
 fn problem(language: Language, error: Error) -> &'static str {
-    let t = |english, italian| language.translated(english, italian);
+    let text = language.implementation_messages();
     match error {
-        Error::InvalidInput => t(
-            "Check the repository, request, criteria and test command.",
-            "Controlla repository, richiesta, criteri e comando di test.",
-        ),
-        Error::Git => t(
-            "Git could not check the repository or candidate.",
-            "Git non ha potuto controllare il repository o il candidato.",
-        ),
-        Error::NoChanges => t(
-            "The agent left no changes to verify.",
-            "L’agente non ha lasciato modifiche da verificare.",
-        ),
-        Error::InvalidCandidate => t(
-            "The checkout does not match the candidate revision.",
-            "Il checkout non corrisponde alla revisione candidata.",
-        ),
-        Error::TestUnavailable => t(
-            "The required test could not run. Check the command and its executable.",
-            "Il test richiesto non è stato eseguito. Controlla il comando e il suo eseguibile.",
-        ),
-        Error::Collision => t(
-            "The isolated checkout path is already in use.",
-            "Il percorso del checkout isolato è già occupato.",
-        ),
-        Error::Unowned => t(
-            "Axiom could not confirm ownership of the checkout.",
-            "Axiom non ha potuto confermare la proprietà del checkout.",
-        ),
-        Error::Dirty => t(
-            "The checkout has uncommitted changes.",
-            "Il checkout contiene modifiche senza commit.",
-        ),
-        Error::Storage => t(
-            "Axiom could not access its local profile.",
-            "Axiom non ha potuto accedere al profilo locale.",
-        ),
-        Error::Stale => t(
-            "The run changed. Refresh its status before continuing.",
-            "L’esecuzione è cambiata. Aggiorna lo stato prima di continuare.",
-        ),
-        Error::Busy => t(
-            "The current request is still in progress.",
-            "La richiesta corrente è ancora in corso.",
-        ),
-        Error::Uncertain => t(
-            "The operation could not be confirmed. Refresh its status or check the original thread in T3.",
-            "Non è stato possibile confermare l’operazione. Aggiorna lo stato o controlla il thread originale in T3.",
-        ),
+        Error::InvalidInput => text.invalid_input,
+        Error::Git => text.git_error,
+        Error::NoChanges => text.no_changes,
+        Error::InvalidCandidate => text.invalid_candidate,
+        Error::TestUnavailable => text.test_unavailable,
+        Error::Collision => text.collision,
+        Error::Unowned => text.unowned,
+        Error::Dirty => text.dirty,
+        Error::Storage => text.storage,
+        Error::Stale => text.stale_run,
+        Error::Busy => text.busy,
+        Error::Uncertain => text.uncertain,
         Error::Provider(error) => language.problem(error),
+    }
+}
+
+fn cancellation_action(language: Language, kind: Cancellation) -> &'static str {
+    let text = language.implementation_messages();
+    match kind {
+        Cancellation::Abandon => text.abandon,
+        Cancellation::ActiveThread => text.cancel_active,
+        Cancellation::ConfirmStopped => text.confirm_stopped,
+    }
+}
+
+fn cancellation_warning(language: Language, kind: Cancellation) -> Option<&'static str> {
+    let text = language.implementation_messages();
+    match kind {
+        Cancellation::Abandon => None,
+        Cancellation::ActiveThread => Some(text.active_warning),
+        Cancellation::ConfirmStopped => Some(text.stopped_warning),
     }
 }
 
@@ -731,6 +665,8 @@ mod tests {
                 diff: "diff".to_owned(),
             }),
             evidence: exit.map(|exit| Evidence {
+                directory: PathBuf::from("worktrees/verification"),
+                checkout_changed: false,
                 exit: Some(exit),
                 duration_ms: 12,
                 output: "test output".to_owned(),
@@ -819,5 +755,59 @@ mod tests {
         assert_eq!(status(Language::English, &view).2, "warning");
         view.require_observation();
         assert_eq!(status(Language::English, &view).2, "warning");
+    }
+
+    #[test]
+    fn cancelled_threads_are_observed_until_their_original_turn_ends() {
+        let mut run = finished_run(task(Stage::Worker, None));
+        run.binding.as_mut().unwrap().status = AgentStatus::Running;
+        let mut view = View {
+            auto_verify: Some(run.path.clone()),
+            ..View::default()
+        };
+        view.observe(Some(run.clone()));
+        assert!(view.cancellation() == Some(Cancellation::ActiveThread));
+
+        run.cancelled = true;
+        view.observe(Some(run.clone()));
+        assert!(view.cancellation().is_none());
+        assert!(view.should_poll(true));
+        assert!(!view.can_start());
+        assert_eq!(
+            status(Language::English, &view).1,
+            Language::English
+                .implementation_messages()
+                .thread_may_continue
+        );
+
+        run.binding.as_mut().unwrap().status = AgentStatus::Completed;
+        view.observe(Some(run.clone()));
+        assert!(!view.should_poll(true));
+        assert!(!view.take_auto_verification(&run));
+        assert!(view.can_start());
+    }
+
+    #[test]
+    fn unresolved_local_checks_require_the_process_exit_acknowledgement() {
+        for stage in [Stage::Testing, Stage::Committing] {
+            let mut view = View::default();
+            let mut run = finished_run(task(stage, None));
+            view.observe(Some(run.clone()));
+            assert!(view.cancellation() == Some(Cancellation::ConfirmStopped));
+            assert!(!view.can_verify());
+            assert!(!view.can_start());
+
+            run.cancelled = true;
+            view.observe(Some(run));
+            assert!(view.can_start());
+            assert!(!view.can_verify());
+            assert!(view.cancellation().is_none());
+            assert_eq!(
+                status(Language::English, &view).1,
+                Language::English
+                    .implementation_messages()
+                    .verification_abandoned
+            );
+        }
     }
 }
