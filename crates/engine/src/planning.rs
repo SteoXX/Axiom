@@ -1,5 +1,6 @@
 //! Model proposals are untrusted. Validating a plan never authorizes a worker.
 mod generation;
+pub mod review;
 mod validate;
 pub use crate::ids::PlanId;
 pub use generation::*;
@@ -139,6 +140,17 @@ pub struct Task {
 #[serde(deny_unknown_fields)]
 pub enum Proposal {
     Options(crate::decisions::Question),
-    Clarify { question: String, reason: String },
-    Plan { rationale: String, tasks: Vec<Task> },
+    Clarify {
+        question: String,
+        reason: String,
+    },
+    Plan {
+        rationale: String,
+        tasks: Vec<Task>,
+    },
+    Assessed {
+        rationale: String,
+        tasks: Vec<Task>,
+        impacts: std::collections::BTreeSet<review::Impact>,
+    },
 }

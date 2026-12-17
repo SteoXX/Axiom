@@ -26,6 +26,7 @@ fn plan(project: ProjectId) -> Generation {
         t3_project: project,
         model: Model::SolMedium,
         protocol: Default::default(),
+        workspace: None,
         binding: None,
         state: State::Launching,
     }

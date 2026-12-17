@@ -3,7 +3,8 @@ use axiom_engine::{
     clarification::ProjectId,
     decisions::{Decision, Error as DecisionError},
     ids::RunId,
-    planning::{Error, Generation, Journal},
+    planning::{Error, Generation, Journal, State},
+    settings::{EffectiveSettings, Limit},
 };
 
 type Row = (String, String, i64, String, String);
@@ -56,6 +57,66 @@ impl SqliteJournal {
     }
 }
 
+// Revalidate the exact selected catalog rows inside the same write lock as
+// the intent and settings freeze. A changed path with a reused ID is stale.
+async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) -> Result<(), Error> {
+    let Some(w) = &next.workspace else {
+        return Ok(());
+    };
+    let project = next.input.project.to_string();
+    let registered: Option<String> = sqlx::query_scalar(
+        "SELECT repositories FROM projects WHERE id=? AND local_t3=? AND archived=0",
+    )
+    .bind(&project)
+    .bind(next.t3_project.to_string())
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(|_| Error::Storage)?;
+    let repos: Vec<_> =
+        serde_json::from_str(&registered.ok_or(Error::Stale)?).map_err(|_| Error::Storage)?;
+    if !w.matches(&repos) {
+        return Err(Error::Stale);
+    }
+    let frozen: String = sqlx::query_scalar("SELECT settings FROM runs WHERE run_id=?")
+        .bind(next.input.run.to_string())
+        .fetch_one(&mut *db)
+        .await
+        .map_err(|_| Error::Storage)?;
+    if serde_json::from_str::<EffectiveSettings>(&frozen).map_err(|_| Error::Storage)? != w.settings
+    {
+        return Err(Error::Stale);
+    }
+    if next.state == State::Launching {
+        let (global, local): (i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(*) FILTER(WHERE project_id=?)
+           FROM runs JOIN requests USING(request_id) JOIN progress USING(run_id)
+           WHERE revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
+           AND json_extract(status,'$')='Active'",
+        )
+        .bind(&project)
+        .fetch_one(&mut *db)
+        .await
+        .map_err(|_| Error::Storage)?;
+        let current = crate::settings::read(db, Some(next.input.project))
+            .await
+            .map_err(|_| Error::Storage)?;
+        for (limit, used) in [(Limit::GlobalAgents, global), (Limit::ProjectAgents, local)] {
+            let cap = w.settings.limits[&limit].value.min(
+                current
+                    .ceilings
+                    .limits
+                    .get(&limit)
+                    .copied()
+                    .unwrap_or(u16::MAX),
+            );
+            if used > i64::from(cap) {
+                return Err(Error::Limit);
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Journal for SqliteJournal {
     async fn generation(&self, run: RunId) -> Result<Option<Generation>, Error> {
         let row: Option<Row> = sqlx::query_as(
@@ -70,6 +131,17 @@ impl Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &Generation) -> Result<(), Error> {
+        if let Some(w) = &next.workspace
+            && next.state == State::Launching
+        {
+            for repo in &w.registrations {
+                crate::catalog::checkout_status(&repo.registration.target)
+                    .await
+                    .map_err(|_| {
+                        Error::Invalid(axiom_engine::planning::Invalid::Repository(repo.id))
+                    })?;
+            }
+        }
         let mut tx = self
             .0
             .begin_with("BEGIN IMMEDIATE")
@@ -97,6 +169,7 @@ impl Journal for SqliteJournal {
         crate::history::record(&mut tx, axiom_engine::history::Event::planning(next), None)
             .await
             .map_err(|_| Error::Storage)?;
+        guard(&mut tx, next).await?;
         tx.commit().await.map_err(|_| Error::Storage)
     }
 }

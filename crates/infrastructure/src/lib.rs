@@ -115,7 +115,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 8 {
+        if version > 9 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -161,6 +161,13 @@ impl SqliteJournal {
         if version < 8 {
             // Older clients cannot decode decision states or reconstruct v2 prompts.
             sqlx::query("PRAGMA user_version = 8")
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 9 {
+            // Reviewed plans retain their catalog grants, decisions and v3 prompt.
+            sqlx::query("PRAGMA user_version = 9")
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -358,7 +365,7 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
     }
 
     #[tokio::test]
@@ -388,7 +395,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 9")
+        sqlx::query("PRAGMA user_version = 10")
             .execute(&db.0)
             .await
             .unwrap();
@@ -400,6 +407,6 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
     }
 }

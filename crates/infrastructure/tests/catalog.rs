@@ -339,6 +339,7 @@ async fn v5_plans_survive_upgrade_and_active_planning_blocks_only_its_project() 
         input: input.clone(),
         model: Model::SolMedium,
         protocol: Default::default(),
+        workspace: None,
         binding: None,
         state: State::Launching,
     };

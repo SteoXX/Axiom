@@ -328,3 +328,262 @@ async fn native_recheck_cannot_observe_a_replacement_or_revive_a_stale_prompt() 
     assert!(planner.journal.inbox(None).await.unwrap().is_empty());
     assert_eq!(planner.threads.launches.get(), 1);
 }
+
+mod review_tests {
+    use super::*;
+    use axiom_engine::{
+        catalog::{Change, Project, Registration, Target},
+        decisions::{self, Answer, Question},
+        ids::RequestId,
+        linked,
+        settings::{Flag, Overrides, Scope as Layer},
+    };
+    use review::{Disposition, Edit, Impact, Request, edit};
+    use std::{collections::BTreeSet, path::Path};
+
+    async fn setup(dir: &Path) -> (Planner<SqliteJournal, Fixture>, Project, Request) {
+        let local = dir.join("example");
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-b", "main", "--quiet"])
+                .arg(&local)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let db = SqliteJournal::open(dir).await.unwrap();
+        let id = db
+            .change_catalog(0, Change::Create("Example".into(), Some(input().project)))
+            .await
+            .unwrap()
+            .projects[0]
+            .id;
+        let project = db
+            .change_catalog(
+                1,
+                Change::Attach(
+                    id,
+                    Registration {
+                        target: Target::Local(local),
+                        base: "main".into(),
+                        checks: vec!["cargo test".into()],
+                    },
+                ),
+            )
+            .await
+            .unwrap()
+            .projects
+            .remove(0);
+        let request = Request {
+            request: RequestId::new(),
+            run: RunId::new(),
+            brief: "Add filters".into(),
+            criteria: vec!["Filter by date".into()],
+            conventions: "Rust".into(),
+            repositories: vec![project.repositories[0].id],
+            read: vec![".".into()],
+            write: vec![".".into()],
+            impacts: BTreeSet::new(),
+        };
+        (
+            Planner {
+                journal: db,
+                threads: Fixture::default(),
+            },
+            project,
+            request,
+        )
+    }
+
+    fn task(g: &Generation, name: &str, deps: &[&str]) -> Task {
+        let repo = g.input.repositories[0].id;
+        Task {
+            id: name.to_owned().try_into().unwrap(),
+            title: name.into(),
+            objective: format!("Implement {name}"),
+            outputs: vec!["Updated".into()],
+            dependencies: deps
+                .iter()
+                .map(|d| (*d).to_owned().try_into().unwrap())
+                .collect(),
+            project: g.input.project,
+            target: linked::Target::Local,
+            role: Role::Developer,
+            capabilities: g.input.repositories[0].capabilities.clone(),
+            scopes: vec![Scope {
+                repository: repo,
+                read: vec![name.into()],
+                write: vec![name.into()],
+            }],
+            checks: vec![Check {
+                criterion: 1.try_into().unwrap(),
+                repository: repo,
+                command: "cargo test".into(),
+            }],
+        }
+    }
+
+    async fn propose(
+        p: &Planner<SqliteJournal, Fixture>,
+        g: &Generation,
+        tasks: Vec<Task>,
+        impacts: &[Impact],
+    ) -> Generation {
+        let proposal = Proposal::Assessed {
+            tasks,
+            rationale: "Scoped changes".into(),
+            impacts: impacts.iter().copied().collect(),
+        };
+        p.threads
+            .observation
+            .set(Some((binding(), Response::Proposed(proposal))));
+        p.inspect(g.input.run).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn simple_auto_review_and_scoped_answer_continue_once_in_the_same_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, project, req) = setup(dir.path()).await;
+        let db = &p.journal;
+        let frozen = db.settings(project.id).await.unwrap().effective().unwrap();
+        let running = p
+            .request(&project, req, Model::SolMedium, frozen.clone())
+            .await
+            .unwrap();
+        let task = task(&running, "filter", &[]);
+        let g = propose(&p, &running, vec![task.clone()], &[]).await;
+        assert_eq!(g.plan().unwrap().disposition, Disposition::Automatic);
+        let question = Question {
+            question: "Apply to archived items?".into(),
+            reason: "Storage cost".into(),
+            choices: vec![],
+            recommended: None,
+        };
+        let pending = edit(db, &g, Edit::Ask(task.id.clone(), question))
+            .await
+            .unwrap();
+        assert_eq!(pending.plan().unwrap().tasks, [task.clone()]);
+        assert!(pending.plan().unwrap().endorsements.is_empty());
+        let ctx = pending.decision().unwrap().unwrap().context;
+        decisions::answer(
+            db,
+            &ctx,
+            Answer {
+                choice: None,
+                text: "Include archived items".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let answered = db.generation(ctx.run).await.unwrap().unwrap();
+        assert_eq!(p.threads.launches.get(), 1);
+        let resumed = p.continue_after_answer(&answered).await.unwrap();
+        assert_eq!(p.continue_after_answer(&answered).await, Err(Error::Stale));
+        assert_eq!(p.threads.launches.get(), 2);
+        assert_eq!(resumed.id, g.id);
+        assert_eq!(resumed.revision.0.get(), 2);
+        assert_eq!(resumed.input, g.input);
+        assert_eq!(resumed.workspace.as_ref().unwrap().answers.len(), 1);
+        let reviewed = propose(&p, &resumed, vec![task], &[Impact::ConsequentialData]).await;
+        assert_eq!(reviewed.plan().unwrap().disposition, Disposition::Awaiting);
+        let declined = edit(db, &reviewed, Edit::Decline).await.unwrap();
+        assert_eq!(declined.plan().unwrap().disposition, Disposition::Declined);
+        assert_eq!(edit(db, &declined, Edit::Approve).await, Err(Error::Stale));
+        assert_eq!(db.run_settings(ctx.run).await.unwrap(), Some(frozen));
+    }
+
+    #[tokio::test]
+    async fn validate_dependencies_invalidate_descendants_and_restore_only_current_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, project, mut req) = setup(dir.path()).await;
+        let db = &p.journal;
+        req.impacts.insert(Impact::SharedContract);
+        let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+        let g = p
+            .request(&project, req, Model::AstraHigh, settings.clone())
+            .await
+            .unwrap();
+        let mut b = task(&g, "b", &[]);
+        let tasks = vec![
+            task(&g, "a", &[]),
+            b.clone(),
+            task(&g, "c", &["b"]),
+            task(&g, "join", &["a", "c"]),
+        ];
+        let g = propose(&p, &g, tasks, &[]).await;
+        assert_eq!(g.plan().unwrap().disposition, Disposition::Awaiting);
+        let approved = edit(db, &g, Edit::Approve).await.unwrap();
+        assert_eq!(edit(db, &g, Edit::Decline).await, Err(Error::Stale));
+        b.dependencies = task(&g, "copy", &["join"]).dependencies;
+        assert_eq!(
+            edit(db, &approved, Edit::Replace(b.clone())).await,
+            Err(Error::Invalid(Invalid::Cycle))
+        );
+        assert_eq!(
+            db.generation(g.input.run).await.unwrap(),
+            Some(approved.clone())
+        );
+        b.dependencies = task(&g, "copy", &["a"]).dependencies;
+        let changed = edit(db, &approved, Edit::Replace(b)).await.unwrap();
+        assert_eq!(changed.revision.0.get(), 2);
+        assert_eq!(changed.plan().unwrap().disposition, Disposition::Awaiting);
+        let remaining = &changed.plan().unwrap().endorsements;
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining.contains_key(&task(&g, "a", &[]).id));
+        assert_eq!(edit(db, &approved, Edit::Approve).await, Err(Error::Stale));
+        let current = edit(db, &changed, Edit::Approve).await.unwrap();
+        assert_eq!(current.plan().unwrap().endorsements.len(), 4);
+        p.journal.close().await;
+        let reopened = SqliteJournal::open(dir.path()).await.unwrap();
+        assert_eq!(
+            reopened.generation(g.input.run).await.unwrap(),
+            Some(current.clone())
+        );
+        assert_eq!(current.plan().unwrap().disposition, Disposition::Approved);
+        assert_eq!(
+            reopened.run_settings(g.input.run).await.unwrap(),
+            Some(settings)
+        );
+    }
+
+    #[tokio::test]
+    async fn reject_stale_settings_and_reused_catalog_targets_before_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, mut project, req) = setup(dir.path()).await;
+        let db = &p.journal;
+        let stale = db.settings(project.id).await.unwrap().effective().unwrap();
+        let mut prefs = Overrides::default();
+        prefs.flags.insert(Flag::ConfirmEveryPlan, true);
+        let current = db
+            .save_settings(project.id, 0, Layer::NextRun, prefs.clone())
+            .await
+            .unwrap()
+            .effective()
+            .unwrap();
+        assert_eq!(
+            p.request(&project, req.clone(), Model::SolMedium, stale)
+                .await,
+            Err(Error::Stale)
+        );
+        project.repositories[0].registration.base = "stale".into();
+        assert_eq!(
+            p.request(&project, req.clone(), Model::SolMedium, current.clone())
+                .await,
+            Err(Error::Stale)
+        );
+        project.repositories[0].registration.base = "main".into();
+        assert_eq!(db.settings(project.id).await.unwrap().next_run, prefs);
+        assert_eq!(p.threads.launches.get(), 0);
+        let g = p
+            .request(&project, req.clone(), Model::SolMedium, current.clone())
+            .await
+            .unwrap();
+        let reviewed = propose(&p, &g, vec![task(&g, "one", &[])], &[]).await;
+        assert_eq!(reviewed.plan().unwrap().disposition, Disposition::Awaiting);
+        assert_eq!(db.run_settings(req.run).await.unwrap(), Some(current));
+        db.change_catalog(2, Change::Detach(project.id, req.repositories[0]))
+            .await
+            .unwrap();
+        assert_eq!(edit(db, &reviewed, Edit::Approve).await, Err(Error::Stale));
+    }
+}

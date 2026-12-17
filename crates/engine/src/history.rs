@@ -187,7 +187,14 @@ impl Event {
                 | Options(_)
                 | TaskQuestion { .. }
                 | Clarified(_) => Status::Waiting,
-                NonExecutable { .. } => Status::Finished,
+                Review
+                    if plan.plan().is_some_and(|p| {
+                        p.disposition == planning::review::Disposition::Awaiting
+                    }) =>
+                {
+                    Status::Waiting
+                }
+                Review | NonExecutable { .. } => Status::Finished,
                 _ => Status::Failed,
             },
             evidence: None,
