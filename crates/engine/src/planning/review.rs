@@ -5,6 +5,7 @@ use crate::{
     catalog,
     decisions::{Action as Gate, Outcome, Policy, Question, Resolution},
     implementation::CommitId,
+    linked::EnvironmentId,
     settings::EffectiveSettings,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -218,6 +219,26 @@ pub enum LocalBindingError {
 }
 
 impl Generation {
+    /// Display only. Never infer a destination from another task's grant
+    /// or from a catalog path.
+    pub fn saved_environments(&self, task: &Task) -> BTreeSet<EnvironmentId> {
+        if let Target::Linked(Some(id)) = task.target {
+            return BTreeSet::from([id]);
+        }
+        self.input
+            .repositories
+            .iter()
+            .filter_map(|grant| {
+                let Target::Linked(Some(id)) = grant.target else {
+                    return None;
+                };
+                (task.scopes.iter().any(|s| s.repository == grant.id)
+                    || task.checks.iter().any(|c| c.repository == grant.id))
+                .then_some(id)
+            })
+            .collect()
+    }
+
     pub fn has_local_bindings(&self) -> bool {
         self.check_local_bindings().is_ok()
     }

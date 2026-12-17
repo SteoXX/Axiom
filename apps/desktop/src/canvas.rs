@@ -272,15 +272,12 @@ pub fn Canvas(
     };
     let active = catalog.read().current().cloned();
     let project_id = active.as_ref().map(|p| p.id);
-    let planning = active
-        .as_ref()
-        .is_some_and(|p| (sessions.for_project(p).planning)());
+    let session = active.as_ref().map(|p| sessions.for_project(p));
+    let planning = session.is_some_and(|session| (session.planning)());
     let navigate = EventHandler::new(select);
     let content = match current {
         WorkspaceView::Inbox => {
-            let initial = active
-                .as_ref()
-                .and_then(|p| sessions.for_project(p).focus.read().decision);
+            let initial = session.and_then(|session| session.focus.read().decision);
             rsx! {
                 for key in [project_id] {
                     workspace::ProjectInbox { key: "{key:?}", language, discovery, project: key, initial }
@@ -288,7 +285,7 @@ pub fn Canvas(
             }
         }
         WorkspaceView::Projects => rsx! {
-            Projects { language, state: catalog, count, reopen: move |next| {
+            Projects { language, state: catalog, count, focus: session.map(|s|s.focus), reopen: move |next| {
                 select(next);
                 if next == WorkspaceView::Clarification {
                     inspect();
@@ -315,8 +312,7 @@ pub fn Canvas(
         | WorkspaceView::Review
         | WorkspaceView::History
         | WorkspaceView::Settings => {
-            if let Some(project) = active {
-                let session = sessions.for_project(&project);
+            if let (Some(project), Some(session)) = (active, session) {
                 rsx! {
                     for id in [project.id] {
                         ProjectScreen { key: "{id}-{current:?}", project: project.clone(), language, discovery, current, session, navigate }

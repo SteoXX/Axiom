@@ -184,6 +184,15 @@ pub struct Launch {
 }
 
 impl Launch {
+    fn conflict_with(&self, req: &Requirements, task: &Task) -> Option<Blocked> {
+        // A lost scope is not evidence that the worker owns no files. The
+        // schedule's original project remains authoritative on recovery.
+        if self.task.scopes.is_empty() && self.generation.input.project == task.project {
+            return Some(Blocked::Files);
+        }
+        conflict(req, task, &self.requirements, &self.task)
+    }
+
     pub fn instance(&self) -> Option<&PoolIdentity> {
         self.instance.as_ref()
     }
@@ -423,7 +432,7 @@ impl Admission<'_> {
         available.project -= self.budget.running_project_turns;
         for held in self.held {
             if held.lease.unknown {
-                if conflict(req, task, &held.requirements, &held.task).is_some() {
+                if held.conflict_with(req, task).is_some() {
                     return false;
                 }
                 continue;
@@ -632,8 +641,7 @@ impl Schedule {
             return Some(Attempts);
         }
         for other in a.held {
-            if let Some(reason) = conflict(&t.requirements, task, &other.requirements, &other.task)
-            {
+            if let Some(reason) = other.conflict_with(&t.requirements, task) {
                 return Some(reason);
             }
         }

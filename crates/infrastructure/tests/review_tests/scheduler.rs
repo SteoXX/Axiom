@@ -449,13 +449,25 @@ async fn linked_routes_cannot_acquire_a_local_lease_even_after_reload() {
         .target = linked::Target::Linked(Some(id));
     let mut input = approved.clone();
     input.input.repositories[0].target = linked::Target::Linked(None);
+    let mut linked_grant = approved.clone();
+    linked_grant.input.repositories[0].target = linked::Target::Linked(Some(id));
+    let local_task = &approved.plan().unwrap().tasks[0];
+    assert!(input.saved_environments(local_task).is_empty());
+    assert_eq!(linked_grant.saved_environments(local_task), [id].into());
+    assert_eq!(
+        task.saved_environments(&task.plan().unwrap().tasks[0]),
+        [id].into()
+    );
+    let mut unrelated = linked_grant.clone();
+    unrelated.input.repositories[0].id = RepositoryId::new();
+    assert!(unrelated.saved_environments(local_task).is_empty());
     let mut registration = approved.clone();
     registration.workspace.as_mut().unwrap().registrations[0]
         .registration
         .target = Target::T3("fixture/remote".into());
     let mut mismatch = approved.clone();
     mismatch.workspace.as_mut().unwrap().registrations[0].id = RepositoryId::new();
-    let invalid = [task, input, registration, mismatch];
+    let invalid = [task, input, linked_grant, registration, mismatch];
     for g in &invalid {
         assert_eq!(
             p.journal

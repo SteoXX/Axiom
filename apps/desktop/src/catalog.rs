@@ -3,9 +3,10 @@ use crate::{
     history::{Page, ProjectPage},
     messages::Language,
     profile_path,
+    workspace::Focus,
 };
 use axiom_engine::{
-    catalog::{Catalog, Change, Error, Project, Registration, Repository, Target, Work},
+    catalog::{Active, Catalog, Change, Error, Project, Registration, Repository, Target, Work},
     clarification::{self, ProjectId},
     ids::{RepositoryId, RunId},
     planning::Journal,
@@ -118,6 +119,20 @@ impl State {
         self.error == Some(Error::SavedNeedsRefresh)
     }
 
+    fn reopen_schedule(&self, item: Active, focus: &mut Focus) -> Option<WorkspaceView> {
+        if self.busy
+            || self.needs_refresh()
+            || self.draft.project != Some(item.project)
+            || item.work != Work::UnresolvedSchedule
+            || !self.data.active.contains(&item)
+        {
+            return None;
+        }
+        focus.run = Some(item.run);
+        focus.task = None;
+        Some(WorkspaceView::Runs)
+    }
+
     fn edit(&mut self, draft: Draft) {
         self.page = None;
         self.generation += 1;
@@ -217,6 +232,7 @@ pub(crate) fn Projects(
     language: Language,
     mut state: Signal<State>,
     count: Signal<usize>,
+    focus: Option<Signal<Focus>>,
     reopen: EventHandler<WorkspaceView>,
 ) -> Element {
     let view = state.read();
@@ -321,6 +337,7 @@ pub(crate) fn Projects(
                                 p { class: "notice", {copy.busy_hint} }
                                 for item in view.data.active.iter().filter(|a| a.project == id) {
                                     {{
+                                        let item = *item;
                                         match item.work {
                                             Work::Planning => rsx! { PendingPlan { key: "{item.run}", language, run: item.run } },
                                             Work::Clarification => rsx! {
@@ -329,7 +346,12 @@ pub(crate) fn Projects(
                                                 }
                                             },
                                             Work::UnresolvedSchedule => rsx! {
-                                                button { disabled: busy, onclick: move |_| reopen.call(WorkspaceView::Runs),
+                                                button { disabled: busy, onclick: move |_| {
+                                                    if let Some(mut focus) = focus
+                                                        && let Some(next) = state.peek().reopen_schedule(item, &mut focus.write()) {
+                                                        reopen.call(next);
+                                                    }
+                                                },
                                                     {language.view(WorkspaceView::Runs)} small { "{item.run}" }
                                                 }
                                             },
@@ -517,5 +539,42 @@ fn PendingPlan(language: Language, run: RunId) -> Element {
                 None => rsx! { small { {copy.loading} } },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopening_a_schedule_selects_the_clicked_run_and_rejects_late_clicks() {
+        let project = ProjectId::parse(&RunId::new().to_string()).unwrap();
+        let first = Active {
+            project,
+            run: RunId::new(),
+            work: Work::UnresolvedSchedule,
+        };
+        let second = Active {
+            run: RunId::new(),
+            ..first
+        };
+        let mut state = State::default();
+        state.draft.project = Some(project);
+        state.data.active = vec![first, second];
+        let mut focus = Focus {
+            run: Some(first.run),
+            task: Some((first.run, "one".to_owned().try_into().unwrap())),
+            ..Default::default()
+        };
+        assert_eq!(
+            state.reopen_schedule(second, &mut focus),
+            Some(WorkspaceView::Runs)
+        );
+        assert_eq!(focus.run, Some(second.run));
+        assert!(focus.task.is_none());
+
+        state.draft.project = Some(ProjectId::parse(&RunId::new().to_string()).unwrap());
+        assert_eq!(state.reopen_schedule(first, &mut focus), None);
+        assert_eq!(focus.run, Some(second.run));
     }
 }

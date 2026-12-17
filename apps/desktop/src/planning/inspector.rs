@@ -52,7 +52,7 @@ pub(super) fn Inspector(
             if let Some(view)=execution.as_ref() && let Some(s)=&view.schedule && let Some(t)=s.tasks.iter().find(|t|t.id==task.id) {
                 div {class:"worker-record",
                     strong {"{crate::pipeline::label(language,t.state)}"}
-                    if let axiom_engine::linked::Target::Linked(Some(id))=task.target {
+                    for id in g.saved_environments(&task) {
                         small {{language.pipeline().environment_id}}
                         code {"{id}"}
                     }

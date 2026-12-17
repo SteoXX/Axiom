@@ -289,7 +289,7 @@ async fn restored_linked_lease_stays_unknown_without_blocking_a_healthy_project(
     }
     use Damage::*;
     for damage in [WrongRegistration, Linked, WrongProject, EmptyScopes] {
-        let started = matches!(damage, Linked | WrongProject);
+        let started = matches!(damage, Linked | WrongProject | EmptyScopes);
         let dir = tempfile::tempdir().unwrap();
         let (p, a, request) = setup(dir.path()).await;
         let db = &p.journal;
@@ -304,6 +304,10 @@ async fn restored_linked_lease_stays_unknown_without_blocking_a_healthy_project(
                 .await
                 .unwrap();
         }
+        let overlap = graph(&p, &a, &request, &["src"]).await;
+        db.enqueue(RequestId::new(), &overlap, Default::default(), false)
+            .await
+            .unwrap();
         let root = axiom_infrastructure::worktree_root(dir.path())
             .await
             .unwrap();
@@ -381,6 +385,15 @@ async fn restored_linked_lease_stays_unknown_without_blocking_a_healthy_project(
         assert_eq!(threads.lookups.get(), lookups);
         assert_eq!(threads.launches.get(), usize::from(started));
 
+        // A second run still conflicts with the original worker even
+        // when its saved task no longer names any files.
+        let pending = view(&db, &overlap).await;
+        assert_eq!(
+            pending.tasks[0].state,
+            TaskState::Queued(Some(axiom_engine::scheduler::Blocked::Files))
+        );
+        assert_eq!(pending.tasks[0].attempts, 0);
+        assert!(pending.tasks[0].operation.is_none());
         assert!(db.reserve(&Provider::local(1)).await.unwrap().is_none());
         let next = db.reserve(&Provider::local(2)).await.unwrap().unwrap();
         assert!(next.may_start());
