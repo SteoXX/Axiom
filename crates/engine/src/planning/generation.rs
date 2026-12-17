@@ -188,8 +188,8 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
         }
         let observed = self.observe(generation).await;
         // A still-pending observation does not append. Recheck its sequence
-        // too, so no successful result can revive a superseded question.
-        if matches!(&observed, Err(Error::Stale))
+        // even on failure, so an expired question takes precedence.
+        if observed.is_err()
             || observed
                 .as_ref()
                 .is_ok_and(|g| g.state == State::NativePending)

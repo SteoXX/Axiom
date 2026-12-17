@@ -305,6 +305,26 @@ async fn native_recheck_cannot_observe_a_replacement_or_revive_a_stale_prompt() 
         planner.inspect_decision(&second).await,
         Err(DecisionError::Replaced)
     );
+    // A provider error must not mask a concurrent replacement either.
+    planner.threads.advance_during_inspection = None;
+    planner
+        .threads
+        .observation
+        .set(Some((binding(), Response::NativePending)));
+    let last = planner
+        .inspect(run)
+        .await
+        .unwrap()
+        .decision()
+        .unwrap()
+        .unwrap()
+        .context;
+    planner.threads.advance_during_inspection =
+        Some(SqliteJournal::open(dir.path()).await.unwrap());
+    assert_eq!(
+        planner.inspect_decision(&last).await,
+        Err(DecisionError::Replaced)
+    );
     assert!(planner.journal.inbox(None).await.unwrap().is_empty());
     assert_eq!(planner.threads.launches.get(), 1);
 }

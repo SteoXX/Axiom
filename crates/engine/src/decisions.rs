@@ -14,9 +14,10 @@ mod policy;
 pub use policy::*;
 
 use crate::{
-    clarification::{ProjectId, valid_input},
+    clarification::ProjectId,
     ids::{RequestId, RunId},
     implementation::CommitId,
+    planning::valid_input,
     planning::{self, Binding, Generation, Journal, PlanId, Revision, State, Task, TaskId},
 };
 use std::num::NonZeroU64;

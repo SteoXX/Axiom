@@ -13,6 +13,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU16, NonZeroU64};
 
+pub(crate) fn valid_input(value: &str) -> bool {
+    crate::clarification::valid_input(value) && !value.contains('\0')
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision(pub NonZeroU64);
 

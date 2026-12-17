@@ -57,8 +57,8 @@ fn observe(report: Report, g: &Generation, thread: ThreadId) -> Result<(Binding,
         {
             Response::NativePending
         }
-        "waiting" => Response::NativePending,
         _ if !report.thread.pending_background_tasks.is_empty() => Response::Running,
+        "waiting" => Response::NativePending,
         "preparing" | "running" | "queued" | "starting" => Response::Running,
         _ if report.thread.active_run_id.is_some() => return Err(Error::Uncertain),
         "failed" => Response::Failed,
@@ -274,6 +274,13 @@ mod tests {
         let mut background = report.clone();
         background["thread"]["pendingBackgroundTasks"] = json!([{}]);
         assert!(matches!(read(&background), Ok((_, Response::Running))));
+        background["thread"]["status"] = json!("waiting");
+        assert!(matches!(read(&background), Ok((_, Response::Running))));
+        background["thread"]["pendingRequestCount"] = json!(1);
+        assert!(matches!(
+            read(&background),
+            Ok((_, Response::NativePending))
+        ));
         for (field, value) in [
             ("status", json!("waiting")),
             ("pendingRequestCount", json!(1)),

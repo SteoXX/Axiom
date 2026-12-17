@@ -197,7 +197,7 @@ pub struct Clarification<J, P> {
 pub const MAX_INPUT: usize = 4096;
 
 pub fn valid_input(value: &str) -> bool {
-    !value.trim().is_empty() && value.len() <= MAX_INPUT && !value.contains('\0')
+    !value.trim().is_empty() && value.len() <= MAX_INPUT
 }
 
 impl<J: Journal, P: LocalThreads> Clarification<J, P> {
