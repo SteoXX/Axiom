@@ -33,13 +33,42 @@ fn main() {
         .with_window(window)
         .with_menu(None)
         .with_background_color((16, 17, 19, 255));
-    if smoke_enabled() {
-        eprintln!("AXIOM_SMOKE_STAGE launch");
-    }
+    let config = if smoke_enabled() {
+        smoke_startup(config)
+    } else {
+        config
+    };
     launch::launch_virtual_dom(dom, config);
 }
 
+fn smoke_startup(config: Config) -> Config {
+    use dioxus_desktop::tao::event::{Event, StartCause};
+
+    let start = std::time::Instant::now();
+    let mut first_pass = true;
+    eprintln!("AXIOM_SMOKE_STAGE launch");
+    config
+        .with_on_window(move |_, _| {
+            eprintln!("AXIOM_SMOKE_STAGE native-window {:?}", start.elapsed());
+        })
+        .with_custom_event_handler(move |event, _| match event {
+            Event::NewEvents(StartCause::Init) => {
+                eprintln!("AXIOM_SMOKE_STAGE event-loop {:?}", start.elapsed());
+            }
+            Event::MainEventsCleared if first_pass => {
+                first_pass = false;
+                eprintln!("AXIOM_SMOKE_STAGE first-pass {:?}", start.elapsed());
+            }
+            _ => {}
+        })
+}
+
 fn shell(workspace: WorkspaceSnapshot) -> Element {
+    use_hook(|| {
+        if smoke_enabled() {
+            eprintln!("AXIOM_SMOKE_STAGE first-render");
+        }
+    });
     let count = use_signal(|| workspace.project_count);
     let mut language = use_signal(|| Language::from_locale(sys_locale::get_locale().as_deref()));
     use_effect(move || {

@@ -106,12 +106,18 @@ def main():
     )
     with tempfile.TemporaryDirectory() as workdir, tempfile.TemporaryFile() as logs:
         seed_inbox(workdir)
+        env = os.environ.copy()
+        if os.name == "nt" and env.get("GITHUB_ACTIONS") == "true":
+            # Use software rendering for the hosted Windows VM's WebView2 only.
+            key = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+            env[key] = f"{env.get(key, '')} --disable-gpu".strip()
+            print("Requesting WebView2 software rendering on Windows CI", flush=True)
         try:
             result = subprocess.run(
                 [args.executable.resolve()],
                 cwd=workdir,
                 env={
-                    **os.environ,
+                    **env,
                     "AXIOM_DESKTOP_SMOKE": "1",
                     "AXIOM_DATA_DIR": str(Path(workdir).resolve()),
                     # Never probe a runner's installed CLI or real T3 profile.
