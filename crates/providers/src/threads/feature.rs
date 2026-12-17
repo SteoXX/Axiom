@@ -1,8 +1,6 @@
 //! T3 0.1.16 may resolve an external Git worktree to its sibling project.
 //! Register the exact checkout, then use only that fresh project's UUID.
-use super::{
-    Error, LocalCli, LocalThreads, Profile, ProjectId, Receipt, Reply, Report, ThreadId, cli,
-};
+use super::{Error, LocalCli, Profile, ProjectId, Receipt, Reply, Report, ThreadId, cli};
 use axiom_engine::feature::{AgentStatus, Binding, FeatureThreads, Run};
 use serde::Deserialize;
 
@@ -95,6 +93,19 @@ fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Bind
 }
 
 impl FeatureThreads for LocalCli {
+    async fn preflight(&self, run: &Run) -> Result<(), Error> {
+        checkout(run).await?;
+        let Ok(Reply::Success(help)) =
+            cli::execute(&self.0, &["project", "add", "--help"], None).await
+        else {
+            return Err(Error::Unavailable);
+        };
+        if crate::flags(&help, "project add", &["--title"]) != crate::Support::Supported {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+
     async fn register(&self, run: &Run) -> Result<ProjectId, Error> {
         let path = checkout(run).await?;
         let name = format!("Axiom-{}", run.id);
@@ -147,7 +158,7 @@ impl FeatureThreads for LocalCli {
         let thread = if let Some(binding) = &run.binding {
             binding.thread
         } else {
-            self.check_project(project).await?;
+            super::exclude_path(&self.0, project).await?;
             let entries = self.list(project).await?;
             match entries.as_slice() {
                 [] => return Ok(None),
