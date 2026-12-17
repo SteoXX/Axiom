@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeSet;
 
 impl Candidate {
     /// Infrastructure also revalidates the live Git sources, checked copies
@@ -152,6 +151,7 @@ impl Candidate {
         .map_err(|_| Error::InvalidInput)?;
         Ok(Finding {
             key,
+            blocking_evidence: BTreeSet::new(),
             severity: item.severity,
             description: item.description,
             impact: item.impact,
@@ -192,16 +192,30 @@ impl Change {
 }
 
 impl Finding {
+    fn blocking_citations(&self) -> BTreeSet<String> {
+        if !self.blocking() {
+            BTreeSet::new()
+        } else if self.blocking_evidence.is_empty() {
+            self.evidence.lines().map(String::from).collect()
+        } else {
+            self.blocking_evidence.clone()
+        }
+    }
+
+    fn inverse(&self, evidence: &str) -> Option<String> {
+        let prior = format!("+{}", evidence.strip_prefix('-')?);
+        self.evidence
+            .lines()
+            .any(|line| line == prior)
+            .then_some(prior)
+    }
+
     fn cites_repair(&self, previous: &Change, current: &Change, evidence: &str) -> bool {
         // Deleting an earlier addition can leave no new +/- line in the
         // cumulative patch. Accept its inverse only for an unambiguous prior
         // citation, with no surviving copy in the current text hunks.
-        if let Some(text) = evidence.strip_prefix('-')
-            && self
-                .evidence
-                .lines()
-                .any(|line| line.strip_prefix('+') == Some(text))
-        {
+        if self.inverse(evidence).is_some() {
+            let text = &evidence[1..];
             let mut matches = previous
                 .hunk_lines(&self.path)
                 .filter(|line| &line[1..] == text);
@@ -217,6 +231,10 @@ impl Finding {
     fn merge(&mut self, other: Self) {
         // The budget counts one unit, but the owner needs every reproduction
         // and its corresponding impact and citation in the same order.
+        if self.blocking_evidence.is_empty() {
+            self.blocking_evidence = self.blocking_citations();
+        }
+        self.blocking_evidence.extend(other.blocking_citations());
         if other.disposition == Disposition::Confirmed {
             self.disposition = Disposition::Confirmed;
         }
@@ -231,7 +249,45 @@ impl Finding {
         }
     }
 
-    fn resolve(&self, packet: &Packet, evidence: String) -> Result<Self, Error> {
+    /// Account for every distinct blocker before replacing the prior unit.
+    /// A repeat can change its citation if the old line left the patch.
+    /// A deletion, in contrast, proves only the removal of its exact inverse.
+    fn covered(&self, current: &Change, repeat: Option<&Self>, repairs: Option<&str>) -> bool {
+        let prior = self.blocking_citations();
+        if prior.is_empty() {
+            return repeat.is_none() && repairs.is_some_and(|s| !s.contains('\n'));
+        }
+        if prior.len() == 1 && repeat.is_some() {
+            return repairs.is_none();
+        }
+        let repeated = repeat.map(Self::blocking_citations).unwrap_or_default();
+        let mut pending: BTreeSet<_> = prior.difference(&repeated).collect();
+        let mut fresh = BTreeSet::new();
+        for line in repairs.into_iter().flat_map(|s| s.split('\n')) {
+            if let Some(prior) = self.inverse(line) {
+                if !pending.remove(&prior) {
+                    return false;
+                }
+            } else if repeated.contains(line) || !fresh.insert(line) {
+                return false;
+            }
+        }
+        let moved = repeated.difference(&prior).count();
+        let surviving = pending
+            .iter()
+            .filter(|line| current.cites(&self.path, line))
+            .count();
+        fresh.len() <= pending.len()
+            && fresh.len() >= surviving
+            && fresh.len() + moved >= pending.len()
+    }
+
+    fn resolve(
+        &self,
+        packet: &Packet,
+        evidence: String,
+        repeat: Option<&Self>,
+    ) -> Result<Self, Error> {
         let candidate = &packet.candidate;
         let previous = packet
             .prior_changes
@@ -252,7 +308,10 @@ impl Finding {
         // Both patches are relative to the original base. A different SHA
         // does not establish that the quoted line was part of the repair.
         let cited = if change.owners.contains_key(&self.path) {
-            self.cites_repair(previous, change, &evidence)
+            self.covered(change, repeat, Some(&evidence))
+                && evidence
+                    .split('\n')
+                    .all(|line| self.cites_repair(previous, change, line))
         } else {
             candidate.checks.iter().any(|c| {
                 c.check.command == evidence
@@ -266,6 +325,7 @@ impl Finding {
         Ok(Self {
             sha: sha.clone(),
             disposition: Disposition::Resolved,
+            blocking_evidence: BTreeSet::new(),
             evidence,
             unmet: false,
             ..self.clone()
@@ -338,39 +398,58 @@ impl Packet {
         {
             return Err(Error::InvalidInput);
         }
+        let mut resolutions = BTreeMap::new();
         for resolution in report.resolutions {
-            let prior = self
-                .prior
-                .iter()
-                .filter(|f| {
-                    f.key == resolution.key
-                        && !matches!(
-                            f.disposition,
-                            Disposition::Resolved | Disposition::Dismissed
-                        )
-                })
-                .max_by_key(|f| (f.blocking(), f.severity))
-                .ok_or(Error::InvalidInput)?;
-            if findings.keys().any(|(key, _)| *key == resolution.key)
-                || prior.criterion.is_some_and(|n| unmet.contains(&n))
+            if resolutions
+                .insert(resolution.key, resolution.evidence)
+                .is_some()
             {
                 return Err(Error::InvalidInput);
             }
-            findings.insert(
-                (resolution.key, false),
-                prior.resolve(self, resolution.evidence)?,
-            );
         }
-        // A dispute alone cannot replace a confirmed blocker. Keep the highest
-        // severity until a verified fix, even when a repeat is rated lower.
-        for prior in self.prior.iter().filter(|f| f.blocking()) {
-            let next = findings
-                .get_mut(&(prior.key.clone(), false))
-                .ok_or(Error::InvalidInput)?;
-            if !next.blocking() && next.disposition != Disposition::Resolved {
+        for prior in self.prior.iter().filter(|f| {
+            !matches!(
+                f.disposition,
+                Disposition::Resolved | Disposition::Dismissed
+            )
+        }) {
+            let key = (prior.key.clone(), false);
+            let resolution = resolutions.remove(&prior.key);
+            if !prior.blocking() && resolution.is_none() {
+                continue;
+            }
+            if resolution.is_some() && findings.contains_key(&(prior.key.clone(), true)) {
                 return Err(Error::InvalidInput);
             }
-            next.severity = next.severity.max(prior.severity);
+            if let Some(next) = findings.get_mut(&key) {
+                // A partial repair keeps the shared key and its entire streak.
+                // Neither a dispute nor an informational repeat can replace it.
+                if !prior.blocking() || !next.blocking() {
+                    return Err(Error::InvalidInput);
+                }
+                if let Some(evidence) = resolution {
+                    prior.resolve(self, evidence, Some(next))?;
+                } else if !prior.covered(
+                    self.candidate
+                        .changes
+                        .get(&prior.repository)
+                        .ok_or(Error::InvalidInput)?,
+                    Some(next),
+                    None,
+                ) {
+                    return Err(Error::InvalidInput);
+                }
+                next.severity = next.severity.max(prior.severity);
+            } else {
+                if prior.criterion.is_some_and(|n| unmet.contains(&n)) {
+                    return Err(Error::InvalidInput);
+                }
+                let evidence = resolution.ok_or(Error::InvalidInput)?;
+                findings.insert(key, prior.resolve(self, evidence, None)?);
+            }
+        }
+        if !resolutions.is_empty() {
+            return Err(Error::InvalidInput);
         }
         Ok(findings.into_values().collect())
     }

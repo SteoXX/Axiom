@@ -89,6 +89,10 @@ impl Language {
                 "Avvio da confermare. Controlla la revisione originale.",
             ),
             Running => self.translated("Review in progress", "Revisione in corso"),
+            Unsent => self.translated(
+                "No review was sent. You can start it again.",
+                "Revisione non inviata. Puoi avviarla di nuovo.",
+            ),
             Failed => self.translated(
                 "Review failed. Check the original session in T3.",
                 "Revisione non riuscita. Controlla la sessione originale in T3.",
@@ -172,7 +176,7 @@ fn review_controls_states_and_findings_are_localized() {
     }
     use Stage::*;
     for stage in [
-        Launching, Running, Reviewed, Repairing, Stale, Failed, Exhausted,
+        Launching, Running, Reviewed, Repairing, Stale, Unsent, Failed, Exhausted,
     ] {
         assert_ne!(en.review_stage(stage), it.review_stage(stage));
     }

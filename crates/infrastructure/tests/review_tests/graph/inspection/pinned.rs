@@ -1,7 +1,7 @@
 //! Historical branch checks cannot establish a pass on the composed revision.
 use super::*;
 
-async fn check_only(db: &SqliteJournal, root: &Path) -> axiom_engine::parallel::Suite {
+pub(super) async fn check_only(db: &SqliteJournal, root: &Path) -> axiom_engine::parallel::Suite {
     let grant = db.reserve(&provider()).await.unwrap().unwrap();
     assert_eq!(grant.task.role, Role::Verifier);
     let no_model = Threads::new(None, None);

@@ -241,12 +241,7 @@ pub(super) fn Panel(
     let current = view.current.as_ref();
     let done = schedule.status() == Status::Finished;
     let fresh = current.is_some_and(|r| r.candidate().sequence == schedule.sequence);
-    let start = done
-        && current.is_none_or(|r| {
-            !r.pending()
-                && r.stage != Stage::Exhausted
-                && r.candidate().sequence < schedule.sequence
-        });
+    let start = done && current.is_none_or(|r| r.can_start(schedule.sequence));
     let request = Request {
         run,
         sequence: schedule.sequence,
@@ -264,7 +259,7 @@ pub(super) fn Panel(
                 span {role:"status", id:"review-status",
                     if busy && let Some(r)=current { "{language.review_stage(r.stage)} · {l.checking}" }
                     else if busy { "{l.checking}" }
-                    else if start { "{l.ready}" }
+                    else if start && current.is_none_or(|r|r.stage!=Stage::Unsent) { "{l.ready}" }
                     else if let Some(r)=current {
                         if !fresh && r.stage!=Stage::Repairing && !r.pending() { "{l.previous} · " }
                         "{language.review_stage(r.stage)}"
@@ -335,6 +330,9 @@ pub(super) fn Panel(
                         summary {
                             if !fresh || r.report.is_none() {"{l.previous} · "}
                             "{language.severity(f.severity)} · {language.finding_state(f.disposition)} · {f.path} · {f.description}"
+                            if f.severity==axiom_engine::inspection::Severity::Critical {
+                                strong {class:"notice"," · {l.impact} · {f.impact}"}
+                            }
                         }
                         if let Some(criterion)=f.criterion {
                             strong { "#{criterion}" if f.unmet {" · {l.unmet}"} }

@@ -23,6 +23,7 @@ fn complete(schedule: &mut Schedule) {
 fn finding(owner: &Task, detail: &str) -> Finding {
     Finding {
         key: ProblemId::parse(detail).unwrap(),
+        blocking_evidence: Default::default(),
         description: format!("{detail} is missing"),
         path: format!("{}/output", owner.id),
         evidence: "+return false".into(),

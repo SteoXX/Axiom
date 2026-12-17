@@ -137,3 +137,28 @@ esac
     assert_eq!(db.review(run).await.unwrap(), Some(observed.clone()));
     assert_eq!(db.inspect_review(run, &cli).await.unwrap(), observed);
 }
+
+#[tokio::test]
+async fn only_proven_unsent_review_can_be_explicitly_requested_again_on_the_same_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    let mut reviewer = Reviewer::reporting("clean");
+    reviewer.unsent = true;
+    assert!(db.start_review(run, &reviewer).await.is_err());
+    assert_eq!(reviewer.starts.get(), 0);
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let first = db.review(run).await.unwrap().unwrap();
+    assert_eq!(first.stage, Stage::Unsent);
+    assert!(!first.pending() && !first.clear() && first.can_start(first.candidate().sequence));
+    assert!(db.catalog().await.unwrap().active.is_empty());
+    reviewer.unsent = false;
+    let second = db.start_review(run, &reviewer).await.unwrap().unwrap();
+    assert_eq!(second.job.packet, first.job.packet);
+    assert_ne!(second.job.id, first.job.id);
+    assert!(!second.can_start(second.candidate().sequence));
+    assert!(db.inspect_review(run, &reviewer).await.unwrap().clear());
+    assert!(db.start_review(run, &reviewer).await.is_err());
+    assert_eq!(reviewer.starts.get(), 1);
+    assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
+}

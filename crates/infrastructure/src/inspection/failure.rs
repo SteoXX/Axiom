@@ -22,9 +22,10 @@ pub(crate) async fn handled(
     if review.candidate().operations.contains_key(task) {
         return Ok(false);
     }
-    if review.stage != Stage::Repairing {
-        // Other leases may still settle after a stop has been recorded.
-        return Ok(review.stage == Stage::Exhausted);
+    // A sibling's failure may have exhausted only its own attempt budget.
+    // Other leases still settle against the limits in force at that time.
+    if !matches!(review.stage, Stage::Repairing | Stage::Exhausted) {
+        return Ok(false);
     }
 
     // Only problems in this batch were charged. A previous report may
@@ -38,6 +39,10 @@ pub(crate) async fn handled(
     .await
     .map_err(storage)?;
     let mut keys: BTreeSet<ProblemId> = history::decode(&row).map_err(storage)?;
+    // A tighter cap can retire one owner while the rest of the grant
+    // survives. Including a retired key would replay its earlier decision
+    // for the whole group, even after that decision was answered.
+    keys.retain(|key| !review.stopped.contains(key));
     let limits = history::run_limits(db, run).await.map_err(storage)?;
     let spent = quality::budget(db, run).await.map_err(storage)?;
     if spent.cycles < limits.cycles {

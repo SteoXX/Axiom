@@ -16,9 +16,12 @@ struct Reviewer {
     value: &'static str,
     dispute: bool,
     lost: bool,
+    unsent: bool,
     reused: bool,
     extra: bool,
     contested_extra: bool,
+    path: &'static str,
+    backend: bool,
     starts: Cell<usize>,
 }
 
@@ -28,9 +31,12 @@ impl Reviewer {
             value,
             dispute: false,
             lost: false,
+            unsent: false,
             reused: false,
             extra: false,
             contested_extra: false,
+            path: CONTRACT,
+            backend: false,
             starts: Cell::new(0),
         }
     }
@@ -52,6 +58,9 @@ impl ReviewThreads for Reviewer {
         Ok(provider())
     }
     async fn launch(&self, job: &Job, _: &Provider) -> Result<Binding, feature::LaunchError> {
+        if self.unsent {
+            return Err(feature::LaunchError::Unsent(ProviderError::Denied));
+        }
         self.starts.set(self.starts.get() + 1);
         if self.lost {
             return Err(feature::LaunchError::PossiblySent(ProviderError::Timeout));
@@ -82,7 +91,7 @@ impl ReviewThreads for Reviewer {
                 impact: "The first day of the selected period is omitted".into(),
                 evidence: format!("+{}", self.value),
                 repository: c.input.repositories[0].id,
-                path: CONTRACT.into(),
+                path: self.path.into(),
                 criterion: Some(1),
                 kind: Kind::Behavior,
                 disputed: self.dispute,
@@ -99,6 +108,14 @@ impl ReviewThreads for Reviewer {
             item.disputed = self.contested_extra;
             item.description = "Another regression in a public contract".into();
             report.findings.push(item);
+        }
+        if self.backend {
+            report.findings.push(Item {
+                path: BACKEND.into(),
+                evidence: format!("+{VERSION}"),
+                description: "The backend drops the first matching response".into(),
+                ..report.findings[0].clone()
+            });
         }
         Ok((self.binding(job), ReviewResult::Completed(report)))
     }
