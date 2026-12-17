@@ -10,10 +10,7 @@ use axiom_engine::{
     ids::{RepositoryId, RunId},
     planning::Journal,
 };
-use axiom_infrastructure::{
-    SqliteJournal,
-    catalog::{CheckoutIssue, checkout_status},
-};
+use axiom_infrastructure::catalog::{CheckoutIssue, checkout_status};
 use dioxus::prelude::*;
 
 #[derive(Default)]
@@ -139,7 +136,7 @@ impl State {
 
 async fn load(expected: i64, change: Option<Change>) -> Result<Catalog, Error> {
     let dir = profile_path().ok_or(Error::Storage)?;
-    let db = SqliteJournal::open(&dir)
+    let db = crate::open_journal(&dir)
         .await
         .map_err(|error| match error {
             clarification::Error::NewerSchema => Error::NewerSchema,
@@ -487,7 +484,7 @@ fn RepositoryFields(language: Language, mut state: Signal<State>, disabled: bool
 #[component]
 fn PendingPlan(language: Language, run: RunId) -> Element {
     let saved = use_resource(move || async move {
-        let db = SqliteJournal::open(&profile_path()?).await.ok()?;
+        let db = crate::open_journal(&profile_path()?).await.ok()?;
         db.generation(run).await.ok()?
     });
     let copy = language.catalog();

@@ -82,9 +82,16 @@ pub async fn worktree_root(profile: &Path) -> Result<std::path::PathBuf, feature
 }
 
 #[derive(Clone)]
-pub struct SqliteJournal(SqlitePool);
+pub struct SqliteJournal(SqlitePool, u16);
 
 impl SqliteJournal {
+    /// Apply the trusted local provider ceiling to pre-scheduler workflows.
+    /// Their grants share the exact same capacity query as scheduled work.
+    pub fn with_provider_limit(mut self, slots: u16) -> Self {
+        self.1 = slots;
+        self
+    }
+
     pub async fn close(self) {
         self.0.close().await;
     }
@@ -181,7 +188,7 @@ impl SqliteJournal {
                 .map_err(|_| Error::Storage)?;
         }
         tx.commit().await.map_err(|_| Error::Storage)?;
-        Ok(Self(pool))
+        Ok(Self(pool, u16::MAX))
     }
 }
 
@@ -229,7 +236,7 @@ impl Journal for SqliteJournal {
             .map_err(|_| Error::Storage)?;
         use axiom_engine::clarification::Phase;
         if matches!(next.phase, Phase::Launching | Phase::Sending)
-            && !history::within_capacity(&mut tx, run)
+            && !history::within_capacity(&mut tx, run, self.1)
                 .await
                 .map_err(|_| Error::Storage)?
         {
@@ -293,7 +300,7 @@ impl feature::Journal for SqliteJournal {
         if matches!(
             next.phase,
             feature::Phase::Preparing | feature::Phase::Launching
-        ) && !history::within_capacity(&mut tx, run)
+        ) && !history::within_capacity(&mut tx, run, self.1)
             .await
             .map_err(|_| feature::Error::Storage)?
         {

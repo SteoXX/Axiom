@@ -126,7 +126,9 @@ async fn five_global_three_per_project_then_a_new_project_gets_one_turn_after_re
     let gb = graph(&p, &b, &request, &["first", "second", "third", "fourth"]).await;
     let gc = graph(&p, &c, &request, &["one"]).await;
     for g in [&ga, &gb] {
-        db.enqueue(g, BTreeMap::new(), false).await.unwrap();
+        db.enqueue(RequestId::new(), g, BTreeMap::new(), false)
+            .await
+            .unwrap();
     }
     let mut launches = Vec::new();
     for expected in [a.id, b.id, a.id, b.id, a.id] {
@@ -143,7 +145,9 @@ async fn five_global_three_per_project_then_a_new_project_gets_one_turn_after_re
         view(db, &gb).await.tasks[2].state,
         TaskState::Queued(Some(Blocked::Global))
     );
-    db.enqueue(&gc, BTreeMap::new(), false).await.unwrap();
+    db.enqueue(RequestId::new(), &gc, BTreeMap::new(), false)
+        .await
+        .unwrap();
     p.journal.close().await;
     let db = SqliteJournal::open(dir.path()).await.unwrap();
     assert_eq!(db.active().await.unwrap().len(), 5);
@@ -207,7 +211,7 @@ async fn reserve_descendants_as_one_group_and_share_provider_slots_with_planning
             },
         ),
     ]);
-    db.enqueue(&g, reqs, false).await.unwrap();
+    db.enqueue(RequestId::new(), &g, reqs, false).await.unwrap();
     let mut pool = provider();
     pool.capacity = 3;
     let launch = db.reserve(&pool).await.unwrap().unwrap();
@@ -262,20 +266,23 @@ async fn pause_cancel_and_unknown_keep_file_and_resource_ownership_until_observe
     };
     let first = db
         .enqueue(
+            RequestId::new(),
             &ga,
             [(ga.plan().unwrap().tasks[0].id.clone(), resource.clone())].into(),
             false,
         )
         .await
         .unwrap();
-    db.control(&first, Control::Pause).await.unwrap();
+    db.control(RequestId::new(), &first, Control::Pause)
+        .await
+        .unwrap();
     assert!(!db.waiting_for_capacity(&provider()).await.unwrap());
     assert!(db.reserve(&provider()).await.unwrap().is_none());
     assert_eq!(
-        db.control(&first, Control::Resume).await,
+        db.control(RequestId::new(), &first, Control::Resume).await,
         Err(ScheduleError::Stale)
     );
-    db.control(&view(db, &ga).await, Control::Resume)
+    db.control(RequestId::new(), &view(db, &ga).await, Control::Resume)
         .await
         .unwrap();
     let op = db
@@ -287,13 +294,14 @@ async fn pause_cancel_and_unknown_keep_file_and_resource_ownership_until_observe
         .operation;
     db.observe(op, Observation::Running).await.unwrap();
     db.enqueue(
+        RequestId::new(),
         &gb,
         [(gb.plan().unwrap().tasks[1].id.clone(), resource)].into(),
         false,
     )
     .await
     .unwrap();
-    db.control(&view(db, &ga).await, Control::Cancel)
+    db.control(RequestId::new(), &view(db, &ga).await, Control::Cancel)
         .await
         .unwrap();
     db.observe(op, Observation::Unknown).await.unwrap();
@@ -358,8 +366,8 @@ async fn race_has_one_intent_and_retries_only_known_failure_within_the_original_
     let other = SqliteJournal::open(dir.path()).await.unwrap();
     let g = graph(&p, &a, &request, &["one"]).await;
     let (x, y) = tokio::join!(
-        db.enqueue(&g, BTreeMap::new(), false),
-        other.enqueue(&g, BTreeMap::new(), false)
+        db.enqueue(RequestId::new(), &g, BTreeMap::new(), false),
+        other.enqueue(RequestId::new(), &g, BTreeMap::new(), false)
     );
     assert!(matches!(
         (x, y),
@@ -379,7 +387,9 @@ async fn race_has_one_intent_and_retries_only_known_failure_within_the_original_
         .operation;
     let retry = Control::Retry(g.plan().unwrap().tasks[0].id.clone());
     assert_eq!(
-        other.control(&view(db, &g).await, retry.clone()).await,
+        other
+            .control(RequestId::new(), &view(db, &g).await, retry.clone())
+            .await,
         Err(ScheduleError::Stale)
     );
     assert_eq!(
@@ -389,7 +399,9 @@ async fn race_has_one_intent_and_retries_only_known_failure_within_the_original_
     db.observe(op, Observation::Failed).await.unwrap();
     let failed = view(db, &g).await;
     assert_eq!(failed.tasks[0].operation, Some(op));
-    db.control(&failed, retry.clone()).await.unwrap();
+    db.control(RequestId::new(), &failed, retry.clone())
+        .await
+        .unwrap();
     other.close().await;
     p.journal.close().await;
     let db = SqliteJournal::open(dir.path()).await.unwrap();
@@ -404,7 +416,10 @@ async fn race_has_one_intent_and_retries_only_known_failure_within_the_original_
         .unwrap();
     let failed = view(&db, &g).await;
     assert_eq!(failed.tasks[0].attempts, 2);
-    assert_eq!(db.control(&failed, retry).await, Err(ScheduleError::Limit));
+    assert_eq!(
+        db.control(RequestId::new(), &failed, retry).await,
+        Err(ScheduleError::Limit)
+    );
     assert_eq!(
         db.history(a.id).await.unwrap().entries[0].status,
         Status::Failed
@@ -429,15 +444,19 @@ async fn stage_approval_provider_and_catalog_are_independent_gates() {
     .unwrap();
     let awaiting = graph(&p, &a, &request, &["one"]).await;
     assert_eq!(
-        db.enqueue(&awaiting, BTreeMap::new(), true).await,
+        db.enqueue(RequestId::new(), &awaiting, BTreeMap::new(), true)
+            .await,
         Err(ScheduleError::Unapproved)
     );
     let g = edit(db, &awaiting, Edit::Approve).await.unwrap();
     assert_eq!(
-        db.enqueue(&g, BTreeMap::new(), false).await,
+        db.enqueue(RequestId::new(), &g, BTreeMap::new(), false)
+            .await,
         Err(ScheduleError::Confirmation)
     );
-    db.enqueue(&g, BTreeMap::new(), true).await.unwrap();
+    db.enqueue(RequestId::new(), &g, BTreeMap::new(), true)
+        .await
+        .unwrap();
     for (pool, reason) in [
         (
             Provider {
@@ -505,8 +524,12 @@ async fn weighted_waiter_drains_its_own_slots_then_gets_the_pool_before_new_sing
             depth: 2,
         },
     )]);
-    db.enqueue(&ga, reqs, false).await.unwrap();
-    db.enqueue(&gb, BTreeMap::new(), false).await.unwrap();
+    db.enqueue(RequestId::new(), &ga, reqs, false)
+        .await
+        .unwrap();
+    db.enqueue(RequestId::new(), &gb, BTreeMap::new(), false)
+        .await
+        .unwrap();
     let pool = Provider {
         capacity: 3,
         ..provider()
@@ -515,6 +538,9 @@ async fn weighted_waiter_drains_its_own_slots_then_gets_the_pool_before_new_sing
     for expected in ["first", "x", "y"] {
         let launch = db.reserve(&pool).await.unwrap().unwrap();
         assert_eq!(launch.task.id.to_string(), expected);
+        db.observe(launch.lease.operation, Observation::Running)
+            .await
+            .unwrap();
         keys.push(launch.lease.operation);
     }
     for key in keys {
@@ -550,7 +576,9 @@ async fn v9_approval_survives_without_worker_intent_and_join_requires_every_succ
     let db = SqliteJournal::open(dir.path()).await.unwrap();
     assert_eq!(db.generation(g.input.run).await.unwrap(), Some(g.clone()));
     assert!(db.reserve(&provider()).await.unwrap().is_none());
-    db.enqueue(&g, BTreeMap::new(), false).await.unwrap();
+    db.enqueue(RequestId::new(), &g, BTreeMap::new(), false)
+        .await
+        .unwrap();
     let first = db.reserve(&provider()).await.unwrap().unwrap();
     let second = db.reserve(&provider()).await.unwrap().unwrap();
     db.observe(first.lease.operation, Observation::Succeeded)
@@ -566,8 +594,12 @@ async fn v9_approval_survives_without_worker_intent_and_join_requires_every_succ
         .await
         .unwrap();
     assert_eq!(
-        db.control(&view(&db, &g).await, Control::Retry(join.task.id))
-            .await,
+        db.control(
+            RequestId::new(),
+            &view(&db, &g).await,
+            Control::Retry(join.task.id)
+        )
+        .await,
         Err(ScheduleError::Limit)
     );
 }
@@ -602,7 +634,9 @@ async fn inherited_limits_do_not_revoke_a_frozen_override_until_a_relevant_tight
         },
     )]
     .into();
-    db.enqueue(&g, requirements, false).await.unwrap();
+    db.enqueue(RequestId::new(), &g, requirements, false)
+        .await
+        .unwrap();
     assert!(db.settings(a.id).await.unwrap().next_run.limits.is_empty());
     assert_eq!(view(db, &g).await.tasks[0].state, TaskState::Queued(None));
     set(db, a.id, Layer::Project, &[(RepairCycles, 1)]).await;
@@ -612,9 +646,13 @@ async fn inherited_limits_do_not_revoke_a_frozen_override_until_a_relevant_tight
     db.observe(first.lease.operation, Observation::Failed)
         .await
         .unwrap();
-    db.control(&view(db, &g).await, Control::Retry(first.task.id))
-        .await
-        .unwrap();
+    db.control(
+        RequestId::new(),
+        &view(db, &g).await,
+        Control::Retry(first.task.id),
+    )
+    .await
+    .unwrap();
     assert!(db.waiting_for_capacity(&provider()).await.unwrap());
     set(db, a.id, Layer::Project, &[(ProjectAgents, 1)]).await;
     assert_eq!(
@@ -646,7 +684,9 @@ async fn wait_for_an_external_workflow_to_release_capacity_even_if_the_driver_ha
     existing.run = RunId::new();
     let id = existing.project;
     let mut launch = p.start(existing, id, Model::SolMedium).await.unwrap();
-    db.enqueue(&g, Default::default(), false).await.unwrap();
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
     assert!(db.active().await.unwrap().is_empty());
     assert!(db.reserve(&pool).await.unwrap().is_none());
     assert!(db.waiting_for_capacity(&pool).await.unwrap());
@@ -687,7 +727,9 @@ async fn only_the_last_safe_phase_can_fence_a_worker_and_only_one_recovery_wins(
         "Bound",
     ];
     let g = graph(&p, &a, &request, &phases).await;
-    db.enqueue(&g, Default::default(), false).await.unwrap();
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
     for phase in phases {
         let launch = db.reserve(&provider()).await.unwrap().unwrap();
         assert_eq!(launch.task.id.to_string(), phase);
@@ -701,7 +743,10 @@ async fn only_the_last_safe_phase_can_fence_a_worker_and_only_one_recovery_wins(
         .execute(&mut connection)
         .await
         .unwrap();
-        let (x, y) = tokio::join!(db.recover_prelaunch(op), other.recover_prelaunch(op));
+        let (x, y) = tokio::join!(
+            db.recover_prelaunch(RequestId::new(), op),
+            other.recover_prelaunch(RequestId::new(), op)
+        );
         let outcomes = [x.unwrap(), y.unwrap()];
         if matches!(phase, "Launching" | "Bound") {
             assert_eq!(outcomes, [false, false]);
@@ -722,7 +767,9 @@ async fn observations_and_invalidation_reference_one_grant_without_advancing_fai
     let (p, a, request) = setup(dir.path()).await;
     let db = &p.journal;
     let g = graph(&p, &a, &request, &["one"]).await;
-    db.enqueue(&g, Default::default(), false).await.unwrap();
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
     let launch = db.reserve(&provider()).await.unwrap().unwrap();
     let op = launch.lease.operation;
     db.observe(op, Observation::Running).await.unwrap();
@@ -733,7 +780,8 @@ async fn observations_and_invalidation_reference_one_grant_without_advancing_fai
     db.observe(op, Observation::Succeeded).await.unwrap();
     db.invalidate_worker(g.input.run, op).await.unwrap();
     let failed = view(db, &g).await;
-    db.control(&failed, Control::Retry(launch.task.id))
+    let retry = RequestId::new();
+    db.control(retry, &failed, Control::Retry(launch.task.id))
         .await
         .unwrap();
     let second = db.reserve(&provider()).await.unwrap().unwrap();
@@ -741,10 +789,14 @@ async fn observations_and_invalidation_reference_one_grant_without_advancing_fai
         db.invalidate_worker(g.input.run, op).await,
         Err(ScheduleError::Stale)
     );
-    db.control(&view(db, &g).await, Control::Cancel)
+    db.control(RequestId::new(), &view(db, &g).await, Control::Cancel)
         .await
         .unwrap();
-    assert!(db.recover_prelaunch(second.lease.operation).await.unwrap());
+    assert!(
+        db.recover_prelaunch(RequestId::new(), second.lease.operation)
+            .await
+            .unwrap()
+    );
     assert_eq!(view(db, &g).await.tasks[0].state, TaskState::Cancelled);
     let mut connection = SqliteConnection::connect_with(
         &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
@@ -758,6 +810,12 @@ async fn observations_and_invalidation_reference_one_grant_without_advancing_fai
     .await
     .unwrap();
     assert_eq!(counts, (9, 9, 2));
+    let recorded: String =
+        sqlx::query_scalar("SELECT command_id FROM schedules WHERE kind='Retry'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(recorded, retry.to_string());
     let events: Vec<String> = sqlx::query_scalar(
         "SELECT kind FROM schedules WHERE related_operation=? ORDER BY sequence",
     )
@@ -769,4 +827,111 @@ async fn observations_and_invalidation_reference_one_grant_without_advancing_fai
         events,
         ["Grant", "Running", "Succeeded", "InvalidateWorker", "Retry"]
     );
+}
+
+#[tokio::test]
+async fn same_value_from_a_different_layer_is_not_a_tightening() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    set(db, a.id, Layer::NextRun, &[(Limit::ProjectAgents, 4)]).await;
+    let g = graph(&p, &a, &request, &["group"]).await;
+    let reqs = [delegation(
+        &g,
+        0,
+        Delegation::Managed {
+            descendants: 3,
+            depth: 2,
+        },
+    )]
+    .into();
+    db.enqueue(RequestId::new(), &g, reqs, false).await.unwrap();
+    set(db, a.id, Layer::Project, &[(Limit::ProjectAgents, 3)]).await;
+    let s = view(db, &g).await;
+    assert_eq!(s.tasks[0].state, TaskState::Queued(None));
+    db.control(RequestId::new(), &s, Control::Pause)
+        .await
+        .unwrap();
+    set(db, a.id, Layer::Project, &[(Limit::ProjectAgents, 1)]).await;
+    set(db, a.id, Layer::Project, &[(Limit::ProjectAgents, 4)]).await;
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.control(RequestId::new(), &view(db, &g).await, Control::Resume)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.reserve(&provider()).await.unwrap().unwrap().lease.slots,
+        4
+    );
+}
+
+#[tokio::test]
+async fn uncertain_lease_cannot_starve_small_work_behind_a_weighted_waiter() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let b = project(dir.path(), db, "Pool B").await;
+    let c = project(dir.path(), db, "Pool C").await;
+    let ga = graph(&p, &a, &request, &["group"]).await;
+    let gb = graph(&p, &b, &request, &["unknown"]).await;
+    let gc = graph(&p, &c, &request, &["small"]).await;
+    let pool = Provider {
+        capacity: 3,
+        ..provider()
+    };
+    db.enqueue(RequestId::new(), &gb, Default::default(), false)
+        .await
+        .unwrap();
+    let pending = db.reserve(&pool).await.unwrap().unwrap();
+    db.observe(pending.lease.operation, Observation::Unknown)
+        .await
+        .unwrap();
+    db.enqueue(
+        RequestId::new(),
+        &ga,
+        [delegation(
+            &ga,
+            0,
+            Delegation::Managed {
+                descendants: 2,
+                depth: 2,
+            },
+        )]
+        .into(),
+        false,
+    )
+    .await
+    .unwrap();
+    db.enqueue(RequestId::new(), &gc, Default::default(), false)
+        .await
+        .unwrap();
+    let small = db.reserve(&pool).await.unwrap().unwrap();
+    assert_eq!(small.task.project, c.id);
+    db.observe(small.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    db.observe(pending.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    assert_eq!(db.reserve(&pool).await.unwrap().unwrap().task.project, a.id);
+}
+
+#[tokio::test]
+async fn dedicated_provider_limit_is_enforced_before_any_worker_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, _, _) = setup(dir.path()).await;
+    p.journal = p.journal.with_provider_limit(1);
+    let mut launch = input();
+    launch.run = RunId::new();
+    p.start(launch.clone(), launch.project, Model::SolMedium)
+        .await
+        .unwrap();
+    let mut other = input();
+    other.run = RunId::new();
+    other.request = RequestId::new();
+    assert_eq!(
+        p.start(other.clone(), other.project, Model::SolMedium)
+            .await,
+        Err(Error::Limit)
+    );
+    assert!(p.journal.active().await.unwrap().is_empty());
 }

@@ -2,7 +2,7 @@
 //! No checkout inspection, provider call or subprocess runs in a transaction.
 use crate::{SqliteJournal, history, planning};
 use axiom_engine::{
-    ids::RunId,
+    ids::{RequestId, RunId},
     planning::{self as plan, Generation, TaskId},
     scheduler::{
         Admission, Control, Error, Launch, Observation, OperationId, Provider, Requirements,
@@ -25,7 +25,12 @@ enum Event {
     InvalidateWorker(OperationId),
 }
 
-async fn append(db: &mut SqliteConnection, s: &Schedule, event: Event) -> Result<(), Error> {
+async fn append(
+    db: &mut SqliteConnection,
+    s: &Schedule,
+    request: RequestId,
+    event: Event,
+) -> Result<(), Error> {
     // Only the original grant advances the fairness cursor. Later observations
     // reference that same operation and have independent command identities.
     let grant = match event {
@@ -71,7 +76,7 @@ async fn append(db: &mut SqliteConnection, s: &Schedule, event: Event) -> Result
     .bind(grant)
     .bind(history::encode(s).map_err(storage)?)
     .bind(history::encode(&s.status()).map_err(storage)?)
-    .bind(OperationId::new().to_string())
+    .bind(request.to_string())
     .bind(kind)
     .bind(related.map(|id| id.to_string()))
     .execute(db)
@@ -135,17 +140,20 @@ async fn admission<'a>(
     g: &Generation,
     provider: &'a Provider,
     held: &'a [Launch],
+    profile_limit: u16,
 ) -> Result<Admission<'a>, Error> {
     let current_grants = match planning::guard(db, g).await {
         Ok(()) => true,
         Err(plan::Error::Stale) => false,
         Err(_) => return Err(Error::Storage),
     };
+    let mut budget = history::capacity(db, g.input.run).await.map_err(storage)?;
+    budget.provider_limit = budget.provider_limit.min(profile_limit);
     Ok(Admission {
         provider,
         held,
         current_grants,
-        budget: history::capacity(db, g.input.run).await.map_err(storage)?,
+        budget,
     })
 }
 
@@ -176,6 +184,7 @@ impl SqliteJournal {
     /// second enqueue from a stale window cannot supersede the grant.
     pub async fn enqueue(
         &self,
+        request: RequestId,
         expected: &Generation,
         requirements: BTreeMap<TaskId, Requirements>,
         stage_confirmed: bool,
@@ -203,7 +212,7 @@ impl SqliteJournal {
                 plan::Error::Stale => Error::Stale,
                 _ => Error::Storage,
             })?;
-        append(&mut tx, &schedule, Event::Enqueue).await?;
+        append(&mut tx, &schedule, request, Event::Enqueue).await?;
         tx.commit().await.map_err(storage)?;
         Ok(schedule)
     }
@@ -219,7 +228,7 @@ impl SqliteJournal {
             return Ok(None);
         };
         let held = held(&mut tx).await?;
-        let a = admission(&mut tx, &g, provider, &held).await?;
+        let a = admission(&mut tx, &g, provider, &held, self.1).await?;
         schedule.project_queue(&g, &a)?;
         tx.commit().await.map_err(storage)?;
         Ok(Some(schedule))
@@ -241,7 +250,7 @@ impl SqliteJournal {
         let held = held(&mut tx).await?;
         for run in queued(&mut tx).await? {
             let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
-            let a = admission(&mut tx, &g, provider, &held).await?;
+            let a = admission(&mut tx, &g, provider, &held, self.1).await?;
             schedule.project_queue(&g, &a)?;
             if schedule.waiting_for_capacity(&a) {
                 tx.commit().await.map_err(storage)?;
@@ -269,10 +278,16 @@ impl SqliteJournal {
             if draining.contains(&schedule.project) {
                 continue;
             }
-            let a = admission(&mut tx, &g, provider, &held).await?;
+            let a = admission(&mut tx, &g, provider, &held, self.1).await?;
             match schedule.select(&g, &a)? {
                 Selection::Grant(launch) => {
-                    append(&mut tx, &schedule, Event::Grant(launch.lease.operation)).await?;
+                    append(
+                        &mut tx,
+                        &schedule,
+                        RequestId::new(),
+                        Event::Grant(launch.lease.operation),
+                    )
+                    .await?;
                     tx.commit().await.map_err(storage)?;
                     return Ok(Some(*launch));
                 }
@@ -285,7 +300,12 @@ impl SqliteJournal {
         Ok(None)
     }
 
-    pub async fn control(&self, expected: &Schedule, command: Control) -> Result<(), Error> {
+    pub async fn control(
+        &self,
+        request: RequestId,
+        expected: &Schedule,
+        command: Control,
+    ) -> Result<(), Error> {
         let mut tx = self
             .0
             .begin_with("BEGIN IMMEDIATE")
@@ -302,7 +322,7 @@ impl SqliteJournal {
             .await
             .map_err(storage)?;
         schedule.control(command.clone(), budget)?;
-        append(&mut tx, &schedule, Event::Control(command)).await?;
+        append(&mut tx, &schedule, request, Event::Control(command)).await?;
         tx.commit().await.map_err(storage)
     }
 
@@ -327,7 +347,13 @@ impl SqliteJournal {
         let before = schedule.tasks.clone();
         schedule.observe(operation, observation)?;
         if before != schedule.tasks {
-            append(&mut tx, &schedule, Event::Observe(operation, observation)).await?;
+            append(
+                &mut tx,
+                &schedule,
+                RequestId::new(),
+                Event::Observe(operation, observation),
+            )
+            .await?;
         }
         tx.commit().await.map_err(storage)
     }
@@ -335,7 +361,11 @@ impl SqliteJournal {
     /// No provider launch was journalled, or the launch was proven absent.
     /// Worker appends require an active lease under SQLite's same write lock.
     /// Thus a concurrent launch either wins first or is permanently fenced.
-    pub async fn recover_prelaunch(&self, operation: OperationId) -> Result<bool, Error> {
+    pub async fn recover_prelaunch(
+        &self,
+        request: RequestId,
+        operation: OperationId,
+    ) -> Result<bool, Error> {
         let mut tx = self
             .0
             .begin_with("BEGIN IMMEDIATE")
@@ -368,7 +398,13 @@ impl SqliteJournal {
                 Observation::Failed
             },
         )?;
-        append(&mut tx, &schedule, Event::RecoverPrelaunch(operation)).await?;
+        append(
+            &mut tx,
+            &schedule,
+            request,
+            Event::RecoverPrelaunch(operation),
+        )
+        .await?;
         tx.commit().await.map_err(storage)?;
         Ok(true)
     }
@@ -383,7 +419,13 @@ impl SqliteJournal {
             .map_err(storage)?;
         let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Stale)?;
         schedule.invalidate_worker(operation)?;
-        append(&mut tx, &schedule, Event::InvalidateWorker(operation)).await?;
+        append(
+            &mut tx,
+            &schedule,
+            RequestId::new(),
+            Event::InvalidateWorker(operation),
+        )
+        .await?;
         tx.commit().await.map_err(storage)
     }
 }

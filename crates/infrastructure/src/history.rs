@@ -157,8 +157,12 @@ pub(super) async fn record(
 /// Count the new intent as part of the same serialized SQLite transaction.
 /// An unowned run consumes global capacity but never another project's budget.
 /// Recovery and terminal observations must always be able to release capacity.
-pub(super) async fn within_capacity(db: &mut SqliteConnection, run: RunId) -> Result<bool, Error> {
-    Ok(capacity(db, run).await?.check(0, u16::MAX).is_ok())
+pub(super) async fn within_capacity(
+    db: &mut SqliteConnection,
+    run: RunId,
+    pool: u16,
+) -> Result<bool, Error> {
+    Ok(capacity(db, run).await?.check(0, pool).is_ok())
 }
 
 pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Budget, Error> {
@@ -247,7 +251,7 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
         }
         let now = live.limits[&key];
         let before = prior.limits[&key];
-        if now != before && now.value <= before.value {
+        if now.value < before.value {
             cap = cap.min(now.value);
         }
         Ok(saved.min(cap))
@@ -316,6 +320,7 @@ type Row = (
     String,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 impl SqliteJournal {
@@ -328,7 +333,11 @@ impl SqliteJournal {
                 .await
                 .map_err(storage)?;
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT intent, run_id, created, revision, coalesce(s.status,progress.status), settings, summary
+            "SELECT intent, runs.run_id, created, coalesce(s.plan_sequence+s.sequence,progress.revision),
+                    coalesce(s.status,progress.status), settings, summary,
+                    (SELECT w.state FROM worker_steps w WHERE json_array_length(s.state,'$.tasks')=1
+                     AND w.operation=json_extract(s.state,'$.tasks[0].operation')
+                     ORDER BY w.revision DESC LIMIT 1)
              FROM requests JOIN runs USING(request_id) JOIN progress USING(run_id)
              LEFT JOIN evidence USING(run_id,revision)
              LEFT JOIN current_schedules s USING(run_id)
@@ -340,16 +349,26 @@ impl SqliteJournal {
             let entries = rows
                 .into_iter()
                 .map(
-                    |(intent, run, created, revision, status, settings, evidence)| {
+                    |(intent, run, created, revision, status, settings, evidence, worker)| {
+                        let status = decode(&status)?;
+                        let evidence = if let Some(worker) = worker {
+                            let mut result = Event::feature(&decode(&worker)?)?.evidence;
+                            if let Some(ref mut check) = result {
+                                check.passed &= status == axiom_engine::history::Status::Finished;
+                            }
+                            result
+                        } else {
+                            evidence.as_deref().map(decode).transpose()?
+                        };
                         Ok(Entry {
                             request: decode(&intent)?,
                             run: RunId::parse(run.rsplit('/').next().ok_or(Error::Storage)?)
                                 .map_err(storage)?,
                             created,
                             revision,
-                            status: decode(&status)?,
+                            status,
                             settings: settings.as_deref().map(decode).transpose()?,
-                            evidence: evidence.as_deref().map(decode).transpose()?,
+                            evidence,
                         })
                     },
                 )

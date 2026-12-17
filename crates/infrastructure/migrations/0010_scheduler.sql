@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS schedules (
     run_id TEXT NOT NULL,
     plan_sequence INTEGER NOT NULL,
     sequence INTEGER NOT NULL CHECK(sequence > 0),
-    command_id TEXT NOT NULL UNIQUE,
+    command_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     operation TEXT UNIQUE,
     related_operation TEXT REFERENCES schedules(operation),

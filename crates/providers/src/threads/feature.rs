@@ -258,6 +258,31 @@ async fn worker_receipt(home: &std::path::Path, policy: &str) -> Result<u16, Err
 }
 
 impl WorkerCli {
+    /// A restrictive ceiling for earlier workflows, even with no outstanding
+    /// scheduler lease. Reading it never authorizes a provider launch.
+    pub async fn profile_limit() -> u16 {
+        let Some(home) = std::env::var_os("T3CODE_HOME") else {
+            return u16::MAX;
+        };
+        let path = std::path::Path::new(&home).join("axiom-worker-policy");
+        match tokio::fs::symlink_metadata(&path).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => u16::MAX,
+            Ok(meta) if meta.is_file() && meta.len() <= 1024 => {
+                let Ok(saved) = tokio::fs::read_to_string(path).await else {
+                    return 0;
+                };
+                let Some((_, body)) = saved.split_once('\n') else {
+                    return 0;
+                };
+                let Some((_, policy)) = body.split_once('\n') else {
+                    return 0;
+                };
+                worker_slots(&saved, policy).unwrap_or_default()
+            }
+            _ => 0,
+        }
+    }
+
     async fn qualified(&self) -> Result<u16, Error> {
         if !cfg!(target_os = "linux") {
             return Err(Error::Unavailable);

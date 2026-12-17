@@ -63,7 +63,7 @@ async fn admitted(dir: &Path) -> (SqliteJournal, Launch, PathBuf) {
     work.checks[0].command = "git diff --exit-code".into();
     let approved = propose(&p, &g, vec![work], &[]).await;
     p.journal
-        .enqueue(&approved, Default::default(), false)
+        .enqueue(RequestId::new(), &approved, Default::default(), false)
         .await
         .unwrap();
     let launch = p.journal.reserve(&provider()).await.unwrap().unwrap();
@@ -139,7 +139,11 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
         drive(&db, &launch, &threads, Step::Start(&root)).await,
         Ok(Observation::Unknown)
     );
-    assert!(!db.recover_prelaunch(operation).await.unwrap());
+    assert!(
+        !db.recover_prelaunch(RequestId::new(), operation)
+            .await
+            .unwrap()
+    );
     let pending = db.worker_run(operation).await.unwrap().unwrap();
     assert_eq!(pending.phase, Phase::Launching);
     db.close().await;
@@ -178,6 +182,14 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
     assert!(db.reserve(&provider()).await.unwrap().is_none());
     let id = launch.generation.input.run;
     assert!(db.revalidate_worker(id, operation).await.unwrap());
+    let history = db.history(launch.task.project).await.unwrap();
+    let entry = &history.entries[0];
+    let check = entry.evidence.as_ref().unwrap();
+    assert!(entry.revision > launch.generation.sequence);
+    assert_eq!(check.head, candidate.sha);
+    assert_eq!(check.exit_code, Some(0));
+    assert_eq!(check.command, "git diff --exit-code");
+    assert!(check.passed);
     fs::write(saved.path.join("untracked"), "changed").unwrap();
     assert!(!db.revalidate_worker(id, operation).await.unwrap());
     assert_eq!(
@@ -199,7 +211,11 @@ async fn inspection_cannot_start_a_grant_and_recovery_fences_the_original_owner(
         drive(&db, &held, &threads, Step::Start(&root)).await,
         Err(feature::Error::Stale)
     );
-    assert!(db.recover_prelaunch(held.lease.operation).await.unwrap());
+    assert!(
+        db.recover_prelaunch(RequestId::new(), held.lease.operation)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         drive(&db, &launch, &threads, Step::Start(&root)).await,
         Err(feature::Error::Stale)
@@ -211,7 +227,7 @@ async fn inspection_cannot_start_a_grant_and_recovery_fences_the_original_owner(
         .await
         .unwrap()
         .unwrap();
-    db.control(&s, Control::Retry(launch.task.id.clone()))
+    db.control(RequestId::new(), &s, Control::Retry(launch.task.id.clone()))
         .await
         .unwrap();
     let next = db.reserve(&provider()).await.unwrap().unwrap();
@@ -262,7 +278,9 @@ async fn active_cancel_keeps_the_lease_and_changes_until_the_original_thread_sto
     );
     let run = launch.generation.input.run;
     let s = db.schedule(run, &provider()).await.unwrap().unwrap();
-    db.control(&s, Control::Cancel).await.unwrap();
+    db.control(RequestId::new(), &s, Control::Cancel)
+        .await
+        .unwrap();
     let active = db.active().await.unwrap().pop().unwrap();
     assert!(active.lease.cancel_requested);
     assert_eq!(
@@ -308,7 +326,9 @@ async fn stale_payload_and_prelaunch_cancellation_cannot_start_a_worker() {
         .await
         .unwrap()
         .unwrap();
-    db.control(&s, Control::Cancel).await.unwrap();
+    db.control(RequestId::new(), &s, Control::Cancel)
+        .await
+        .unwrap();
     assert_eq!(
         drive(&db, &launch, &threads, Step::Start(&root)).await,
         Ok(Observation::Cancelled)

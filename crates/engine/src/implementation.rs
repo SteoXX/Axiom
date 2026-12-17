@@ -137,6 +137,22 @@ async fn advance(journal: &impl Journal, run: &mut Run, stage: Stage) -> Result<
     journal.append(run).await
 }
 
+/// Compare the recorded branch, candidate and detached check with Git.
+pub async fn candidate_is_current(git: &impl CandidateOps, run: &Run) -> bool {
+    let Some(task) = run.implementation.as_ref() else {
+        return false;
+    };
+    let Some(candidate) = &task.candidate else {
+        return false;
+    };
+    run.completed()
+        && git.inspect(run).await.as_ref().ok() == Some(candidate)
+        && (task.stage != Stage::Passed
+            || (task.evidence.as_ref().is_some_and(|e| {
+                e.exit == Some(0) && e.directory == run.check_path() && !e.checkout_changed
+            }) && git.check_copy(run, &candidate.sha).await.is_ok()))
+}
+
 /// Validate stored evidence against the actual checkout even when T3 is offline.
 /// Keep failed evidence and historical diffs visible, labelled with their SHA.
 pub async fn inspect_local(
@@ -155,16 +171,7 @@ pub async fn inspect_local(
                 }
             }
             Stage::Passed | Stage::Committed | Stage::Failed if task.candidate.is_some() => {
-                let current = run.completed()
-                    && git.inspect(&run).await.ok().as_ref() == task.candidate.as_ref();
-                let verified = task.stage != Stage::Passed
-                    || (task.evidence.as_ref().is_some_and(|e| {
-                        e.exit == Some(0) && e.directory == run.check_path() && !e.checkout_changed
-                    }) && git
-                        .check_copy(&run, &task.candidate.as_ref().unwrap().sha)
-                        .await
-                        .is_ok());
-                if !current || !verified {
+                if !candidate_is_current(git, &run).await {
                     advance(journal, &mut run, Stage::Stale).await?;
                 }
             }

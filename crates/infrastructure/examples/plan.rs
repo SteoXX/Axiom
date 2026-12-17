@@ -28,7 +28,8 @@ async fn main() -> Result<(), String> {
     let input: Input = serde_json::from_slice(&bytes).map_err(|_| "invalid input JSON")?;
     let journal = SqliteJournal::open(Path::new(profile))
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{e:?}"))?
+        .with_provider_limit(axiom_providers::WorkerCli::profile_limit().await);
     let stored = journal
         .generation(input.run)
         .await

@@ -12,7 +12,9 @@ async fn main() -> Result<(), Error> {
     };
     let (_, threads) = T3.local().await.map_err(|_| Error::Uncertain)?;
     let engine = Feature {
-        journal: SqliteJournal::open(profile).await?,
+        journal: SqliteJournal::open(profile)
+            .await?
+            .with_provider_limit(axiom_providers::WorkerCli::profile_limit().await),
         git: Git,
         threads: threads.ok_or(Error::Uncertain)?,
     };

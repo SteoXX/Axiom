@@ -286,7 +286,7 @@ async fn drive(
     action: Action,
 ) -> Result<(), Error> {
     let profile = profile_path().ok_or(Error::Storage)?;
-    let journal = SqliteJournal::open(&profile).await?;
+    let journal = crate::open_journal(&profile).await?;
     let engine = cli.map(|threads| Feature {
         journal: journal.clone(),
         git: Git,

@@ -5,8 +5,8 @@ use axiom_engine::{
     catalog::Target,
     execution::{self, permitted_files},
     feature::{Error, Feature, FeatureThreads, Journal, Phase, Run},
-    ids::RunId,
-    implementation::{CandidateOps, Stage},
+    ids::{RequestId, RunId},
+    implementation::{Stage, candidate_is_current},
     planning::{Generation, Journal as PlanJournal, Task},
     scheduler::{Launch, Observation, OperationId},
 };
@@ -29,15 +29,9 @@ impl SqliteJournal {
         let (task, _) = execution::local_writer(&g).ok_or(Error::Stale)?;
         let run = self.worker_run(op).await?.ok_or(Error::Stale)?;
         let work = run.implementation.as_ref().ok_or(Error::Stale)?;
-        let candidate = work.candidate.as_ref().ok_or(Error::Stale)?;
-        let valid = run.completed()
-            && work.stage == Stage::Passed
-            && work.evidence.as_ref().is_some_and(|e| {
-                e.exit == Some(0) && e.directory == run.check_path() && !e.checkout_changed
-            })
+        let valid = work.stage == Stage::Passed
             && check_base(&g, task, &run).await.is_ok()
-            && Git.inspect(&run).await.as_ref().ok() == Some(candidate)
-            && Git.check_copy(&run, &candidate.sha).await.is_ok();
+            && candidate_is_current(&Git, &run).await;
         if !valid {
             self.invalidate_worker(id, op)
                 .await
@@ -176,21 +170,11 @@ pub async fn drive(
     // Cancel and launch intents serialize in the same database. Once
     // cancellation wins, a worker without a launch intent cannot obtain one.
     if launch.lease.cancel_requested
-        && worker.journal.current().await?.is_none_or(|r| {
-            matches!(
-                r.phase,
-                Phase::Preparing
-                    | Phase::Prepared
-                    | Phase::Registering
-                    | Phase::Registered
-                    | Phase::Collision
-                    | Phase::Rejected
-            )
-        })
-    {
-        db.observe(launch.lease.operation, Observation::Cancelled)
+        && db
+            .recover_prelaunch(RequestId::new(), launch.lease.operation)
             .await
-            .map_err(|_| Error::Stale)?;
+            .map_err(|_| Error::Storage)?
+    {
         return Ok(Observation::Cancelled);
     }
     let observed = match step {

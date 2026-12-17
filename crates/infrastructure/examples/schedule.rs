@@ -43,7 +43,8 @@ async fn main() -> Result<(), String> {
     };
     let journal = SqliteJournal::open(&PathBuf::from(path))
         .await
-        .map_err(error)?;
+        .map_err(error)?
+        .with_provider_limit(axiom_providers::WorkerCli::profile_limit().await);
     let threads = T3.local().await.map_err(error)?.1.ok_or("T3 unavailable")?;
     let planner = Planner { journal, threads };
     let db = &planner.journal;

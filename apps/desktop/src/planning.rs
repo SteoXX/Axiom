@@ -178,7 +178,7 @@ fn lines(text: &str) -> Vec<String> {
 }
 
 async fn journal() -> Result<SqliteJournal, Error> {
-    SqliteJournal::open(&profile_path().ok_or(Error::Storage)?)
+    crate::open_journal(&profile_path().ok_or(Error::Storage)?)
         .await
         .map_err(|_| Error::Storage)
 }

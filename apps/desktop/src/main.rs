@@ -56,6 +56,14 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
     }
 }
 
+async fn open_journal(
+    dir: &std::path::Path,
+) -> Result<axiom_infrastructure::SqliteJournal, axiom_engine::clarification::Error> {
+    Ok(axiom_infrastructure::SqliteJournal::open(dir)
+        .await?
+        .with_provider_limit(axiom_providers::WorkerCli::profile_limit().await))
+}
+
 fn profile_path() -> Option<PathBuf> {
     env::var_os("AXIOM_DATA_DIR")
         .map(Into::into)

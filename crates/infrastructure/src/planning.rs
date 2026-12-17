@@ -144,7 +144,7 @@ impl Journal for SqliteJournal {
             .map_err(|_| Error::Storage)?;
         guard(&mut tx, next).await?;
         if next.state == State::Launching
-            && !crate::history::within_capacity(&mut tx, next.input.run)
+            && !crate::history::within_capacity(&mut tx, next.input.run, self.1)
                 .await
                 .map_err(|_| Error::Storage)?
         {

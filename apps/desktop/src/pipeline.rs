@@ -8,7 +8,7 @@ use crate::{
 use axiom_engine::{
     execution,
     feature::Run,
-    ids::RunId,
+    ids::{OperationId, RequestId, RunId},
     planning::{Generation, TaskId},
     scheduler::{
         Control, Error, Launch, Observation, Provider, Requirements, Schedule, State, TaskState,
@@ -27,9 +27,23 @@ use tokio::task::JoinSet;
 #[derive(Default)]
 pub(crate) struct Driver {
     working: bool,
+    // These are in-process preflights, never capacity counters. Admission
+    // and all durable ownership remain in SQLite.
+    starting: std::collections::BTreeSet<OperationId>,
     wake: bool,
     revision: usize,
     failure: bool,
+}
+
+impl Driver {
+    fn recoverable(&self, task: TaskState) -> Option<OperationId> {
+        match task {
+            TaskState::Active(lease) if !self.starting.contains(&lease.operation) => {
+                Some(lease.operation)
+            }
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Signal<usize>) {
@@ -56,7 +70,7 @@ pub(crate) struct Snapshot {
 }
 
 async fn open() -> Result<SqliteJournal, Error> {
-    SqliteJournal::open(&profile_path().ok_or(Error::Storage)?)
+    crate::open_journal(&profile_path().ok_or(Error::Storage)?)
         .await
         .map_err(|_| Error::Storage)
 }
@@ -115,19 +129,18 @@ pub(crate) fn use_snapshot(
 enum Command {
     Enqueue(Box<Generation>, String),
     Control(Schedule, Control),
-    Inspect(RunId),
+    Inspect(Schedule),
 }
 
 fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
+    let request = RequestId::new();
     let cli = launcher(discovery).map(|local| local.worker());
     spawn_for_tool(driver, async move {
         let result = async {
             let db = open().await?;
             match command {
                 Command::Enqueue(g, resources) => {
-                    if execution::local_writer(&g).is_none()
-                        || !cli.as_ref().ok_or(Error::Invalid)?.pool().await.controlled
-                    {
+                    if !cli.as_ref().ok_or(Error::Invalid)?.pool().await.controlled {
                         return Err(Error::Invalid);
                     }
                     let (task, _) = execution::local_writer(&g).ok_or(Error::Invalid)?;
@@ -140,18 +153,17 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
                             .collect(),
                         ..Default::default()
                     };
-                    db.enqueue(&g, [(task.id.clone(), requirements)].into(), true)
+                    db.enqueue(request, &g, [(task.id.clone(), requirements)].into(), true)
                         .await?;
                 }
-                Command::Control(s, c) => db.control(&s, c).await?,
-                Command::Inspect(run) => {
-                    // Explicit recovery after a restart. Never steal the in-process
-                    // driver's grant while its preflight is still in progress.
-                    if !driver.peek().working {
-                        for launch in db.active().await? {
-                            if launch.generation.input.run == run {
-                                db.recover_prelaunch(launch.lease.operation).await?;
-                            }
+                Command::Control(s, c) => db.control(request, &s, c).await?,
+                Command::Inspect(snapshot) => {
+                    // Fence only operations visible when the operator clicked.
+                    // Another project may be waiting for this reservation.
+                    for task in snapshot.tasks {
+                        let recover = driver.peek().recoverable(task.state);
+                        if let Some(op) = recover {
+                            db.recover_prelaunch(request, op).await?;
                         }
                     }
                 }
@@ -177,6 +189,7 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
             if coordinate(&db, &cli, driver).await.is_err() {
                 driver.write().failure = true;
             }
+            driver.write().starting.clear();
             if !driver.peek().wake {
                 break;
             }
@@ -204,7 +217,10 @@ async fn coordinate(
                 } else {
                     Step::Inspect
                 };
-                worker::drive(&db, &launch, cli, step).await
+                (
+                    launch.lease.operation,
+                    worker::drive(&db, &launch, cli, step).await,
+                )
             });
         };
         for launch in db.active().await? {
@@ -212,6 +228,7 @@ async fn coordinate(
         }
         let pool = cli.pool().await;
         while let Some(launch) = db.reserve(&pool).await? {
+            driver.write().starting.insert(launch.lease.operation);
             queue(launch, true);
         }
         if jobs.is_empty() {
@@ -229,10 +246,16 @@ async fn coordinate(
         let mut released = false;
         while let Some(result) = jobs.join_next().await {
             match result {
-                Ok(Ok(Observation::Running)) => running = true,
-                Ok(Ok(Observation::Unknown)) => {}
-                Ok(Ok(_)) => released = true,
-                _ => driver.write().failure = true,
+                Ok((op, result)) => {
+                    driver.write().starting.remove(&op);
+                    match result {
+                        Ok(Observation::Running) => running = true,
+                        Ok(Observation::Unknown) => {}
+                        Ok(_) => released = true,
+                        Err(_) => driver.write().failure = true,
+                    }
+                }
+                Err(_) => driver.write().failure = true,
             }
             driver.write().revision += 1;
         }
@@ -276,7 +299,7 @@ pub(crate) fn Controls(
                 let action=s.clone();
                 let retry=s.clone();
                 let failed=s.tasks.iter().find(|t|t.state==TaskState::Failed && t.operation==snapshot.operation).map(|t|t.id.clone());
-                let run=s.run;
+                let inspect=s.clone();
                 rsx!{
                     div{class:"plan-actions pipeline-bar",
                         strong {role:"status", {l.execution} " · " {s.tasks.iter().filter(|t|t.state==TaskState::Succeeded).count().to_string()} " / {s.tasks.len()}"}
@@ -293,7 +316,7 @@ pub(crate) fn Controls(
                             button {id:"retry-schedule",disabled:!online,onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))), {l.retry} }
                         }
                         if active || pending {
-                            button {id:"inspect-schedule",disabled:!online,onclick:move |_|send.call(Command::Inspect(run)), {l.inspect} }
+                            button {id:"inspect-schedule",disabled:!online,onclick:move |_|send.call(Command::Inspect(inspect.clone())), {l.inspect} }
                         }
                     }
                 }
@@ -312,5 +335,34 @@ pub(crate) fn Controls(
                 },{l.run}}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_engine::scheduler::Lease;
+
+    #[test]
+    fn unrelated_waiters_and_starts_do_not_block_recovery_after_restart() {
+        let mut driver = Driver {
+            working: true,
+            ..Default::default()
+        };
+        let stale = OperationId::new();
+        let other = OperationId::new();
+        driver.starting.insert(other);
+        let active = |operation| {
+            TaskState::Active(Lease {
+                operation,
+                slots: 1,
+                cancel_requested: false,
+                unknown: true,
+                provider_capacity: 1,
+            })
+        };
+        assert_eq!(driver.recoverable(active(other)), None);
+        assert_eq!(driver.recoverable(active(stale)), Some(stale));
+        assert_eq!(driver.recoverable(TaskState::Queued(None)), None);
     }
 }

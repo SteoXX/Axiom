@@ -17,7 +17,7 @@ pub(crate) enum Page {
 }
 
 async fn journal() -> Result<SqliteJournal, Error> {
-    SqliteJournal::open(&profile_path().ok_or(Error::Storage)?)
+    crate::open_journal(&profile_path().ok_or(Error::Storage)?)
         .await
         .map_err(|error| match error {
             clarification::Error::NewerSchema => Error::NewerSchema,

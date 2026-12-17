@@ -486,12 +486,22 @@ impl Schedule {
                 )) => {
                     let slots = t.requirements.slots();
                     let b = admission.budget;
-                    let cap = b
-                        .project_limit
-                        .min(b.global_limit)
-                        .min(b.provider_limit)
-                        .min(admission.provider.capacity);
-                    if slots > 1 && slots <= u32::from(cap) {
+                    // An uncertain lease may never drain. Protect weighted
+                    // waiters only when confirmed running workers can free
+                    // enough capacity. Other compatible projects can still run.
+                    let mut global = i64::from(
+                        b.global_limit
+                            .min(b.provider_limit)
+                            .min(admission.provider.capacity),
+                    ) - b.global;
+                    let mut project = i64::from(b.project_limit) - b.project;
+                    for held in admission.held.iter().filter(|l| !l.lease.unknown) {
+                        global += i64::from(held.lease.slots);
+                        if held.task.project == self.project {
+                            project += i64::from(held.lease.slots);
+                        }
+                    }
+                    if slots > 1 && i64::from(slots) <= global.min(project) {
                         return Ok(if reason == Blocked::Project {
                             Selection::DrainProject
                         } else {

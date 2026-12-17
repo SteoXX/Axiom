@@ -82,7 +82,7 @@ pub(crate) enum WorkspaceView {
 
 async fn journal() -> Result<SqliteJournal, Error> {
     let dir = profile_path().ok_or(Error::Storage)?;
-    SqliteJournal::open(&dir).await
+    crate::open_journal(&dir).await
 }
 
 pub(crate) fn launcher(discovery: Report) -> Option<LocalCli> {
