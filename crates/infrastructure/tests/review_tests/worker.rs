@@ -318,6 +318,10 @@ async fn check_restored_scopes(change: ScopeChange) {
         db.reserve(&provider()).await.unwrap().unwrap().task.project,
         other.id
     );
+    let TaskState::Active(lease) = scheduler::view(&db, &approved).await.tasks[0].state else {
+        panic!("lost active lease")
+    };
+    assert_eq!(lease.invalid_scope, !matches!(change, ScopeChange::Legacy));
     let inspected = drive(&db, &held, &threads, Step::Inspect).await;
     if !matches!(change, ScopeChange::Legacy) {
         assert_eq!(inspected, Err(feature::Error::Stale));

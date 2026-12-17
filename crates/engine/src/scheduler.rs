@@ -170,6 +170,9 @@ pub struct Lease {
     pub cancel_requested: bool,
     pub unknown: bool,
     pub provider_capacity: u16,
+    /// Recomputed for the view. Never trust a saved assessment of the plan.
+    #[serde(skip)]
+    pub invalid_scope: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -725,6 +728,9 @@ impl Schedule {
             }
             if matches!(t.state, TaskState::Queued(_)) {
                 self.tasks[i].state = TaskState::Queued(self.blocked(g, t, task, admission));
+            } else if let TaskState::Active(mut lease) = t.state {
+                lease.invalid_scope = self.scope_status(g, task) == ScopeStatus::Invalid;
+                self.tasks[i].state = TaskState::Active(lease);
             }
         }
         Ok(())
@@ -777,6 +783,7 @@ impl Schedule {
                 cancel_requested: false,
                 unknown: true,
                 provider_capacity: provider.capacity,
+                invalid_scope: false,
             };
             t.state = TaskState::Active(lease);
             t.operation = Some(lease.operation);

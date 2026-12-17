@@ -76,7 +76,9 @@ impl Driver {
 
     fn recoverable(&self, task: TaskState) -> Option<OperationId> {
         match task {
-            TaskState::Active(lease) if !self.starting.contains(&lease.operation) => {
+            TaskState::Active(lease)
+                if !lease.invalid_scope && !self.starting.contains(&lease.operation) =>
+            {
                 Some(lease.operation)
             }
             _ => None,
@@ -351,7 +353,9 @@ async fn coordinate(
     loop {
         let mut batch = Batch::default();
         for launch in db.active().await? {
-            queue(&mut batch, launch, false);
+            if launch.scopes_valid() {
+                queue(&mut batch, launch, false);
+            }
         }
         let mut pool = admit(&mut batch, driver).await;
         if batch.jobs.is_empty() {
@@ -645,6 +649,7 @@ mod tests {
                 cancel_requested: false,
                 unknown: true,
                 provider_capacity: 1,
+                invalid_scope: false,
             })
         };
         assert_eq!(driver.recoverable(active(other)), None);
