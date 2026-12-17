@@ -342,21 +342,23 @@ pub(super) async fn check_command(
     }
     let start = Instant::now();
     let mut child = OwnedChild::spawn(process).map_err(|_| Error::TestUnavailable)?;
-    let stdout = child.0.stdout().take().ok_or(Error::TestUnavailable)?;
-    let stderr = child.0.stderr().take().ok_or(Error::TestUnavailable)?;
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let result = timeout(Duration::from_secs(300), async {
-        tokio::try_join!(capture(stdout, &mut out), capture(stderr, &mut err))?;
-        child.0.wait().await
+        let stdout = child.0.stdout().take().ok_or(Error::TestUnavailable)?;
+        let stderr = child.0.stderr().take().ok_or(Error::TestUnavailable)?;
+        tokio::try_join!(capture(stdout, &mut out), capture(stderr, &mut err))
+            .map_err(|_| Error::TestUnavailable)?;
+        child.0.wait().await.map_err(|_| Error::Uncertain)
     })
     .await;
     let exit = match result {
         Ok(Ok(status)) => status.code(),
-        other => {
-            child.stop().await;
-            if other.is_ok() {
-                return Err(Error::TestUnavailable);
-            }
+        Ok(Err(error)) => {
+            child.stop_and_wait().await?;
+            return Err(error);
+        }
+        Err(_) => {
+            child.stop_and_wait().await?;
             None
         }
     };

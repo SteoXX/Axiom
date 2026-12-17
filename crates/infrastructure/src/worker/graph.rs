@@ -171,6 +171,11 @@ async fn prepare(
     while suite.evidence.len() < suite.commands.len() {
         transition(db, record, Phase::Checking, None).await?;
         let result = parallel::check_next(&mut suite, pins, &items).await;
+        if matches!(result, Err(Failure::Invalid(Error::Uncertain))) {
+            // No confirmed foreground exit. Preserve Checking, which also
+            // prevents another window from fencing this as prelaunch.
+            return Ok(());
+        }
         let done = suite.evidence.len() == suite.commands.len();
         let phase = if result.is_err()
             || suite

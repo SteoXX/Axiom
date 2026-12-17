@@ -90,9 +90,16 @@ impl Resources {
     }
 }
 
+/// Identity of the original feature checkout, distinct from its scheduler grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FeatureRunId(Uuid);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
-    pub operation: Uuid,
+    // Schema 12 stored the feature UUID under this key.
+    #[serde(rename = "operation")]
+    pub feature_run: FeatureRunId,
     pub session: Binding,
     pub candidate: CommitId,
 }
@@ -101,7 +108,7 @@ pub fn sources(items: &[Contribution]) -> Result<Sources, Error> {
     let mut result = Sources::new();
     for item in items {
         let value = Source {
-            operation: item.run.id,
+            feature_run: FeatureRunId(item.run.id),
             session: item.session.clone(),
             candidate: item.candidate.sha.clone(),
         };

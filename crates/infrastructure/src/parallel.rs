@@ -2,7 +2,7 @@
 use crate::{
     Git,
     candidate::{check_command, prepare_copy, prepare_output, test_writer, validate_copy},
-    git::{Mode, canonical, checkout, line, run_git},
+    git::{Mode, canonical, checkout, line, parse_line, run_git},
 };
 use axiom_engine::{
     catalog::{Repository, Target},
@@ -16,12 +16,6 @@ use std::path::Path;
 
 fn commit(value: String) -> Result<CommitId, Error> {
     value.try_into().map_err(|_| Error::InvalidCandidate)
-}
-fn parse_line(mut data: Vec<u8>) -> Result<CommitId, Error> {
-    if data.pop() != Some(b'\n') {
-        return Err(Error::Git);
-    }
-    commit(String::from_utf8(data).map_err(|_| Error::Git)?)
 }
 
 pub async fn pin(repo: &Repository) -> Result<Pin, Error> {
@@ -89,7 +83,7 @@ async fn join(pin: &Pin, left: CommitId, right: &CommitId) -> Result<CommitId, F
             right: right.clone(),
         });
     }
-    let tree = parse_line(tree)?;
+    let tree = commit(parse_line(tree)?)?;
     // Place the synthetic revision one second after its most recent parent.
     let mut timestamp = 0u64;
     for parent in [a, b] {
@@ -117,7 +111,7 @@ async fn join(pin: &Pin, left: CommitId, right: &CommitId) -> Result<CommitId, F
         Mode::MergeCommit(timestamp),
     )
     .await?;
-    Ok(parse_line(bytes)?)
+    Ok(commit(parse_line(bytes)?)?)
 }
 
 /// Merge only the supplied prerequisites. No checkout, reset or branch update.

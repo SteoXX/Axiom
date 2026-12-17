@@ -466,9 +466,10 @@ impl SqliteJournal {
                 .await
                 .map_err(storage)?;
         let run = RunId::parse(&run.ok_or(Error::Stale)?).map_err(storage)?;
-        let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
+        let (mut schedule, generation) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
         let before = schedule.tasks.clone();
-        let outcome = integration::settle(&mut tx, run, operation, observation).await?;
+        let outcome =
+            integration::settle(&mut tx, &schedule, &generation, operation, observation).await?;
         schedule.observe(operation, outcome)?;
         if before != schedule.tasks {
             append(

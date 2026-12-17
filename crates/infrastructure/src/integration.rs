@@ -3,9 +3,9 @@
 use crate::{SqliteJournal, history, scheduler};
 use axiom_engine::{
     execution,
-    feature::Error,
+    feature::{AgentStatus, Error, Phase as WorkerPhase, Run},
     ids::{OperationId, RepositoryId, RunId},
-    implementation::CommitId,
+    implementation::{CommitId, Stage},
     parallel::{Pins, Suite},
     planning::{Generation, Task, TaskId},
     scheduler::{Error as ScheduleError, Launch, Observation, Schedule, TaskState},
@@ -337,11 +337,111 @@ fn follows(before: &Record, after: &Record) -> bool {
     expected == *next
 }
 
+/// Writing authorizes the worker to start. A pass also needs the journalled
+/// completion of the exact candidate and detached check in this grant.
+async fn validate_writer(
+    db: &mut SqliteConnection,
+    schedule: &Schedule,
+    generation: &Generation,
+    record: &Record,
+    observation: Observation,
+) -> Result<(), ScheduleError> {
+    let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT w.revision, w.state, prior.state FROM worker_steps w
+         LEFT JOIN worker_steps prior ON prior.operation=w.operation AND prior.revision=w.revision-1
+         WHERE w.operation=? ORDER BY w.revision DESC LIMIT 1",
+    )
+    .bind(record.operation.to_string())
+    .fetch_optional(db)
+    .await
+    .map_err(|_| ScheduleError::Storage)?;
+    let Some((revision, state, prior)) = row else {
+        // A preflight may fail before the first checkout intent.
+        return if observation == Observation::Succeeded {
+            Err(ScheduleError::Stale)
+        } else {
+            Ok(())
+        };
+    };
+    let mut worker: Run = history::decode(&state).map_err(|_| ScheduleError::Storage)?;
+    if worker.revision != revision || revision < 1 {
+        return Err(ScheduleError::Storage);
+    }
+    let work = worker
+        .implementation
+        .as_ref()
+        .ok_or(ScheduleError::Storage)?;
+    if matches!(work.stage, Stage::Committing | Stage::Testing)
+        || worker.phase == WorkerPhase::Launching
+        || (worker.phase == WorkerPhase::Bound
+            && worker
+                .binding
+                .as_ref()
+                .is_none_or(|b| b.status == AgentStatus::Running))
+    {
+        return Err(ScheduleError::Stale);
+    }
+    if observation != Observation::Succeeded {
+        return Ok(());
+    }
+
+    let scheduled = schedule
+        .tasks
+        .iter()
+        .find(|t| t.operation == Some(record.operation))
+        .ok_or(ScheduleError::Stale)?;
+    let task = generation
+        .plan()
+        .and_then(|p| p.tasks.iter().find(|t| t.id == scheduled.id))
+        .ok_or(ScheduleError::Stale)?;
+    let scope = execution::writer(task).ok_or(ScheduleError::Stale)?;
+    let suite = record.suite.as_ref().ok_or(ScheduleError::Stale)?;
+    if !worker.completed()
+        || work.stage != Stage::Passed
+        || !suite
+            .vector
+            .get(&scope.repository)
+            .is_some_and(|sha| sha.as_str() == worker.base)
+        || !suite
+            .pins
+            .get(&scope.repository)
+            .is_some_and(|pin| pin.path().is_ok_and(|p| p == worker.repository))
+        || !task
+            .checks
+            .iter()
+            .all(|c| c.repository == scope.repository && c.command == work.request.command)
+        || !work
+            .candidate
+            .as_ref()
+            .is_some_and(|c| execution::permitted_files(&scope.write, &c.files))
+        || !work.evidence.as_ref().is_some_and(|e| {
+            e.exit == Some(0) && !e.checkout_changed && e.directory == worker.check_path()
+        })
+    {
+        return Err(ScheduleError::Stale);
+    }
+    // Only the stage and evidence may have changed since the Testing intent.
+    let intent: Run =
+        history::decode(&prior.ok_or(ScheduleError::Stale)?).map_err(|_| ScheduleError::Storage)?;
+    worker.revision -= 1;
+    let work = worker
+        .implementation
+        .as_mut()
+        .ok_or(ScheduleError::Storage)?;
+    work.stage = Stage::Testing;
+    work.evidence = None;
+    if worker != intent {
+        return Err(ScheduleError::Stale);
+    }
+    Ok(())
+}
+
 /// A completed command must first save its receipt. A stale dependency can
 /// race the final observation, but it can never produce a new valid pass.
 pub(super) async fn settle(
     db: &mut SqliteConnection,
-    run: RunId,
+    schedule: &Schedule,
+    generation: &Generation,
     operation: OperationId,
     observation: Observation,
 ) -> Result<Observation, ScheduleError> {
@@ -349,29 +449,35 @@ pub(super) async fn settle(
         return Ok(observation);
     }
     let row: Option<(Option<String>, bool)> = sqlx::query_as(
-        "SELECT json_extract(i.state,'$.phase'),
+        "SELECT i.state,
             EXISTS(SELECT 1 FROM stale_integration_inputs WHERE operation=?2)
          FROM schedule_pins p LEFT JOIN current_integrations i ON i.operation=?2
          WHERE p.run_id=?1",
     )
-    .bind(run.to_string())
+    .bind(schedule.run.to_string())
     .bind(operation.to_string())
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await
     .map_err(|_| ScheduleError::Storage)?;
-    let Some((phase, stale)) = row else {
+    let Some((state, stale)) = row else {
         return Ok(observation);
     };
-    if phase.as_deref() == Some("Checking") {
-        return Err(ScheduleError::Stale);
+    let record: Option<Record> = state
+        .as_deref()
+        .map(history::decode)
+        .transpose()
+        .map_err(|_| ScheduleError::Storage)?;
+    match record {
+        Some(record) if record.phase == Phase::Writing => {
+            validate_writer(db, schedule, generation, &record, observation).await?;
+        }
+        Some(record) if record.phase == Phase::Checking => return Err(ScheduleError::Stale),
+        Some(record) if record.phase == Phase::Passed => {}
+        _ if observation == Observation::Succeeded => return Err(ScheduleError::Stale),
+        _ => {}
     }
-    if observation == Observation::Succeeded {
-        if !matches!(phase.as_deref(), Some("Writing" | "Passed")) {
-            return Err(ScheduleError::Stale);
-        }
-        if stale {
-            return Ok(Observation::Failed);
-        }
+    if stale && observation == Observation::Succeeded {
+        return Ok(Observation::Failed);
     }
     Ok(observation)
 }

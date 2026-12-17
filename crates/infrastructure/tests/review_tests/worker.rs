@@ -761,7 +761,7 @@ esac
         assert_ne!(grant.instance(), current.instance.as_ref());
         assert_eq!(
             drive(db, grant, worker.clone(), Step::Start(&root)).await,
-            Err(feature::Error::Provider(ProviderError::Limit))
+            Err(feature::Error::Provider(ProviderError::ProjectAmbiguous))
         );
         let snapshot = db
             .schedule(grant.generation.input.run, &current)

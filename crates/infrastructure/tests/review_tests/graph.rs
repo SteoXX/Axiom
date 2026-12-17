@@ -10,7 +10,7 @@ use axiom_engine::{
     execution::WorkerThreads,
     feature::{self, AgentStatus, FeatureThreads, Run},
     parallel::Resources,
-    scheduler::{Control, Launch, Observation, TaskState},
+    scheduler::{Blocked, Control, Launch, Observation, TaskState},
 };
 use axiom_infrastructure::{
     integration::Phase,
@@ -32,6 +32,7 @@ const INTEGRATED_CHECKS: [&str; 2] = [
 
 struct Threads<'a> {
     file: Option<&'static str>,
+    remove: Option<&'static str>,
     prerequisite: Option<&'a str>,
     value: &'static str,
     starts: Cell<usize>,
@@ -42,6 +43,7 @@ impl<'a> Threads<'a> {
     fn new(file: Option<&'static str>, prerequisite: Option<&'a str>) -> Self {
         Self {
             file,
+            remove: None,
             prerequisite,
             value: VERSION,
             starts: Cell::new(0),
@@ -82,6 +84,9 @@ impl FeatureThreads for &Threads<'_> {
         let output = run.path.join(file);
         fs::create_dir_all(output.parent().unwrap()).unwrap();
         fs::write(output, self.value).unwrap();
+        if let Some(remove) = self.remove {
+            fs::remove_file(run.path.join(remove)).unwrap();
+        }
         Ok(self.find(run).await.unwrap().unwrap())
     }
 
@@ -362,6 +367,37 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
         "uncommitted source contract"
     );
     assert!(!source.join(BACKEND).exists() && !source.join(UI).exists());
+
+    // A changed registered command revokes an otherwise byte-identical result.
+    let catalog = db.catalog().await.unwrap();
+    let mut registration = approved.workspace.as_ref().unwrap().registrations[0]
+        .registration
+        .clone();
+    registration.checks = vec!["git status --porcelain".into()];
+    db.change_catalog(
+        catalog.revision,
+        Change::Update(approved.input.project, repo, registration),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        db.revalidate_worker(run, updated_backend.lease.operation)
+            .await,
+        Err(feature::Error::Stale)
+    );
+    let after = view(&db, &approved).await;
+    assert_eq!(after.tasks[1].state, TaskState::Failed);
+    assert_eq!(after.tasks[3].state, TaskState::Failed);
+    assert_eq!(
+        db.integration(retry.lease.operation)
+            .await
+            .unwrap()
+            .unwrap()
+            .suite
+            .unwrap()
+            .vector,
+        rerun.vector
+    );
 }
 
 #[tokio::test]
@@ -383,4 +419,130 @@ async fn cancelling_a_queued_graph_never_creates_a_writer_or_an_integration_atte
     );
     assert_eq!(git(&source, &["branch", "--list"]), "* main");
     assert_eq!(git(&source, &["rev-parse", "HEAD"]), base);
+}
+
+#[tokio::test]
+async fn directory_rename_conflict_preserves_both_writers_and_allows_independent_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (planner, project, request) = setup(dir.path()).await;
+    let db = &planner.journal;
+    let repo = &project.repositories[0];
+    let mut registration = repo.registration.clone();
+    let Target::Local(source) = registration.target.clone() else {
+        unreachable!()
+    };
+    let check = "git diff --exit-code";
+    registration.checks = vec![check.into()];
+    git(&source, &["config", "merge.directoryRenames", "conflict"]);
+    fs::create_dir(source.join("legacy")).unwrap();
+    fs::write(source.join("legacy/a"), VERSION).unwrap();
+    git(&source, &["add", "legacy/a"]);
+    git(&source, &["commit", "-m", "legacy directory"]);
+    let base = git(&source, &["rev-parse", "HEAD"]);
+    let project = db
+        .change_catalog(2, Change::Update(project.id, repo.id, registration))
+        .await
+        .unwrap()
+        .projects
+        .remove(0);
+    let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+    let g = planner
+        .request(&project, request, Model::SolMedium, settings)
+        .await
+        .unwrap();
+
+    // Both changes fit their exact approved file scopes. Git's directory
+    // rename detection finds a conflict when their commits are combined.
+    let mut move_file = task(&g, "move", &[]);
+    move_file.scopes[0].write = vec!["legacy/a".into(), "next/a".into()];
+    move_file.scopes[0].read = move_file.scopes[0].write.clone();
+    let mut add_file = task(&g, "write", &[]);
+    add_file.scopes[0].write = vec!["legacy/b".into()];
+    add_file.scopes[0].read = add_file.scopes[0].write.clone();
+    let mut integration = task(&g, "integration", &["move", "write"]);
+    let independent = task(&g, "separate", &[]);
+    let mut final_check = task(&g, "final", &["integration", "separate"]);
+    for (task, reads) in [
+        (&mut integration, vec!["legacy".into(), "next".into()]),
+        (&mut final_check, vec![".".into()]),
+    ] {
+        task.role = Role::Verifier;
+        task.capabilities.retain(|cap| *cap != Capability::Write);
+        task.scopes[0].read = reads;
+        task.scopes[0].write.clear();
+    }
+    let mut tasks = vec![move_file, add_file, integration, independent, final_check];
+    for task in &mut tasks {
+        task.checks[0].command = check.into();
+    }
+    let approved = propose(&planner, &g, tasks, &[]).await;
+    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    let moving = reserve(db, "move").await;
+    let adding = reserve(db, "write").await;
+    let move_threads = Threads {
+        remove: Some("legacy/a"),
+        ..Threads::new(Some("next/a"), None)
+    };
+    let add_threads = Threads::new(Some("legacy/b"), None);
+    for (launch, threads) in [(&moving, &move_threads), (&adding, &add_threads)] {
+        assert_eq!(
+            drive(db, launch, threads, Step::Start(&root)).await,
+            Ok(Observation::Running)
+        );
+    }
+    let moved = finish(db, &moving, &move_threads).await;
+    let added = finish(db, &adding, &add_threads).await;
+
+    let join = reserve(db, "integration").await;
+    let threads = Threads::new(None, None);
+    assert_eq!(
+        drive(db, &join, &threads, Step::Start(&root)).await,
+        Ok(Observation::Failed)
+    );
+    let operation = join.lease.operation;
+    let record = db.integration(operation).await.unwrap().unwrap();
+    assert_eq!(
+        record.phase,
+        Phase::Conflict {
+            repository: repo.id,
+            left: candidate(&moved).to_owned().try_into().unwrap(),
+            right: candidate(&added).to_owned().try_into().unwrap(),
+        }
+    );
+    assert_eq!(threads.starts.get(), 0);
+    assert!(record.suite.is_none());
+    assert!(db.worker_run(operation).await.unwrap().is_none());
+    for worker in [&moved, &added] {
+        let branch = format!("refs/heads/{}", worker.branch);
+        assert_eq!(git(&source, &["rev-parse", &branch]), candidate(worker));
+        assert_eq!(git(&worker.path, &["rev-parse", "HEAD"]), candidate(worker));
+    }
+
+    let separate = reserve(db, "separate").await;
+    let separate_threads = Threads::new(Some("separate/output"), None);
+    assert_eq!(
+        drive(db, &separate, &separate_threads, Step::Start(&root)).await,
+        Ok(Observation::Running)
+    );
+    finish(db, &separate, &separate_threads).await;
+    let schedule = view(db, &approved).await;
+    assert_eq!(
+        schedule.tasks.iter().map(|t| t.state).collect::<Vec<_>>(),
+        [
+            TaskState::Succeeded,
+            TaskState::Succeeded,
+            TaskState::Failed,
+            TaskState::Succeeded,
+            TaskState::Queued(Some(Blocked::Dependency)),
+        ]
+    );
+    assert!(db.active().await.unwrap().is_empty());
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(git(&source, &["rev-parse", "HEAD"]), base);
+    assert!(git(&source, &["status", "--porcelain"]).is_empty());
 }

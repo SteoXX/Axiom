@@ -1624,8 +1624,12 @@ mod integration {
             .iter()
             .map(|(id, pin)| (*id, pin.base.clone()))
             .collect();
-        let suite =
-            Suite::prepare(root, &pins, vector, &[], grant.task.checks.clone(), None).unwrap();
+        let commands = if axiom_engine::execution::writer(&grant.task).is_some() {
+            vec![]
+        } else {
+            grant.task.checks.clone()
+        };
+        let suite = Suite::prepare(root, &pins, vector, &[], commands, None).unwrap();
         let prepared = Record {
             phase: Phase::Preparing,
             suite: Some(suite),
@@ -1669,6 +1673,110 @@ mod integration {
     }
 
     #[tokio::test]
+    async fn writing_alone_cannot_pass_or_release_an_unacknowledged_writer_check() {
+        use axiom_engine::{
+            execution,
+            feature::{self, AgentStatus},
+            implementation::{Candidate, Implementation, Stage},
+        };
+        use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let (p, project, request) = setup(dir.path()).await;
+        let db = &p.journal;
+        let Target::Local(source) = &project.repositories[0].registration.target else {
+            unreachable!()
+        };
+        git(source, &["commit", "--allow-empty", "-m", "base"]);
+        let g = graph(&p, &project, &request, &["writer"]).await;
+        db.enqueue_local(RequestId::new(), &g, Default::default(), false)
+            .await
+            .unwrap();
+        let grant = db.reserve(&provider()).await.unwrap().unwrap();
+        let op = grant.lease.operation;
+        let prepared = prepare(db, &grant, dir.path()).await;
+        let writing = Record {
+            phase: Phase::Writing,
+            ..prepared.clone()
+        };
+        db.save_integration(&prepared, &writing).await.unwrap();
+        assert!(db.worker_run(op).await.unwrap().is_none());
+        assert_eq!(
+            db.observe(op, Observation::Succeeded).await,
+            Err(ScheduleError::Stale)
+        );
+        assert_eq!(db.active().await.unwrap()[0].lease, grant.lease);
+
+        // Model a crash after a detached check was journalled. Even a
+        // completed provider cannot release that check's reservation.
+        let suite = writing.suite.unwrap();
+        let repo = grant.task.scopes[0].repository;
+        let mut worker = suite.pins[&repo]
+            .writer(dir.path(), suite.vector[&repo].clone())
+            .unwrap();
+        worker.phase = feature::Phase::Bound;
+        worker.project = Some(project.id);
+        worker.binding = Some(feature::Binding {
+            project: project.id,
+            thread: binding().thread,
+            turn: binding().turn,
+            status: AgentStatus::Completed,
+        });
+        worker.implementation = Some(Implementation {
+            request: execution::request(&g, &grant.task).unwrap(),
+            stage: Stage::Testing,
+            candidate: Some(Candidate {
+                sha: "1".repeat(40).try_into().unwrap(),
+                files: vec!["writer/output".into()],
+                diff: String::new(),
+            }),
+            evidence: None,
+        });
+        let options =
+            SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3"));
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let insert = "INSERT INTO worker_steps(operation,revision,state) VALUES (?,?,?)";
+        sqlx::query(insert)
+            .bind(op.to_string())
+            .bind(worker.revision)
+            .bind(serde_json::to_string(&worker).unwrap())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        for outcome in [
+            Observation::Succeeded,
+            Observation::Failed,
+            Observation::Cancelled,
+        ] {
+            assert_eq!(db.observe(op, outcome).await, Err(ScheduleError::Stale));
+        }
+        assert!(!db.recover_prelaunch(RequestId::new(), op).await.unwrap());
+        assert_eq!(db.active().await.unwrap()[0].lease, grant.lease);
+
+        worker.revision += 1;
+        let work = worker.implementation.as_mut().unwrap();
+        work.stage = Stage::Passed;
+        work.evidence = Some(Evidence {
+            directory: worker.path.clone(),
+            exit: Some(0),
+            checkout_changed: false,
+            duration_ms: 1,
+            output: String::new(),
+        });
+        sqlx::query(insert)
+            .bind(op.to_string())
+            .bind(worker.revision)
+            .bind(serde_json::to_string(&worker).unwrap())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.observe(op, Observation::Succeeded).await,
+            Err(ScheduleError::Stale)
+        );
+        assert_eq!(db.active().await.unwrap()[0].lease, grant.lease);
+    }
+
+    #[tokio::test]
     async fn no_replay_or_fencing_of_a_check_in_flight_or_an_unsettled_outcome() {
         let dir = tempfile::tempdir().unwrap();
         let (db, g) = local(dir.path()).await;
@@ -1696,10 +1804,14 @@ mod integration {
         db.control(RequestId::new(), &view(&db, &g).await, Control::Cancel)
             .await
             .unwrap();
-        assert_eq!(
-            db.observe(op, Observation::Cancelled).await,
-            Err(ScheduleError::Stale)
-        );
+        for outcome in [
+            Observation::Succeeded,
+            Observation::Failed,
+            Observation::Cancelled,
+        ] {
+            assert_eq!(db.observe(op, outcome).await, Err(ScheduleError::Stale));
+        }
+        assert!(db.active().await.unwrap()[0].lease.unknown);
         assert_eq!(
             db.save_integration(&checking, &receipt(&checking)).await,
             Err(Error::Stale)

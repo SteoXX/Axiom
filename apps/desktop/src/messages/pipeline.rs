@@ -51,6 +51,10 @@ pub(crate) struct PipelineLabels {
     pub run: &'static str,
     pub resources: &'static str,
     pub retry: &'static str,
+    pub local_suite: &'static str,
+    pub conflict: &'static str,
+    pub integrated: &'static str,
+    pub prerequisites: &'static str,
     pub history: &'static str,
 }
 impl Language {
@@ -114,6 +118,13 @@ impl Language {
                 "Risorse esclusive separate da virgole",
             ),
             retry: tr("Retry failed task", "Riprova attività non riuscita"),
+            local_suite: tr("Local integrated checks", "Verifiche locali integrate"),
+            conflict: tr(
+                "Merge conflict. Both commits are retained.",
+                "Conflitto di merge. Entrambi i commit sono conservati.",
+            ),
+            integrated: tr("Integrated revisions", "Revisioni integrate"),
+            prerequisites: tr("Integrated dependencies", "Dipendenze integrate"),
             history: tr("Previous evidence", "Esito precedente"),
         }
     }

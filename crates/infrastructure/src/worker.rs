@@ -79,6 +79,15 @@ impl SqliteJournal {
         }
         // The worker receipt outlives its grant. Restoring a deleted branch
         // cannot turn a previously revoked receipt back into a valid pass.
+        // A catalog edit can retire a command without moving a Git ref.
+        // Check the planning grants and operation in one read snapshot.
+        let mut tx = self.pool.begin().await.map_err(|_| Error::Storage)?;
+        crate::planning::guard(&mut tx, &g)
+            .await
+            .map_err(|error| match error {
+                PlanError::Stale => Error::Stale,
+                _ => Error::Storage,
+            })?;
         let granted: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM current_schedules s, json_each(s.state,'$.tasks') t
              WHERE s.run_id=? AND json_extract(t.value,'$.operation')=?
@@ -86,9 +95,10 @@ impl SqliteJournal {
         )
         .bind(id.to_string())
         .bind(op.to_string())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|_| Error::Storage)?;
+        tx.commit().await.map_err(|_| Error::Storage)?;
         granted.then_some(true).ok_or(Error::Stale)
     }
 

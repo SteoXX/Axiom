@@ -3,7 +3,7 @@ use axiom_engine::feature::{Error, Location, Phase, Run, Worktrees};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     time::Duration,
 };
 use tokio::{fs, io::AsyncReadExt, process::Command, time::timeout};
@@ -46,9 +46,31 @@ impl OwnedChild {
 
     pub(super) async fn stop(&mut self) {
         if self.0.id().is_some() {
-            let _ = self.0.start_kill();
-            let _ = timeout(Duration::from_secs(1), self.0.wait()).await;
+            let _ = self.stop_and_wait().await;
         }
+    }
+
+    /// A check retains its lease unless the group or job received the kill
+    /// request and the wrapper confirmed exit. Keep reaping even on kill error.
+    pub(super) async fn stop_and_wait(&mut self) -> Result<(), Error> {
+        // A reaped leader's process group ID may already have been reused.
+        // On Windows the job handle remains owned after its leader exits.
+        #[cfg(unix)]
+        if self.0.id().is_none() {
+            return Err(Error::Uncertain);
+        }
+        let kill = self.0.start_kill();
+        confirm_stop(kill, self.0.wait()).await
+    }
+}
+
+async fn confirm_stop(
+    kill: std::io::Result<()>,
+    wait: impl Future<Output = std::io::Result<ExitStatus>>,
+) -> Result<(), Error> {
+    match (kill, timeout(Duration::from_secs(1), wait).await) {
+        (Ok(()), Ok(Ok(_))) => Ok(()),
+        _ => Err(Error::Uncertain),
     }
 }
 
@@ -221,7 +243,10 @@ pub(super) async fn run_git(
 }
 
 pub(super) async fn line(dir: &Path, args: &[&str]) -> Result<String, Error> {
-    let mut data = git(dir, args).await?;
+    parse_line(git(dir, args).await?)
+}
+
+pub(super) fn parse_line(mut data: Vec<u8>) -> Result<String, Error> {
     if data.pop() != Some(b'\n') {
         return Err(Error::Git);
     }
@@ -422,6 +447,22 @@ impl Worktrees for Git {
 mod tests {
     use super::*;
     use tokio::time::{advance, pause, resume, sleep};
+
+    #[tokio::test(start_paused = true)]
+    async fn check_shutdown_needs_both_kill_and_exit_confirmation() {
+        use std::future::{pending, ready};
+        let exited = || ready(Ok(ExitStatus::default()));
+        assert_eq!(confirm_stop(Ok(()), exited()).await, Ok(()));
+        assert_eq!(
+            confirm_stop(Err(std::io::Error::other("kill failed")), exited()).await,
+            Err(Error::Uncertain)
+        );
+        assert_eq!(
+            confirm_stop(Ok(()), ready(Err(std::io::Error::other("wait failed")))).await,
+            Err(Error::Uncertain)
+        );
+        assert_eq!(confirm_stop(Ok(()), pending()).await, Err(Error::Uncertain));
+    }
 
     #[tokio::test]
     async fn cancellation_and_timeout_stop_git_helpers() {

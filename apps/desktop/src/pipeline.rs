@@ -87,7 +87,7 @@ fn worker_error(error: WorkerError) -> Error {
         W::Stale | W::Provider(P::Stale) => Error::Stale,
         W::Provider(P::Unavailable | P::Timeout) => Error::Offline,
         W::Provider(P::ProjectAmbiguous | P::Denied | P::ModelUnavailable) => Error::Profile,
-        W::Provider(P::Limit) => Error::Profile,
+        W::Provider(P::Limit) => Error::Limit,
         _ => Error::Worker,
     }
 }
@@ -474,7 +474,7 @@ mod tests {
             (W::Provider(P::Timeout), Error::Offline),
             (W::Provider(P::ProjectAmbiguous), Error::Profile),
             (W::Provider(P::Denied), Error::Profile),
-            (W::Provider(P::Limit), Error::Profile),
+            (W::Provider(P::Limit), Error::Limit),
             (W::Provider(P::NativeRequest), Error::Worker),
             (W::Uncertain, Error::Worker),
             (W::Git, Error::Worker),

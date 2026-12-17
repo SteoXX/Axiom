@@ -182,6 +182,16 @@ async fn diamond_with_cross_repository_artifact_and_fresh_suite_after_change() {
         Some(24003.try_into().unwrap()),
     )
     .unwrap();
+    // Schema 12 persisted the original feature UUID as "operation".
+    let source = &d.sources[&id][&b.task];
+    let receipt = serde_json::json!({
+        "operation": b.run.id, "session": b.session, "candidate": b.candidate.sha,
+    });
+    assert_eq!(serde_json::to_value(source).unwrap(), receipt);
+    assert_eq!(
+        serde_json::from_value::<axiom_engine::parallel::Source>(receipt).unwrap(),
+        *source
+    );
     test(&mut d, &pins, &items).await.unwrap();
     assert_eq!(d.evidence[0].exit, Some(0), "{:?}", d.evidence[0]);
     assert!(d.evidence[0].output.contains("suite verified"));
