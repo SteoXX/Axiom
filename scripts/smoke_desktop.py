@@ -91,6 +91,22 @@ def seed_inbox(directory):
                     "INSERT INTO planning(project_id, run_id, sequence, plan_id, state) VALUES(?,?,1,?,?)",
                     (project_id, request["run"], plan["id"], json.dumps(plan)),
                 )
+        # Keep the v5 migration fixture intact. The first planning answer is
+        # written after upgrade, when the run index and budget tables exist.
+        # At that point inject a synthetic stop for the Project 4 proposal.
+        db.executescript("""
+            CREATE TRIGGER smoke_stop AFTER INSERT ON planning WHEN NEW.sequence=2
+            BEGIN
+                INSERT OR IGNORE INTO budget_decisions(id,run_id,command_id,after_event,state)
+                VALUES ('46000000-0000-4000-8000-000000000001',
+                        '43000000-0000-4000-8000-000000000040',
+                        '47000000-0000-4000-8000-000000000001',0,
+                        json_object('id','46000000-0000-4000-8000-000000000001',
+                                    'run','43000000-0000-4000-8000-000000000040',
+                                    'limit','Attempts','maximum',2,'used',2,
+                                    'problems',json_array(),'task','step-2'));
+            END;
+        """)
         db.commit()
 
 

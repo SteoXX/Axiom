@@ -456,18 +456,8 @@ impl Pending {
             })
     }
 
-    /// A retry can lose its budget while it is queued. Retire that request
-    /// under the reservation lock so a later relaxation cannot start it.
-    pub fn retire_exhausted_retry(&mut self) -> Result<Option<OperationId>, Error> {
-        let Some(task) = self.schedule.tasks.iter_mut().find(|t| {
-            matches!(t.state, TaskState::Queued(_)) && t.retry_exhausted(self.budget.attempts)
-        }) else {
-            return Ok(None);
-        };
-        let operation = task.operation.ok_or(Error::Storage)?;
-        task.state = TaskState::Failed;
-        self.schedule.advance()?;
-        Ok(Some(operation))
+    pub fn attempt_limit(&self) -> u16 {
+        self.budget.attempts
     }
 
     pub fn grant(&mut self, provider: &Provider) -> Result<Option<Launch>, Error> {
@@ -577,6 +567,22 @@ impl Schedule {
         } else {
             Status::Waiting
         }
+    }
+
+    /// A retry can lose its budget while it is queued. Retire that request
+    /// under the policy or reservation lock so a later relaxation cannot start it.
+    pub fn retire_exhausted_retry(&mut self, attempts: u16) -> Result<Option<OperationId>, Error> {
+        let Some(task) = self
+            .tasks
+            .iter_mut()
+            .find(|t| matches!(t.state, TaskState::Queued(_)) && t.retry_exhausted(attempts))
+        else {
+            return Ok(None);
+        };
+        let operation = task.operation.ok_or(Error::Storage)?;
+        task.state = TaskState::Failed;
+        self.advance()?;
+        Ok(Some(operation))
     }
 
     fn advance(&mut self) -> Result<(), Error> {

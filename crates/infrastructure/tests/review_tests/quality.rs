@@ -1,6 +1,6 @@
 use super::{
     Layer, RequestId, SqliteJournal,
-    scheduler::{graph, provider, set, view},
+    scheduler::{graph, project, provider, set, view},
     setup,
 };
 use axiom_engine::{
@@ -89,4 +89,86 @@ async fn lowering_a_cap_after_retry_was_queued_cannot_cause_a_later_unattended_l
     assert!(db.reserve(&provider()).await.unwrap().is_none());
     assert_eq!(db.budget_inbox(None).await.unwrap().len(), 1);
     assert_eq!(view(db, &g).await.tasks[0].attempts, 1);
+}
+
+#[tokio::test]
+async fn tightening_then_relaxing_without_dispatch_retires_even_a_paused_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let g = graph(&p, &a, &request, &["later"]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let first = db.reserve(&provider()).await.unwrap().unwrap();
+    db.observe(first.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    db.control(
+        RequestId::new(),
+        &view(db, &g).await,
+        Control::Retry(first.task.id),
+    )
+    .await
+    .unwrap();
+    db.control(RequestId::new(), &view(db, &g).await, Control::Pause)
+        .await
+        .unwrap();
+    set(db, a.id, Layer::NextRun, &[(Attempts, 0)]).await;
+    assert!(db.budget_inbox(None).await.unwrap().is_empty());
+    set(db, a.id, Layer::Project, &[(Attempts, 1)]).await;
+    set(db, a.id, Layer::Project, &[(Attempts, 2)]).await;
+    p.journal.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    db.control(RequestId::new(), &view(&db, &g).await, Control::Resume)
+        .await
+        .unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(db.budget_inbox(Some(a.id)).await.unwrap().len(), 1);
+    assert_eq!(view(&db, &g).await.tasks[0].attempts, 1);
+}
+
+#[tokio::test]
+async fn an_earlier_project_grant_cannot_hide_a_later_exhausted_retry() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let b = project(dir.path(), db, "Later project").await;
+    let ga = graph(&p, &a, &request, &["eligible"]).await;
+    let gb = graph(&p, &b, &request, &["retry"]).await;
+    db.enqueue(RequestId::new(), &gb, Default::default(), false)
+        .await
+        .unwrap();
+    let first = db.reserve(&provider()).await.unwrap().unwrap();
+    db.observe(first.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    db.control(
+        RequestId::new(),
+        &view(db, &gb).await,
+        Control::Retry(first.task.id),
+    )
+    .await
+    .unwrap();
+    db.enqueue(RequestId::new(), &ga, Default::default(), false)
+        .await
+        .unwrap();
+    // Simulate reopening a profile tightened before settings writes retired retries.
+    let options = SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3"));
+    let mut previous = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::query("INSERT INTO preferences(scope,owner,overrides) VALUES('ceilings','',?)")
+        .bind(r#"{"limits":{"Attempts":1},"flags":{},"autonomy":null}"#)
+        .execute(&mut previous)
+        .await
+        .unwrap();
+    previous.close().await.unwrap();
+    let other = db.reserve(&provider()).await.unwrap().unwrap();
+    assert_eq!(other.task.project, a.id);
+    assert_eq!(db.budget_inbox(Some(b.id)).await.unwrap().len(), 1);
+    set(db, a.id, Layer::Ceilings, &[(Attempts, 2)]).await;
+    p.journal.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(view(&db, &gb).await.tasks[0].attempts, 1);
 }

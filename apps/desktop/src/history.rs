@@ -431,6 +431,13 @@ fn SettingsPanel(
                     Ok(settings) => rsx! {
                         div { class:"policy-notices", role:"status",
                             if let Ok(values) = &scoped_values {
+                                for (limit, message) in [(Limit::Attempts, copy.zero_attempts), (Limit::RepairCycles, copy.zero_repairs)] {
+                                    if values.limits[&limit].value == 0 && settings.limits[&limit].value != 0 {
+                                        small { class: "notice", "data-scope-zero": "{limit:?}",
+                                            "{language.scope(current)} · {message}"
+                                        }
+                                    }
+                                }
                                 for (&limit, value) in &values.limits {
                                     if scoped.requested_limit(limit).value > value.value &&
                                         (preview.requested_limit(limit) != scoped.requested_limit(limit) || settings.limits[&limit] != *value) {

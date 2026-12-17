@@ -28,8 +28,12 @@ CREATE TABLE IF NOT EXISTS repair_events (
     problems TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('grant','denied','resolved')),
     decision TEXT REFERENCES budget_decisions(id),
+    -- The unresolved subset can change after the decision was first created.
+    receipt TEXT,
     state TEXT NOT NULL,
-    CHECK((kind='denied') = (decision IS NOT NULL))
+    CHECK((kind='denied') = (decision IS NOT NULL)),
+    CHECK((kind='denied') = (receipt IS NOT NULL)),
+    CHECK(json_extract(receipt,'$.id') IS decision)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS repair_run ON repair_events(run_id,sequence);
 CREATE TABLE IF NOT EXISTS repair_verifications (

@@ -281,8 +281,21 @@ async fn only_bound_verification_ends_the_exhausted_streak_and_expires_the_quest
             .await,
         Err(Error::Stale)
     );
+    // A later operation sees only the unresolved part of the same decision.
+    let later = OperationId::new();
+    let reduced = db.reserve_repair(run, later, data.clone()).await.unwrap();
+    assert_eq!(reduced, RepairOutcome::Decision(pending[0].stop.clone()));
+    let replay = db.reserve_repair(run, later, data.clone()).await.unwrap();
+    assert_eq!(replay, reduced);
+    let RepairOutcome::Decision(receipt) = &replay else {
+        panic!()
+    };
+    db.answer_budget(RequestId::new(), receipt, Resolution::Manual)
+        .await
+        .unwrap();
     let current = db.repair_budget(run).await.unwrap();
     db.verified_repairs(run, &current, &data).await.unwrap();
+    assert_eq!(db.reserve_repair(run, later, data).await.unwrap(), reduced);
     assert!(db.budget_inbox(None).await.unwrap().is_empty());
     assert_eq!(
         db.reserve_repair(run, repair, keys).await.unwrap(),

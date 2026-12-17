@@ -309,6 +309,46 @@ async fn check_enqueue(db: &mut SqliteConnection, expected: &Generation) -> Resu
     })
 }
 
+async fn retire_retries(
+    db: &mut SqliteConnection,
+    schedule: &mut Schedule,
+    attempts: u16,
+) -> Result<(), Error> {
+    while let Some(op) = schedule.retire_exhausted_retry(attempts)? {
+        append(db, schedule, RequestId::new(), Event::ExhaustedRetry(op)).await?;
+    }
+    Ok(())
+}
+
+/// A settings edit can revoke queued retries even while a driver is paused
+/// or offline. Do not rely on a polling interval to observe the tighter cap.
+pub(super) async fn apply_attempt_limits(
+    db: &mut SqliteConnection,
+    project: Option<ProjectId>,
+) -> Result<(), Error> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT run_id FROM current_schedules s
+         WHERE (?1 IS NULL OR project_id=?1)
+           AND EXISTS (SELECT 1 FROM json_each(s.state,'$.tasks') t
+                       WHERE json_type(t.value,'$.state.Queued') IS NOT NULL
+                         AND json_extract(t.value,'$.attempts') > 0)",
+    )
+    .bind(project.map(|id| id.to_string()))
+    .fetch_all(&mut *db)
+    .await
+    .map_err(storage)?;
+    for id in rows {
+        let run = RunId::parse(&id).map_err(storage)?;
+        let (mut schedule, _) = load(db, run).await?.ok_or(Error::Storage)?;
+        let limit = history::run_limits(db, run)
+            .await
+            .map_err(storage)?
+            .attempts;
+        retire_retries(db, &mut schedule, limit).await?;
+    }
+    Ok(())
+}
+
 impl SqliteJournal {
     /// Bind one immutable review snapshot to this run. A new review or a
     /// second enqueue from a stale window cannot supersede the grant.
@@ -452,16 +492,13 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        for mut row in project_queue(&mut tx, provider, Scan::Current).await? {
-            while let Some(op) = row.retire_exhausted_retry()? {
-                append(
-                    &mut tx,
-                    &row.schedule,
-                    RequestId::new(),
-                    Event::ExhaustedRetry(op),
-                )
-                .await?;
-            }
+        let mut queue = project_queue(&mut tx, provider, Scan::Current).await?;
+        // Never let an earlier grant hide a stop later in the rotation.
+        for row in &mut queue {
+            let limit = row.attempt_limit();
+            retire_retries(&mut tx, &mut row.schedule, limit).await?;
+        }
+        for mut row in queue {
             if let Some(launch) = row.grant(provider)? {
                 append(
                     &mut tx,

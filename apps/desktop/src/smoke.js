@@ -222,6 +222,8 @@ await saveLayer();
 await settingsScope("NextRun");
 await chooseFlag("IndependentReview", true);
 await enter("#settings-ProjectAgents", "1");
+await enter("#settings-Attempts", "2");
+await enter("#settings-RepairCycles", "3");
 await saveLayer();
 await settingsScope("Project");
 await waitFor('#settings-IndependentReview option[data-inherited="false"]');
@@ -229,6 +231,20 @@ await effectiveSetting("IndependentReview", true);
 await enter("#settings-ProjectAgents", "8");
 await waitFor('[data-scope-cap="ProjectAgents"]');
 await effectiveSetting("ProjectAgents", 1);
+await enter("#settings-Attempts", "0");
+await enter("#settings-RepairCycles", "0");
+for (const language of [nextLanguage, initialLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const attempts = await waitFor('[data-scope-zero="Attempts"]');
+    const repairs = await waitFor('[data-scope-zero="RepairCycles"]');
+    if (!attempts.textContent.includes(language === "it" ? "Progetto · Nessun" : "Project · No automatic")
+        || !repairs.textContent.includes(language === "it" ? "Progetto · I cicli" : "Project · Automatic repair")) {
+        throw new Error("A one-off override hid the project’s zero budgets");
+    }
+    await effectiveSetting("Attempts", 2);
+    await effectiveSetting("RepairCycles", 3);
+}
 (await waitFor("#settings-reset:enabled")).click();
 for (const scope of ["NextRun", "User"]) {
     await settingsScope(scope);
@@ -426,7 +442,20 @@ if (shell.querySelector("#approve-plan,#continue-plan,#edit-task")) {
 }
 dioxus.send("overview");
 (await waitFor("#overview:enabled")).click();
+const stop = await waitFor('.decision-cards [data-budget]:enabled');
+if (!stop.textContent.includes("step-2") || !stop.textContent.includes("2 / 2")
+    || !(stop.compareDocumentPosition(await waitFor(".overview-grid")) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+    throw new Error("Missing exhausted retry before active work");
+}
+stop.click();
+(await waitFor(".budget-decision .inbox-footer .primary:enabled")).click();
+await until(() => shell.querySelector(".inbox-heading h1")?.textContent.endsWith("· 0")
+    && !shell.querySelector(".budget-decision"), () => "Budget stop was not answered");
+(await waitFor("#overview:enabled")).click();
 await waitFor(".workspace-repo");
+if (shell.querySelector(".decision-cards, #inbox .badge")) {
+    throw new Error("Answered budget stop remained in Overview");
+}
 for (const index of [4, 3]) {
     if (index === 3) await switchTo(3, "dashboard");
     const running = await waitFor(`[data-run="43000000-0000-4000-8000-0000000000${index}1"]`);

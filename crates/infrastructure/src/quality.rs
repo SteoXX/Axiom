@@ -93,8 +93,7 @@ pub(super) async fn reserve_repair(
         return Err(Error::Stale);
     }
     let previous: Option<(String, String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT e.run_id,e.problems,e.kind,e.state,d.state FROM repair_events e
-         LEFT JOIN budget_decisions d ON d.id=e.decision WHERE operation=?",
+        "SELECT run_id,problems,kind,state,receipt FROM repair_events WHERE operation=?",
     )
     .bind(operation.to_string())
     .fetch_optional(&mut *db)
@@ -114,26 +113,35 @@ pub(super) async fn reserve_repair(
     }
 
     let mut current = budget(db, run).await?;
-    let (kind, id, result) = if let Some(stop) = prior_stop(db, run, None, &problems).await? {
-        (
-            "denied",
-            Some(stop.id.to_string()),
-            RepairOutcome::Decision(stop),
-        )
+    let result = if let Some(stop) = prior_stop(db, run, None, &problems).await? {
+        RepairOutcome::Decision(stop)
     } else {
         let limits = run_limits(db, run).await?;
         let result = current.reserve(run, &problems, limits.cycles, limits.attempts);
         if let RepairOutcome::Decision(stop) = &result {
             record_stop(db, operation.to_string(), stop).await?;
-            ("denied", Some(stop.id.to_string()), result)
-        } else {
-            ("grant", None, result)
         }
+        result
+    };
+    let (kind, id, receipt) = match &result {
+        RepairOutcome::Decision(stop) => ("denied", Some(stop.id.to_string()), Some(encode(stop)?)),
+        RepairOutcome::Granted { .. } => ("grant", None, None),
+        RepairOutcome::AlreadyGranted { .. } => return Err(Error::Stale),
     };
     sqlx::query(
-        "INSERT INTO repair_events(run_id,operation,problems,kind,decision,state) VALUES(?,?,?,?,?,?)",
-    ).bind(run.to_string()).bind(operation.to_string()).bind(encoded).bind(kind).bind(id)
-        .bind(encode(&current)?).execute(db).await.map_err(storage)?;
+        "INSERT INTO repair_events(run_id,operation,problems,kind,decision,receipt,state)
+         VALUES(?,?,?,?,?,?,?)",
+    )
+    .bind(run.to_string())
+    .bind(operation.to_string())
+    .bind(encoded)
+    .bind(kind)
+    .bind(id)
+    .bind(receipt)
+    .bind(encode(&current)?)
+    .execute(db)
+    .await
+    .map_err(storage)?;
     Ok(result)
 }
 
