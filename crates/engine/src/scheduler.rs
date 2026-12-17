@@ -661,6 +661,11 @@ impl Schedule {
         if self.state != State::Running {
             return Some(Paused);
         }
+        // Legacy leases may reconcile, but a new grant needs the exact
+        // approved scopes even when the provider is currently offline.
+        if self.scope_status(g, task) != ScopeStatus::Verified {
+            return Some(InvalidScope);
+        }
         if task.dependencies.iter().any(|d| {
             !self
                 .tasks
@@ -671,9 +676,6 @@ impl Schedule {
         }
         if !a.provider.controlled && a.provider.capacity == 0 {
             return Some(Unavailable);
-        }
-        if self.scope_status(g, task) == ScopeStatus::Invalid {
-            return Some(InvalidScope);
         }
         if !a.current_grants || !a.provider.permitted {
             return Some(Permission);

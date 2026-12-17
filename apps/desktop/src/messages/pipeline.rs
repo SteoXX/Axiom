@@ -13,8 +13,8 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
             Blocked::Paused => tr("Paused", "In pausa"),
             Blocked::Dependency => tr("Waiting for dependencies", "In attesa di dipendenze"),
             Blocked::InvalidScope => tr(
-                "Saved scope changed. Submit a new request.",
-                "Ambito salvato modificato. Invia una nuova richiesta.",
+                "Cannot verify scope. Submit a new request.",
+                "Ambito non verificabile. Invia una nuova richiesta.",
             ),
             Blocked::Permission => tr("Permission required", "Servono permessi"),
             Blocked::PaidUsage => tr("Billing blocked", "Spesa bloccata"),
@@ -33,8 +33,8 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
             Blocked::Provider => tr("Provider limit", "Limite del provider"),
         },
         TaskState::Active(a) if a.invalid_scope => tr(
-            "Changed scope. Reservation held. Check the original turn in T3 and recover manually.",
-            "Ambito modificato. Prenotazione mantenuta. Controlla il turno originale in T3 e intervieni manualmente.",
+            "Scope changed. Reservation held. Inspect the recorded operation and any T3 turn before manual recovery.",
+            "Ambito modificato. Prenotazione mantenuta. Controlla l’operazione registrata e l’eventuale turno T3 prima del recupero manuale.",
         ),
         TaskState::Active(a) if a.unknown => tr("Outcome unknown", "Esito incerto"),
         TaskState::Active(a) if a.cancel_requested => tr("Stop requested", "Arresto richiesto"),
@@ -162,6 +162,6 @@ fn active_scope_mismatch_explains_manual_recovery() {
     });
     for language in [Language::English, Language::Italian] {
         let message = label(language, state);
-        assert!(message.contains("T3") && message.contains("manual"));
+        assert!(message.contains("T3") && message.contains("manual") && message.contains("oper"));
     }
 }

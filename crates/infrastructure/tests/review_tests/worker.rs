@@ -184,10 +184,12 @@ async fn legacy_grant_holds_the_project_until_the_original_worker_settles() {
 #[tokio::test]
 async fn changed_scope_before_first_grant_needs_a_new_request() {
     check_restored_scopes(ScopeChange::BeforeGrant).await;
+    check_restored_scopes(ScopeChange::MissingApproval).await;
 }
 
 enum ScopeChange {
     BeforeGrant,
+    MissingApproval,
     Narrow(linked::Target),
     Clear,
     Legacy,
@@ -227,7 +229,10 @@ async fn check_restored_scopes(change: ScopeChange) {
         .await
         .unwrap();
     let threads = Threads::default();
-    let launch = if matches!(change, ScopeChange::BeforeGrant) {
+    let launch = if matches!(
+        change,
+        ScopeChange::BeforeGrant | ScopeChange::MissingApproval
+    ) {
         None
     } else {
         let launch = db.reserve(&provider()).await.unwrap().unwrap();
@@ -264,7 +269,10 @@ async fn check_restored_scopes(change: ScopeChange) {
         .bind(approved.input.run.to_string())
     } else {
         let mut task = approved.plan().unwrap().tasks[0].clone();
-        if matches!(change, ScopeChange::Narrow(_) | ScopeChange::BeforeGrant) {
+        if matches!(
+            change,
+            ScopeChange::Narrow(_) | ScopeChange::BeforeGrant | ScopeChange::MissingApproval
+        ) {
             task.scopes[0].read.pop();
             task.scopes[0].write.pop();
             if let ScopeChange::Narrow(target) = change {
@@ -285,6 +293,16 @@ async fn check_restored_scopes(change: ScopeChange) {
     .await
     .unwrap();
     assert_eq!(result.rows_affected(), 1);
+    if matches!(change, ScopeChange::MissingApproval) {
+        sqlx::query(
+            "UPDATE schedules SET state=json_remove(state,'$.approved_scopes')
+             WHERE run_id=? AND sequence=1",
+        )
+        .bind(approved.input.run.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
     connection.close().await.unwrap();
 
     let db = SqliteJournal::open(dir.path()).await.unwrap();
@@ -294,6 +312,12 @@ async fn check_restored_scopes(change: ScopeChange) {
             waiting.tasks[0].state,
             TaskState::Queued(Some(Blocked::InvalidScope))
         );
+        let offline = db
+            .schedule(approved.input.run, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(offline.tasks[0].state, waiting.tasks[0].state);
         assert!(db.reserve(&provider()).await.unwrap().is_none());
         return;
     };
