@@ -65,7 +65,14 @@ def main():
     if not home.is_absolute() or home.resolve() == (Path.home() / ".t3").resolve():
         sys.exit("Set T3CODE_HOME to a dedicated absolute path")
     home.mkdir(exist_ok=True, mode=0o700)
-    if home.is_symlink() or home.stat().st_mode & 0o077 or (home / "userdata/settings.json").exists():
+    if home.is_symlink() or home.stat().st_mode & 0o077:
+        sys.exit("Use a private, uncustomized profile")
+    settings = home / "userdata/settings.json"
+    migration = b'{\n  "projectSettingsFolded": true,\n  "providerDisplayNamesMigrated": true,\n  "idleCompaction": "onReturn"\n}\n'
+    if os.path.lexists(settings) and (
+            not (home / "axiom-worker-policy").is_file() or settings.is_symlink()
+            or not settings.is_file() or settings.stat().st_size != len(migration)
+            or settings.read_bytes() != migration):
         sys.exit("Use a private, uncustomized profile")
     if not t3 or subprocess.check_output([t3, "--version"], text=True).strip() != "t3 v0.1.16":
         sys.exit("Requires T3 Code 0.1.16")

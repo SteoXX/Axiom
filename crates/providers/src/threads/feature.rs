@@ -25,7 +25,8 @@ async fn require_absent(path: &std::path::Path) -> Result<(), Error> {
 }
 
 // The host CLI has no force-root flag. Qualify only an explicit, uncustomized
-// profile. Do not read the user's settings, project database or credentials.
+// profile. Ordinary profiles never open a settings file. A dedicated worker
+// server can create one migration-only file on restart (T3 0.1.16).
 async fn local_defaults(home: &std::path::Path, policy: &str) -> Result<(), Error> {
     let data = home.join("userdata");
     if !home.is_absolute()
@@ -38,7 +39,25 @@ async fn local_defaults(home: &std::path::Path, policy: &str) -> Result<(), Erro
     {
         return Err(Error::ProjectAmbiguous);
     }
-    require_absent(&data.join("settings.json")).await
+    let file = data.join("settings.json");
+    if require_absent(&file).await.is_ok() {
+        return Ok(());
+    }
+    // Only the explicit, process-bound test profile may have this exact
+    // generated default. Never persist or log the contents.
+    const MIGRATION: &str = "{\n  \"projectSettingsFolded\": true,\n  \"providerDisplayNamesMigrated\": true,\n  \"idleCompaction\": \"onReturn\"\n}\n";
+    if cfg!(target_os = "linux")
+        && worker_receipt(home, policy).await.is_ok()
+        && tokio::fs::symlink_metadata(&file)
+            .await
+            .is_ok_and(|m| m.is_file() && m.len() == MIGRATION.len() as u64)
+        && tokio::fs::read(&file)
+            .await
+            .is_ok_and(|b| b == MIGRATION.as_bytes())
+    {
+        return Ok(());
+    }
+    Err(Error::ProjectAmbiguous)
 }
 
 async fn checkout(run: &Run) -> Result<&str, Error> {
@@ -224,6 +243,20 @@ fn worker_slots(receipt: &str, policy: &str) -> Option<u16> {
     slots.parse::<u16>().ok().filter(|n| *n > 0)
 }
 
+async fn worker_receipt(home: &std::path::Path, policy: &str) -> Result<u16, Error> {
+    let receipt = home.join("axiom-worker-policy");
+    let meta = tokio::fs::symlink_metadata(&receipt)
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    if !meta.is_file() || meta.len() > 1024 {
+        return Err(Error::Unavailable);
+    }
+    let saved = tokio::fs::read_to_string(receipt)
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    worker_slots(&saved, policy).ok_or(Error::Unavailable)
+}
+
 impl WorkerCli {
     async fn qualified(&self) -> Result<u16, Error> {
         if !cfg!(target_os = "linux") {
@@ -231,22 +264,12 @@ impl WorkerCli {
         }
         let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
         let home = std::path::Path::new(&home);
-        let receipt = home.join("axiom-worker-policy");
-        let meta = tokio::fs::symlink_metadata(&receipt)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        if !meta.is_file() || meta.len() > 1024 {
-            return Err(Error::Unavailable);
-        }
-        let saved = tokio::fs::read_to_string(receipt)
-            .await
-            .map_err(|_| Error::Unavailable)?;
         let Ok(Reply::Success(policy)) = cli::execute(&self.0.0, &["policy", "show"], None).await
         else {
             return Err(Error::Unavailable);
         };
         local_defaults(home, &policy).await?;
-        worker_slots(&saved, &policy).ok_or(Error::Unavailable)
+        worker_receipt(home, &policy).await
     }
 
     /// The caller has separately authorized the approved plan, its commands
@@ -327,6 +350,25 @@ mod tests {
         )
         .unwrap();
         assert!(local_defaults(root.path(), policy).await.is_err());
+        std::fs::write(
+            root.path().join("axiom-worker-policy"),
+            format!("axiom-single-worker-v2\n2\n{policy}\n"),
+        )
+        .unwrap();
+        assert!(local_defaults(root.path(), policy).await.is_err());
+        #[cfg(target_os = "linux")]
+        {
+            let defaults = serde_json::json!({"projectSettingsFolded":true, "providerDisplayNamesMigrated":true, "idleCompaction":"onReturn"});
+            let text = "{\n  \"projectSettingsFolded\": true,\n  \"providerDisplayNamesMigrated\": true,\n  \"idleCompaction\": \"onReturn\"\n}\n";
+            assert_eq!(serde_json::from_str::<Value>(text).unwrap(), defaults);
+            std::fs::write(data.join("settings.json"), text).unwrap();
+            assert_eq!(local_defaults(root.path(), policy).await, Ok(()));
+            assert!(
+                local_defaults(root.path(), &policy.replace("now", "later"))
+                    .await
+                    .is_err()
+            );
+        }
     }
 
     #[test]
