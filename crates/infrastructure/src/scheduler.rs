@@ -142,8 +142,8 @@ async fn held(db: &mut SqliteConnection) -> Result<Vec<Launch>, Error> {
         let run = RunId::parse(&row).map_err(storage)?;
         let (s, g) = load(db, run).await?.ok_or(Error::Storage)?;
         for t in &s.tasks {
-            if let TaskState::Active(lease) = t.state {
-                list.push(s.launch(&g, t, lease)?);
+            if matches!(t.state, TaskState::Active(_)) {
+                list.push(s.reservation(&g, t)?);
             }
         }
     }
@@ -404,7 +404,10 @@ impl SqliteJournal {
                 .await
                 .map_err(storage)?;
         let run = RunId::parse(&run.ok_or(Error::Stale)?).map_err(storage)?;
-        let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
+        let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
+        if !g.has_local_bindings() {
+            return Err(Error::Invalid);
+        }
         let before = schedule.tasks.clone();
         schedule.observe(operation, observation)?;
         if before != schedule.tasks {
@@ -511,7 +514,11 @@ async fn fence(
         return Ok(false);
     };
     let run = RunId::parse(&id).map_err(storage)?;
-    let (mut schedule, _) = load(db, run).await?.ok_or(Error::Storage)?;
+    let (mut schedule, g) = load(db, run).await?.ok_or(Error::Storage)?;
+    if !g.has_local_bindings() {
+        // Absence of a local worker cannot settle an unsupported operation.
+        return Ok(false);
+    }
     schedule.observe(
         operation,
         if cancelled {

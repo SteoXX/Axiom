@@ -214,7 +214,7 @@ impl Plan {
 impl Generation {
     /// Recheck the route after loading a reviewed plan. A local registration
     /// alone cannot authorize a linked task, or vice versa.
-    pub(crate) fn local_targets_only(&self) -> bool {
+    pub fn has_local_bindings(&self) -> bool {
         let (Some(workspace), Some(plan)) = (&self.workspace, self.plan()) else {
             return false;
         };

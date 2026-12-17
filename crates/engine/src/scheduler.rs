@@ -170,7 +170,7 @@ impl Launch {
     }
 
     pub fn may_start(&self) -> bool {
-        self.start == Some(self.lease.operation)
+        self.start == Some(self.lease.operation) && self.generation.has_local_bindings()
     }
 }
 
@@ -438,7 +438,7 @@ impl Schedule {
         {
             return Err(Error::Unapproved);
         }
-        if !g.local_targets_only() {
+        if !g.has_local_bindings() {
             return Err(Error::Invalid);
         }
         plan.validate(&g.input).map_err(|_| Error::Invalid)?;
@@ -638,13 +638,18 @@ impl Schedule {
         }
         // A restored queue must not turn a linked target into a local lease,
         // even when the local provider is ready and the catalog still matches.
-        let local = g.local_targets_only();
+        let local = g.has_local_bindings();
         for (i, task) in tasks.iter().enumerate() {
             let t = &self.tasks[i];
             if task.id != t.id {
                 return Err(Error::Storage);
             }
-            if matches!(t.state, TaskState::Queued(_)) {
+            if let TaskState::Active(mut lease) = t.state
+                && !local
+            {
+                lease.unknown = true;
+                self.tasks[i].state = TaskState::Active(lease);
+            } else if matches!(t.state, TaskState::Queued(_)) {
                 self.tasks[i].state = TaskState::Queued(if local {
                     self.blocked(t, task, admission)
                 } else {
@@ -674,9 +679,25 @@ impl Schedule {
     }
 
     pub fn launch(&self, g: &Generation, t: &ScheduledTask, lease: Lease) -> Result<Launch, Error> {
-        if !g.local_targets_only() {
+        if !g.has_local_bindings() {
             return Err(Error::Invalid);
         }
+        Self::snapshot(g, t, lease)
+    }
+
+    /// Retain the original charge and resource conflicts even if the route
+    /// can no longer be inspected. This snapshot never grants a start.
+    pub fn reservation(&self, g: &Generation, t: &ScheduledTask) -> Result<Launch, Error> {
+        let TaskState::Active(mut lease) = t.state else {
+            return Err(Error::Stale);
+        };
+        if !g.has_local_bindings() {
+            lease.unknown = true;
+        }
+        Self::snapshot(g, t, lease)
+    }
+
+    fn snapshot(g: &Generation, t: &ScheduledTask, lease: Lease) -> Result<Launch, Error> {
         let task = g
             .plan()
             .and_then(|p| p.tasks.iter().find(|item| item.id == t.id))

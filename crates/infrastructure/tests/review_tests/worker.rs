@@ -76,6 +76,7 @@ struct Threads {
     status: Cell<AgentStatus>,
     lose_receipt: bool,
     launches: Cell<usize>,
+    lookups: Cell<usize>,
     qualification_error: Option<ProviderError>,
     preflight_error: Option<ProviderError>,
     lookup_error: Cell<Option<ProviderError>>,
@@ -90,6 +91,7 @@ impl Default for Threads {
             status: Cell::new(AgentStatus::Running),
             lose_receipt: false,
             launches: Cell::new(0),
+            lookups: Cell::new(0),
             qualification_error: None,
             preflight_error: None,
             lookup_error: Cell::new(None),
@@ -147,6 +149,7 @@ impl FeatureThreads for &Threads {
     }
 
     async fn find(&self, run: &Run) -> Result<Option<feature::Binding>, ProviderError> {
+        self.lookups.set(self.lookups.get() + 1);
         assert_eq!(self.path.borrow().as_ref(), Some(&run.path));
         if let Some(error) = self.lookup_error.get() {
             return Err(error);
@@ -253,6 +256,122 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
         TaskState::Failed
     );
     assert_eq!(db.worker_run(operation).await.unwrap().unwrap(), saved);
+}
+
+#[tokio::test]
+async fn restored_linked_lease_stays_unknown_without_blocking_a_healthy_project() {
+    use super::scheduler::{graph, project, view};
+    use axiom_engine::scheduler::{Error as ScheduleError, Provider};
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    for started in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, a, request) = setup(dir.path()).await;
+        let db = &p.journal;
+        let b = project(dir.path(), db, "Other").await;
+        for pr in [&a, &b] {
+            let Target::Local(source) = &pr.repositories[0].registration.target else {
+                unreachable!()
+            };
+            git(source, &["commit", "--allow-empty", "-m", "base"]);
+            let g = graph(&p, pr, &request, &["src"]).await;
+            db.enqueue(RequestId::new(), &g, Default::default(), false)
+                .await
+                .unwrap();
+        }
+        let root = axiom_infrastructure::worktree_root(dir.path())
+            .await
+            .unwrap();
+        let launch = db.reserve(&provider()).await.unwrap().unwrap();
+        assert_eq!(launch.task.project, a.id);
+        let op = launch.lease.operation;
+        let threads = Threads::default();
+        if started {
+            assert_eq!(
+                drive(db, &launch, &threads, Step::Start(&root)).await,
+                Ok(Observation::Running)
+            );
+            assert!(!db.active().await.unwrap()[0].lease.unknown);
+        }
+        let before = db.worker_run(op).await.unwrap();
+        let lookups = threads.lookups.get();
+        p.journal.close().await;
+
+        // A saved plan may be unreadable by the local worker even though
+        // the original reservation still owns its slots and resources.
+        let mut g = launch.generation.clone();
+        let workspace = g.workspace.as_mut().unwrap();
+        if started {
+            workspace.plan.as_mut().unwrap().tasks[0].target = linked::Target::Linked(None);
+        } else {
+            workspace.registrations[0].id = axiom_engine::ids::RepositoryId::new();
+        }
+        let mut conn = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE planning SET state=? WHERE run_id=? AND sequence=?")
+            .bind(serde_json::to_string(&g).unwrap())
+            .bind(g.input.run.to_string())
+            .bind(g.sequence)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let held = db.active().await.unwrap().pop().unwrap();
+        assert_eq!(held.lease.operation, op);
+        assert!(held.lease.unknown && !held.may_start());
+        assert_eq!(
+            view(&db, &g).await.tasks[0].state,
+            TaskState::Active(held.lease)
+        );
+        assert!(db.catalog().await.unwrap().busy(a.id));
+        assert!(!db.recover_prelaunch(RequestId::new(), op).await.unwrap());
+        assert_eq!(
+            db.observe(op, Observation::Succeeded).await,
+            Err(ScheduleError::Invalid)
+        );
+        assert_eq!(
+            drive(&db, &held, &threads, Step::Inspect).await,
+            Err(feature::Error::InvalidInput)
+        );
+        assert_eq!(
+            drive(&db, &launch, &threads, Step::Start(&root)).await,
+            Err(feature::Error::InvalidInput)
+        );
+        assert_eq!(db.worker_run(op).await.unwrap(), before);
+        assert_eq!(threads.lookups.get(), lookups);
+        assert_eq!(threads.launches.get(), usize::from(started));
+
+        assert!(db.reserve(&Provider::local(1)).await.unwrap().is_none());
+        let next = db.reserve(&Provider::local(2)).await.unwrap().unwrap();
+        assert!(next.may_start());
+        assert_eq!(next.task.project, b.id);
+        let other = Threads::default();
+        assert_eq!(
+            drive(&db, &next, &other, Step::Start(&root)).await,
+            Ok(Observation::Running)
+        );
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let recovered = db
+            .active()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|l| l.lease.operation == next.lease.operation)
+            .unwrap();
+        assert!(!recovered.may_start());
+        assert_eq!(
+            drive(&db, &recovered, &other, Step::Inspect).await,
+            Ok(Observation::Running)
+        );
+        assert_eq!(other.launches.get(), 1);
+        assert_eq!(db.active().await.unwrap().len(), 2);
+    }
 }
 
 #[tokio::test]

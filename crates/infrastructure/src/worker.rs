@@ -201,6 +201,9 @@ pub async fn drive(
         .into_iter()
         .find(|l| l.lease.operation == launch.lease.operation)
         .ok_or(Error::Stale)?;
+    if !saved.generation.has_local_bindings() {
+        return Err(Error::InvalidInput);
+    }
     if saved.generation != launch.generation
         || saved.task != launch.task
         || saved.requirements != launch.requirements

@@ -4,7 +4,7 @@
 
 ## Automatic dispatch is disabled
 
-[Issue #48](https://github.com/SteoXX/Axiom/issues/48) remains open. On T3 Code 0.1.16 even a reachable link with full access allows only inspection in Axiom. Selecting an ID does not schedule a task. The [scheduler](../crates/engine/src/scheduler.rs) checks task targets, repository grants and catalog registrations before enqueue, when reading the queue and when reconstructing a launch. A saved graph with a linked target cannot obtain a local lease.
+[Issue #48](https://github.com/SteoXX/Axiom/issues/48) remains open. On T3 Code 0.1.16 even a reachable link with full access allows only inspection in Axiom. Selecting an ID does not schedule a task. The [scheduler](../crates/engine/src/scheduler.rs) checks task targets, repository grants and catalog registrations before enqueue, when reading the queue and when reconstructing a launch. A saved graph with a linked target cannot obtain a local lease. If the saved bindings of an active operation no longer match, Axiom keeps its outcome unknown and its slots and resources reserved. It cannot inspect that operation locally or infer completion from a missing local worker. Other projects can still use available capacity.
 
 The following findings come from the public 0.1.16 source and CLI help. No Axiom-initiated two-machine run has been verified.
 
@@ -79,7 +79,7 @@ A previously accepted command can run on a powered target after Axiom exits or d
 
 ## Reproduce the offline controls
 
-Run `cargo test --locked -p axiom-infrastructure --test planning linked_routes` for fresh and restored schedules. Expect zero attempts, operations or active leases for a linked task, a linked repository grant, a linked catalog registration or mismatched repository IDs. Restore the original local graph and expect its first reservation.
+Run `cargo test --locked -p axiom-infrastructure --test planning linked_routes` for fresh and restored schedules. Expect zero attempts, operations or active leases for a linked task, a linked repository grant, a linked catalog registration or mismatched repository IDs. Restore the original local graph and expect its first reservation. Run `cargo test --locked -p axiom-infrastructure --test planning restored_linked_lease` for an existing reservation and a running synthetic worker. Reopening with unsupported bindings must preserve the reservation, skip provider calls for that operation and allow an unrelated project to run and reconnect.
 
 Run `cargo test --locked -p axiom-providers linked`, `cargo test --locked -p axiom-desktop` and the [desktop smoke test](TESTING.md#native-ci). The [synthetic transcript](../crates/providers/tests/fixtures/links-0.1.16.json) permits only version, help, nil-project server check and link listing. An unexpected command fails the test. The direct case exercises the shared local adapter gate. Concrete direct providers await M9.
 
