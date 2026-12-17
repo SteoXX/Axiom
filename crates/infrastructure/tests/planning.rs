@@ -20,6 +20,7 @@ fn binding() -> Binding {
 #[derive(Default)]
 struct Fixture {
     launches: Cell<usize>,
+    last_model: Cell<Option<Model>>,
     lose_receipt: bool,
     rejected: Option<Result<bool, ProviderError>>,
     launched: Option<tokio::sync::Notify>,
@@ -32,7 +33,8 @@ impl PlanningThreads for Fixture {
         Ok(())
     }
 
-    async fn launch(&self, _: &Generation) -> Result<Binding, ProviderError> {
+    async fn launch(&self, g: &Generation) -> Result<Binding, ProviderError> {
+        self.last_model.set(Some(g.model));
         self.launches.set(self.launches.get() + 1);
         if let Some(notify) = &self.launched {
             notify.notify_one();
@@ -512,7 +514,7 @@ mod review_tests {
         let db = &p.journal;
         let frozen = db.settings(project.id).await.unwrap().effective().unwrap();
         let running = p
-            .request(&project, req, Model::SolMedium, frozen.clone())
+            .request(&project, req, Model::SolHigh, frozen.clone())
             .await
             .unwrap();
         let task = task(&running, "filter", &[]);
@@ -540,11 +542,21 @@ mod review_tests {
         )
         .await
         .unwrap();
+        assert_eq!(p.threads.last_model.get(), Some(Model::SolHigh));
+        p.journal.close().await;
+        let p = Planner {
+            journal: SqliteJournal::open(dir.path()).await.unwrap(),
+            threads: p.threads,
+        };
+        let db = &p.journal;
         let answered = db.generation(ctx.run).await.unwrap().unwrap();
+        assert_eq!(answered.model, Model::SolHigh);
         assert_eq!(p.threads.launches.get(), 1);
         let resumed = p.continue_after_answer(&answered).await.unwrap();
         assert_eq!(p.continue_after_answer(&answered).await, Err(Error::Stale));
         assert_eq!(p.threads.launches.get(), 2);
+        assert_eq!(p.threads.last_model.get(), Some(Model::SolHigh));
+        assert_eq!(resumed.model, Model::SolHigh);
         assert_eq!(resumed.id, g.id);
         assert_eq!(resumed.revision.0.get(), 2);
         assert_eq!(resumed.input, g.input);

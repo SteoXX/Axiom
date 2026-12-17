@@ -12,15 +12,17 @@ async fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [profile, project, path, action, model] = args.as_slice() else {
         return Err(
-            "Usage: plan ABSOLUTE_PROFILE T3_PROJECT_UUID INPUT_JSON start|inspect|read sol|astra"
+            "Usage: plan ABSOLUTE_PROFILE T3_PROJECT_UUID INPUT_JSON start|inspect|read sol-high (inspect/read also accept sol or astra)"
                 .into(),
         );
     };
     let project = ProjectId::parse(project).map_err(|_| "invalid T3 project")?;
     let model = match model.as_str() {
+        "sol-high" => Model::SolHigh,
+        _ if action == "start" => return Err("live planning requires sol-high".into()),
         "sol" => Model::SolMedium,
         "astra" => Model::AstraHigh,
-        _ => return Err("select sol or astra".into()),
+        _ => return Err("select sol-high, sol or astra".into()),
     };
     let bytes = tokio::fs::read(path)
         .await

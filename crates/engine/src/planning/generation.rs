@@ -10,6 +10,8 @@ use crate::{
 pub enum Model {
     #[serde(rename = "local/t3@0.1.16/codex/gpt-6.2-sol/medium")]
     SolMedium,
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-6.2-sol/high")]
+    SolHigh,
     #[serde(rename = "local/t3@0.1.16/codex/gpt-6.3-astra/high")]
     AstraHigh,
 }

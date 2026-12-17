@@ -13,6 +13,12 @@ Start from the issue criteria, [quality policy](../../../docs/QUALITY.md) and [t
 4. For a finding, report impact, location, reproduction, expected outcome and confidence. Deduplicate against previous reports. Flag stale evidence separately. Avoid cosmetic churn.
 5. Check whether the candidate changed during testing. If so, invalidate affected results. Respect the configured review budget and ask for a decision on unresolved blockers.
 
+## Live model budget
+
+Developing Axiom may use GPT-6.3 Astra High or Extra High. From M6 onward, live Axiom qualification including T3 requires GPT-6.2 Sol High for planning and GPT-6.2 Sol Medium for implementation, fixes and independent review. Do not change ordinary preferences or historical records. Stop on an unsupported route or mismatched selection. No fallback to Astra, a paid API or another effort.
+
+For M6 use [one shared ledger](../../../docs/TESTING.md#live-qualification-budget) and at most five live AI turns in total. Count every start including continuations and uncertain launches. Reuse the required integrated scenario. No benchmark or extra turns. Use offline fixtures for CI, fault injection, retries and stress. Report requested and observed model and effort, session and turn counts, missing provider attestations and unknown usage explicitly.
+
 ## Handoff
 
 Provide a short table with criterion, status, evidence and limitation. Use pass, fail, blocked or untested. Include the current SHA, test commands, platform and provider version when relevant. Give a clear readiness recommendation. Do not merge or publish solely because checks passed.

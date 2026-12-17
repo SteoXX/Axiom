@@ -1,0 +1,117 @@
+"""Offline harness. All launches terminate in a disposable recording executable."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from uuid import uuid4
+
+GATE = Path(__file__).with_name("qualify_t3.py").resolve()
+POLICY = "The running server (pid 123, started today) runs without a policy, as installed."
+PROJECT = str(uuid4())
+THREAD = "mcp:" + str(uuid4())
+
+
+def start(role="plan", effort="high", model="gpt-6.2-sol", provider="codex"):
+    title = f"Axiom {role} {uuid4()}" + (" v1" if role == "plan" else "")
+    return ["thread", "start", PROJECT, "-", "--provider", provider, "--model", model,
+            "--option", f"reasoningEffort={effort}", "--title", title, "--json"]
+
+
+class Gate(unittest.TestCase):
+    def setUp(self):
+        dir_ = tempfile.TemporaryDirectory()
+        self.addCleanup(dir_.cleanup)
+        self.root = Path(dir_.name)
+        self.ledger = self.root / "turns"
+        t3 = self.root / "fake t3"
+        self.env = dict(os.environ, AXIOM_M6_T3=str(t3), AXIOM_M6_LEDGER=str(self.ledger),
+                        T3CODE_HOME=str(self.root))
+        t3.write_text("""#!/bin/sh
+set -eu
+case "$1" in
+    --version) echo 't3 v0.1.16' ;;
+    policy) cat policy ;;
+    thread) case "$2" in
+        start) cat >/dev/null; echo start >> launches; exit "${FAIL:-0}" ;;
+        show) cat show ;;
+        configure) [ "$#" = 4 ] && [ "$4" = --json ] && cat selection ;;
+        *) exit 5 ;;
+    esac ;;
+    *) exit 5 ;;
+esac
+""")
+        t3.chmod(0o700)
+        (self.root / "policy").write_text(POLICY)
+        (self.root / "axiom-worker-policy").write_text("axiom-single-worker-v2\n2\n" + POLICY + "\n")
+        (self.root / "launches").touch()
+        self.assertEqual(self.invoke(["init"]).returncode, 0)
+
+    def invoke(self, args):
+        return subprocess.run([GATE, *args], env=self.env, cwd=self.root, capture_output=True,
+                              input="private-marker", text=True, timeout=10)
+
+    def test_only_exact_test_routes_reach_the_provider(self):
+        valid = start()
+        for args in [start(model="gpt-6.3-astra"), start(effort="medium"), start("feature"),
+                     start("review"), start("unknown"), start(provider="api"),
+                     valid + ["--option", "reasoningEffort=low"], ["thread", "send", THREAD, "-", "--json"],
+                     ["thread", "configure", THREAD, "--provider", "codex", "--model", "other"]]:
+            self.assertNotEqual(self.invoke(args).returncode, 0)
+        self.assertFalse((self.root / "launches").read_text())
+        self.assertEqual(self.invoke(valid).returncode, 0)
+        self.assertEqual(self.invoke(start("review", "medium")).returncode, 0)
+        self.assertEqual(self.invoke(start("feature", "medium")).returncode, 0)
+        log = self.ledger.read_text()
+        self.assertIn("1 plan gpt-6.2-sol high", log)
+        self.assertIn("2 review gpt-6.2-sol medium", log)
+        self.assertIn("3 feature gpt-6.2-sol medium", log)
+        self.assertNotIn("private-marker", log)
+        self.assertNotIn(PROJECT, log)
+
+    def test_lost_receipt_and_parallel_starts_cannot_reset_or_exceed_the_cap(self):
+        self.env["FAIL"] = "1"
+        first = start()
+        self.assertNotEqual(self.invoke(first).returncode, 0)
+        self.env.pop("FAIL")
+        self.assertNotEqual(self.invoke(first).returncode, 0)
+        self.assertNotEqual(self.invoke(["init"]).returncode, 0)
+        with ThreadPoolExecutor(8) as pool:
+            outcomes = list(pool.map(self.invoke, [start("feature", "medium") for _ in range(8)]))
+        self.assertEqual(sum(r.returncode == 0 for r in outcomes), 4)
+        self.assertEqual((self.root / "launches").read_text().splitlines(), ["start"] * 5)
+
+    def test_missing_or_damaged_ledger_and_replaced_worker_refuse_dispatch(self):
+        policy = self.root / "policy"
+        policy.write_text("changed")
+        self.assertNotEqual(self.invoke(start()).returncode, 0)
+        policy.write_text(POLICY)
+        self.ledger.write_text(self.ledger.read_text() + "incomplete")
+        self.assertNotEqual(self.invoke(start()).returncode, 0)
+        self.ledger.unlink()
+        self.assertNotEqual(self.invoke(start()).returncode, 0)
+        self.assertFalse((self.root / "launches").read_text())
+
+    def test_show_requires_matching_model_and_one_configured_effort(self):
+        args = ["thread", "show", THREAD, "--messages", "100", "--json"]
+        report = {"thread": {"threadId": THREAD, "providerInstanceId": "codex",
+                             "title": start("feature", "medium")[-2], "model": "gpt-6.2-sol"}}
+        (self.root / "show").write_text(json.dumps(report))
+        selection = {"instanceId": "codex", "model": "gpt-6.2-sol",
+                     "options": [{"id": "reasoningEffort", "value": "medium"}]}
+        path = self.root / "selection"
+        path.write_text(json.dumps(selection))
+        self.assertEqual(json.loads(self.invoke(args).stdout), report)
+        for override in [{"instanceId": "other"}, {"model": "gpt-6.3-astra"}, {"options": []},
+                         {"options": [{"id": "reasoningEffort", "value": "high"}]}]:
+            path.write_text(json.dumps(selection | override))
+            result = self.invoke(args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+        self.assertEqual(self.ledger.read_text(), "axiom-m6-v1\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

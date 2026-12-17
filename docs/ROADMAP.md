@@ -82,6 +82,7 @@ Apply configurable review limits, verify findings and authorize delivery against
 
 | Issue | Deliverable | Depends on |
 | --- | --- | --- |
+| [#62](https://github.com/SteoXX/Axiom/issues/62) | Add Sol High planning and enforce the live qualification budget | Before live M6 tests |
 | [#19](https://github.com/SteoXX/Axiom/issues/19) | Implement the configurable automation and quality policy | [#17](https://github.com/SteoXX/Axiom/issues/17) |
 | [#20](https://github.com/SteoXX/Axiom/issues/20) | Review an immutable candidate and deduplicate findings | [#19](https://github.com/SteoXX/Axiom/issues/19) |
 | [#21](https://github.com/SteoXX/Axiom/issues/21) | Gate PR updates and merges on current evidence | [#20](https://github.com/SteoXX/Axiom/issues/20) |

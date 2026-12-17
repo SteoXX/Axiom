@@ -40,6 +40,12 @@ The live checks below used Ubuntu x64 with npm `t3@0.1.16` and an isolated profi
 | Provider readiness | Unverified with and without a server | This CLI exposes no provider health check. Verify the provider in T3 Code |
 | Stop, resume, usage, linked execution | Unsupported by this adapter and rejected before dispatch | For live in-thread delegation see [linked evidence](LINKED.md). Linked work requires connected T3 under [ADR 002](adr/002-t3-only-remote.md) and [#6](https://github.com/SteoXX/Axiom/issues/6) |
 
+## Planning selection
+
+The desktop offers local Codex planning on `gpt-6.2-sol` with Medium or High effort and `gpt-6.3-astra` with High effort. New drafts still start at Sol Medium. The [planning journal](adr/009-planning.md) stores the explicit pair. An answer retains that pair through restart and an authorized continuation. The projected worker remains Sol Medium. The [qualification budget](TESTING.md#live-qualification-budget) applies only to tests.
+
+For Sol High, preflight also requires JSON support for `thread configure`. On inspection the [adapter](../crates/providers/src/threads/planning.rs) checks the original project, title, thread, turn, request, provider and model. T3 0.1.16 omits effort from `thread show`. A separate `thread configure THREAD --json` with no selection flags reads the current selection. Require instance `codex`, model `gpt-6.2-sol` and exactly one `reasoningEffort` option set to `high`. Missing or contradictory data leaves the operation unresolved. This confirms T3 configuration only. Provider execution, usage, quota and billing can remain unverified. Earlier profiles retain their original inspection requirements.
+
 ## Local clarification
 
 The [desktop](../apps/desktop/src/canvas.rs) supports one active local clarification per profile. Use the [public host CLI](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/outside-agents.md#host-scripts-t3-thread) on the computer running T3. The desktop requires version 0.1.16, a reachable server and JSON controls for list, start, show and send.
