@@ -156,6 +156,35 @@ if (Array.from(shell.querySelectorAll(".catalog-repo code")).map(e => e.textCont
 (await waitFor("#catalog-confirm:enabled")).click();
 await waitFor("#catalog-new[aria-pressed=true]:enabled");
 
+// Only the visible question owns the draft. Changing language keeps it,
+// while switching questions must detach both the text and the submit action.
+(await waitFor("#inbox:enabled")).click();
+const answer = await waitFor("#decision-answer:enabled");
+answer.value = "Only for question one";
+answer.dispatchEvent(new Event("input", { bubbles: true }));
+await waitFor("#save-answer:enabled");
+languageButton.click();
+await verifyMetadata(nextLanguage);
+if ((await waitFor("#decision-answer")).value !== answer.value) {
+    throw new Error("Language switch cleared the pending answer");
+}
+(await waitFor(".inbox-item:nth-child(2)")).click();
+await waitFor('.inbox-item:nth-child(2)[aria-pressed="true"]');
+const secondAnswer = await waitFor("#decision-answer:enabled");
+if (secondAnswer.value !== "" || !shell.querySelector("#save-answer").disabled) {
+    throw new Error("The new question inherited a previous answer");
+}
+secondAnswer.value = "Only for question two";
+secondAnswer.dispatchEvent(new Event("input", { bubbles: true }));
+(await waitFor("#save-answer:enabled")).click();
+await waitFor(".inbox-saved");
+await waitFor("#decision-answer:enabled");
+if (shell.querySelectorAll(".inbox-item").length !== 1 ||
+    !shell.querySelector(".inbox-detail h2").textContent.includes("Question 1?") ||
+    !shell.querySelector("#save-answer").disabled) {
+    throw new Error("An answer affected an unrelated question");
+}
+
 // Linked mode stays selected on failure and exposes no local action.
 (await waitFor("#linked:enabled")).click();
 (await waitFor("#check-links")).click();
@@ -169,4 +198,4 @@ for (const language of [nextLanguage, initialLanguage]) {
         throw new Error("Missing CLI did not leave the linked view unavailable");
     }
 }
-return `${width}x${height}, Axiom, T3 setup, offline projects, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
+return `${width}x${height}, Axiom, T3 setup, offline projects and inbox, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
