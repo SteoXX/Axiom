@@ -4,7 +4,10 @@ use axiom_engine::{
     feature,
     ids::RunId,
 };
-use axiom_infrastructure::{SqliteJournal, catalog::inspect_checkout};
+use axiom_infrastructure::{
+    SqliteJournal,
+    catalog::{checkout_status, inspect_checkout},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -413,4 +416,61 @@ async fn local_changes_remain_visible_when_git_hides_untracked_files() {
     assert!(!inspect_checkout(&target).await.unwrap().dirty);
     fs::write(dir.path().join("notes"), "unsaved work").unwrap();
     assert!(inspect_checkout(&target).await.unwrap().dirty);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn readable_checkout_with_inaccessible_git_metadata_reports_permission() {
+    use axiom_infrastructure::catalog::CheckoutIssue;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = repo(tmp.path(), "accessible");
+    let marker = path.join(".git");
+    let permissions = fs::metadata(&marker).unwrap().permissions();
+    let target = Target::Local(path.clone());
+    assert!(checkout_status(&target).await.is_ok());
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0)).unwrap();
+    let denied =
+        fs::read_dir(&marker).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let status = checkout_status(&target).await;
+    fs::set_permissions(&marker, permissions).unwrap();
+    // Privileged users can still read a mode-000 directory.
+    if denied {
+        assert_eq!(status, Err(CheckoutIssue::Permission));
+    }
+    assert!(checkout_status(&target).await.is_ok());
+}
+
+#[tokio::test]
+async fn status_supports_a_git_worktree_file_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = repo(tmp.path(), "source");
+    git(
+        &path,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "seed",
+        ],
+    );
+    let sibling = tmp.path().join("sibling");
+    git(
+        &path,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            sibling.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    assert!(sibling.join(".git").is_file());
+    let checkout = checkout_status(&Target::Local(sibling)).await.unwrap();
+    assert!(checkout.branch.is_none());
+    assert!(!checkout.dirty);
 }

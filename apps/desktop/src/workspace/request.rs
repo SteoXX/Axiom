@@ -27,6 +27,18 @@ impl RequestDraft {
     }
 }
 
+fn repository_label(target: &Target, repositories: &[Repository]) -> String {
+    if let Target::Local(path) = target
+        && let Some(name) = path.file_name()
+        && !repositories.iter().any(|other| {
+            matches!(&other.registration.target, Target::Local(p) if p != path && p.file_name() == Some(name))
+        })
+    {
+        return name.to_string_lossy().into_owned();
+    }
+    location(target)
+}
+
 #[component]
 pub(super) fn NewRequest(
     project: Project,
@@ -93,7 +105,7 @@ pub(super) fn NewRequest(
                                         input { r#type: "checkbox", checked: text.repositories.contains(&id), disabled: archived,
                                             onchange: move |e| draft.write().include(id, e.checked()) }
                                         span {
-                                            strong { "{location(&reg.target)}" }
+                                            strong { title: "{location(&reg.target)}", "{repository_label(&reg.target, &project.repositories)}" }
                                             if matches!(reg.target, Target::T3(_)) {
                                                 small { "{copy.linked} · {language.catalog().reference_only}" }
                                             } else {
@@ -119,6 +131,33 @@ pub(super) fn NewRequest(
 mod tests {
     use super::*;
     use axiom_engine::catalog::Registration;
+
+    #[test]
+    fn short_local_labels_keep_duplicate_names_and_linked_references_unambiguous() {
+        let local = |path: &str| Repository {
+            id: RepositoryId::new(),
+            registration: Registration {
+                target: Target::Local(path.into()),
+                base: "main".into(),
+                checks: vec!["cargo test".into()],
+            },
+        };
+        let repos = [local("a/api"), local("b/api"), local("c/web")];
+        for repo in &repos[..2] {
+            assert_eq!(
+                repository_label(&repo.registration.target, &repos),
+                location(&repo.registration.target)
+            );
+        }
+        assert_eq!(
+            repository_label(&repos[2].registration.target, &repos),
+            "web"
+        );
+        assert_eq!(
+            repository_label(&Target::T3("link/web".into()), &repos),
+            "link/web"
+        );
+    }
 
     #[test]
     fn changed_and_detached_registrations_need_fresh_selection() {

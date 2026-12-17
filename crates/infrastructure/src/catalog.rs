@@ -250,9 +250,20 @@ pub async fn checkout_status(target: &Target) -> Result<Checkout, CheckoutIssue>
         return Err(CheckoutIssue::Unavailable);
     };
     let _ = tokio::fs::read_dir(root).await.map_err(access_issue)?;
-    tokio::fs::metadata(root.join(".git"))
-        .await
-        .map_err(access_issue)?;
+    // Stat alone succeeds on an unreadable directory. Also check access
+    // to the metadata itself, including Git's file marker for worktrees.
+    let marker = root.join(".git");
+    let metadata = tokio::fs::metadata(&marker).await.map_err(access_issue)?;
+    if metadata.is_dir() {
+        let _ = tokio::fs::read_dir(&marker).await.map_err(access_issue)?;
+        tokio::fs::metadata(marker.join("HEAD"))
+            .await
+            .map_err(access_issue)?;
+    } else if metadata.is_file() {
+        tokio::fs::File::open(&marker).await.map_err(access_issue)?;
+    } else {
+        return Err(CheckoutIssue::Unavailable);
+    }
     inspect_checkout(target)
         .await
         .map_err(|_| CheckoutIssue::Unavailable)
