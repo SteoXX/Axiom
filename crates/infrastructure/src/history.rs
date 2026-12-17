@@ -226,7 +226,16 @@ pub(super) async fn within_capacity(
         .map_err(storage)
 }
 
-pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Budget, Error> {
+pub(super) struct RunLimits {
+    owner: Option<String>,
+    global: u16,
+    project: u16,
+    depth: u16,
+    pub attempts: u16,
+    pub cycles: u16,
+}
+
+pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<RunLimits, Error> {
     use axiom_engine::settings::{EffectiveSettings, Limit, Settings};
     let (owner, snapshot): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT project_id,settings FROM runs JOIN requests USING(request_id) WHERE run_id=?",
@@ -272,6 +281,35 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
             _ => return Err(Error::Storage),
         }
     }
+    let limit = |key| -> Result<u16, Error> {
+        let saved = frozen.limits.get(&key).ok_or(Error::Storage)?.value;
+        let mut cap = current.hard_ceiling(key);
+        if key == Limit::GlobalAgents
+            && let Some(&global) = current.user.limits.get(&key)
+        {
+            cap = cap.min(global);
+        }
+        // The global limit is enforced separately. Applying it to both
+        // project preferences here can hide a later project tightening.
+        let now = current.inherited_limit(key);
+        if now < inherited.inherited_limit(key) {
+            cap = cap.min(now);
+        }
+        Ok(saved.min(cap))
+    };
+    Ok(RunLimits {
+        owner,
+        global: limit(Limit::GlobalAgents)?,
+        project: limit(Limit::ProjectAgents)?,
+        depth: limit(Limit::Depth)?,
+        attempts: limit(Limit::Attempts)?,
+        cycles: limit(Limit::RepairCycles)?,
+    })
+}
+
+pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Budget, Error> {
+    let limits = run_limits(db, run).await?;
+    let owner = limits.owner;
     // T3 may continue background work while asking a native question or
     // resume it outside this process. Keep that reservation until observed.
     // Local plan questions follow a completed turn and need no active slot.
@@ -321,36 +359,20 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
     .fetch_one(db)
     .await
     .map_err(storage)?;
-    let limit = |key| -> Result<u16, Error> {
-        let saved = frozen.limits.get(&key).ok_or(Error::Storage)?.value;
-        let mut cap = current.hard_ceiling(key);
-        if key == Limit::GlobalAgents
-            && let Some(&global) = current.user.limits.get(&key)
-        {
-            cap = cap.min(global);
-        }
-        // The global limit is enforced separately. Applying it to both
-        // project preferences here can hide a later project tightening.
-        let now = current.inherited_limit(key);
-        if now < inherited.inherited_limit(key) {
-            cap = cap.min(now);
-        }
-        Ok(saved.min(cap))
-    };
     Ok(Budget {
         global: global + scheduled,
         running_turns,
         running_project_turns,
         project: local + project_slots,
-        global_limit: limit(Limit::GlobalAgents)?,
+        global_limit: limits.global,
         provider_limit: provider
             .map(u16::try_from)
             .transpose()
             .map_err(storage)?
             .unwrap_or(u16::MAX),
-        project_limit: limit(Limit::ProjectAgents)?,
-        attempts: limit(Limit::Attempts)?,
-        depth: limit(Limit::Depth)?,
+        project_limit: limits.project,
+        attempts: limits.attempts,
+        depth: limits.depth,
     })
 }
 

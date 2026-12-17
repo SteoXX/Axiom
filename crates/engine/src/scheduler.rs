@@ -249,6 +249,13 @@ pub struct ScheduledTask {
     pub state: TaskState,
 }
 
+impl ScheduledTask {
+    /// An initial launch is free of the retry gate, even under a zero budget.
+    pub fn retry_exhausted(&self, maximum: u16) -> bool {
+        self.attempts != 0 && self.attempts >= maximum
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     pub run: RunId,
@@ -449,6 +456,10 @@ impl Pending {
             })
     }
 
+    pub fn attempt_limit(&self) -> u16 {
+        self.budget.attempts
+    }
+
     pub fn grant(&mut self, provider: &Provider) -> Result<Option<Launch>, Error> {
         self.schedule.grant(&self.generation, provider)
     }
@@ -558,6 +569,22 @@ impl Schedule {
         }
     }
 
+    /// A retry can lose its budget while it is queued. Retire that request
+    /// under the policy or reservation lock so a later relaxation cannot start it.
+    pub fn retire_exhausted_retry(&mut self, attempts: u16) -> Result<Option<OperationId>, Error> {
+        let Some(task) = self
+            .tasks
+            .iter_mut()
+            .find(|t| matches!(t.state, TaskState::Queued(_)) && t.retry_exhausted(attempts))
+        else {
+            return Ok(None);
+        };
+        let operation = task.operation.ok_or(Error::Storage)?;
+        task.state = TaskState::Failed;
+        self.advance()?;
+        Ok(Some(operation))
+    }
+
     fn advance(&mut self) -> Result<(), Error> {
         self.sequence = self.sequence.checked_add(1).ok_or(Error::Stale)?;
         Ok(())
@@ -586,7 +613,7 @@ impl Schedule {
                     .iter_mut()
                     .find(|t| t.id == id && t.state == TaskState::Failed)
                     .ok_or(Error::Stale)?;
-                if t.attempts >= budget.attempts {
+                if t.attempts == 0 || t.retry_exhausted(budget.attempts) {
                     return Err(Error::Limit);
                 }
                 t.state = TaskState::Queued(None);
@@ -697,7 +724,7 @@ impl Schedule {
         {
             return Some(Depth);
         }
-        if t.attempts > 0 && t.attempts >= a.budget.attempts {
+        if t.retry_exhausted(a.budget.attempts) {
             return Some(Attempts);
         }
         for other in a.held {

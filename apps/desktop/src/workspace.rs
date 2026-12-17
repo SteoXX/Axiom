@@ -144,6 +144,7 @@ pub(crate) fn ProjectInbox(
     discovery: Report,
     project: Option<ProjectId>,
     initial: Option<DecisionId>,
+    open_run: EventHandler<axiom_engine::quality::BudgetDecision>,
 ) -> Element {
     let mut all = use_signal(|| false);
     let scope = if all() { None } else { project };
@@ -155,7 +156,7 @@ pub(crate) fn ProjectInbox(
             }
         }
         for key in [scope] {
-            crate::inbox::Inbox { key: "{key:?}", language, discovery, project: scope, initial: if all() { None } else { initial } }
+            crate::inbox::Inbox { key: "{key:?}", language, discovery, project: scope, open_run, initial: if all() { None } else { initial } }
         }
     }
 }

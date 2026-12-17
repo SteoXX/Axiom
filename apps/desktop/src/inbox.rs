@@ -2,7 +2,9 @@ use crate::{canvas::launcher, discovery::Report, messages::Language, profile_pat
 use axiom_engine::{
     clarification::ProjectId,
     decisions::{self, Answer, Context, Decision, DecisionId, Error, Layout, Owner, Question},
+    ids::RequestId,
     planning::{Journal, Planner},
+    quality::{BudgetDecision, Exhaustion, Resolution},
 };
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::T3;
@@ -39,9 +41,10 @@ pub(crate) fn Inbox(
     discovery: Report,
     project: Option<ProjectId>,
     initial: Option<DecisionId>,
+    open_run: EventHandler<BudgetDecision>,
 ) -> Element {
     let key = project.map(|p| p.to_string()).unwrap_or_default();
-    rsx! { Queue { key: "{key}", language, discovery, project, initial } }
+    rsx! { Queue { key: "{key}", language, discovery, project, initial, open_run } }
 }
 
 fn active_question(rows: &[Decision], selected: Option<DecisionId>) -> Option<&Decision> {
@@ -56,13 +59,23 @@ fn Queue(
     discovery: Report,
     project: Option<ProjectId>,
     initial: Option<DecisionId>,
+    open_run: EventHandler<BudgetDecision>,
 ) -> Element {
     let labels = language.inbox();
     let mut items = use_resource(move || async move { journal().await?.inbox(project).await });
+    let mut stops = use_resource(move || async move {
+        journal()
+            .await?
+            .budget_inbox(project)
+            .await
+            .map_err(|_| Error::Storage)
+    });
     let mut selected = use_signal(|| initial);
     let mut feedback = use_signal(|| None);
     let mut busy = use_signal(|| false);
     let mut refresh = move || {
+        stops.clear();
+        stops.restart();
         items.clear();
         selected.set(None);
         items.restart();
@@ -96,9 +109,40 @@ fn Queue(
             feedback.set(Some(result));
         });
     };
+    let mut answer_stop = move |(stop, resolution): (Exhaustion, Resolution)| {
+        if *busy.peek() {
+            return;
+        }
+        busy.set(true);
+        feedback.set(None);
+        spawn(async move {
+            let result = async {
+                journal()
+                    .await?
+                    .answer_budget(RequestId::new(), &stop, resolution)
+                    .await
+                    .map_err(|error| {
+                        if error == axiom_engine::history::Error::Stale {
+                            Error::AlreadyAnswered
+                        } else {
+                            Error::Storage
+                        }
+                    })
+            }
+            .await;
+            busy.set(false);
+            refresh();
+            feedback.set(Some(result.map(|_| false)));
+        });
+    };
+    let pending = stops.read();
     let source = items.read();
     let entries = source.as_ref().and_then(|r| r.as_ref().ok());
-    let count = entries.map_or(0, Vec::len);
+    let count = entries.map_or(0, Vec::len)
+        + pending
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(0, Vec::len);
     let active = entries.and_then(|rows| active_question(rows, selected()));
     let disabled = busy();
     rsx! {
@@ -116,10 +160,56 @@ fn Queue(
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(error)}" } },
                 _ => rsx! {},
             }
+            match pending.as_ref() {
+                Some(Ok(rows)) => rsx! {
+                    for entry in rows {
+                        {{
+                            let stop = &entry.stop;
+                            let id = stop.id;
+                            let manual = stop.clone();
+                            let halt = stop.clone();
+                            let reason = if stop.task.is_some() { labels.task_attempts } else { language.limit(stop.limit) };
+                            let target = entry.clone();
+                            rsx! {
+                                section { key: "{id}", class: "inbox-detail budget-decision",
+                                    div { class:"inbox-heading",
+                                        strong { class:"notice", "{labels.automatic_stop}" }
+                                        code { "{labels.run} · {stop.run}" }
+                                    }
+                                    if let Some(name) = &entry.project_name {
+                                        div { class:"inbox-heading",
+                                            strong { "{labels.project} · {name}" }
+                                            button { class:"budget-run", disabled, onclick: move |_| open_run.call(target.clone()), "{labels.open_run}" }
+                                        }
+                                    } else {
+                                        code { "{labels.project} · {entry.project}" }
+                                    }
+                                    if let Some(task) = &stop.task {
+                                        code { "{labels.task} · {task}" }
+                                    }
+                                    strong { "{reason} · {stop.used} / {stop.maximum}" }
+                                    for problem in &stop.problems { code { "{problem}" } }
+                                    p { "{labels.budget_help}" }
+                                    div { class:"inbox-footer",
+                                        button { disabled, onclick: move |_| answer_stop((halt.clone(), Resolution::Stop)), "{labels.stop_here}" }
+                                        button { class:"primary", disabled, onclick: move |_| answer_stop((manual.clone(), Resolution::Manual)), "{labels.manual} · {labels.suggested}" }
+                                    }
+                                }
+                            }
+                        }}
+                    }
+                },
+                Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
+                None => rsx! {},
+            }
             match source.as_ref() {
                 None => rsx! { p { role: "status", "{labels.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
-                Some(Ok(rows)) if rows.is_empty() => rsx! { p { role: "status", "{labels.empty}" } },
+                Some(Ok(rows)) if rows.is_empty() => rsx! {
+                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) {
+                        p { role: "status", "{labels.empty}" }
+                    }
+                },
                 Some(Ok(rows)) => rsx! {
                     div { class: "inbox-columns",
                         div { class: "inbox-list",

@@ -6,7 +6,7 @@ use axiom_engine::{
     clarification::ProjectId,
     history::Error,
     ids::RunId,
-    settings::{EffectiveSettings, Overrides, Scope, Settings},
+    settings::{EffectiveSettings, Limit, Overrides, Scope, Settings},
 };
 use sqlx::SqliteConnection;
 
@@ -108,9 +108,18 @@ impl SqliteJournal {
         if settings.revision != expected {
             return Err(Error::Stale);
         }
+        let attempts_changed = scope != Scope::NextRun
+            && settings.layer(scope).limits.get(&Limit::Attempts)
+                != patch.limits.get(&Limit::Attempts);
         settings.replace(scope, patch);
         settings.effective().map_err(Error::Invalid)?;
         write(&mut tx, project, scope, settings.layer(scope)).await?;
+        if attempts_changed {
+            let affected = (scope == Scope::Project).then_some(project);
+            crate::scheduler::apply_attempt_limits(&mut tx, affected)
+                .await
+                .map_err(storage)?;
+        }
         settings.revision += 1;
         tx.commit().await.map_err(storage)?;
         Ok(settings)

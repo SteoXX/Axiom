@@ -215,7 +215,7 @@ pub fn Canvas(
     switch_language: EventHandler<()>,
 ) -> Element {
     let sessions = use_hook(workspace::Sessions::default);
-    let catalog = use_signal(catalog::State::default);
+    let mut catalog = use_signal(catalog::State::default);
     crate::pipeline::provide_driver(catalog, count);
     use_effect(move || catalog::dispatch(catalog, count, None));
     let saved = sessions.clone();
@@ -281,9 +281,33 @@ pub fn Canvas(
             let initial = active
                 .as_ref()
                 .and_then(|p| sessions.for_project(p).focus.read().decision);
+            // Allocate any session in Canvas, so its signals outlive the Inbox.
+            let projects = catalog
+                .read()
+                .data
+                .projects
+                .iter()
+                .map(|p| (p.id, sessions.for_project(p).focus))
+                .collect::<Vec<_>>();
+            let open_run =
+                EventHandler::new(move |entry: axiom_engine::quality::BudgetDecision| {
+                    let Some(&(_, mut focus)) =
+                        projects.iter().find(|(id, _)| *id == entry.project)
+                    else {
+                        return;
+                    };
+                    catalog.write().choose(entry.project);
+                    if catalog.peek().current().map(|p| p.id) != Some(entry.project) {
+                        return;
+                    }
+                    let run = entry.stop.run;
+                    focus.write().run = Some(run);
+                    focus.write().task = entry.stop.task.map(|task| (run, task));
+                    navigate.call(WorkspaceView::Runs);
+                });
             rsx! {
                 for key in [project_id] {
-                    workspace::ProjectInbox { key: "{key:?}", language, discovery, project: key, initial }
+                    workspace::ProjectInbox { key: "{key:?}", language, discovery, project: key, initial, open_run }
                 }
             }
         }

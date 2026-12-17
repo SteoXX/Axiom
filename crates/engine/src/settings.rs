@@ -167,6 +167,16 @@ impl Settings {
         })
     }
 
+    /// Preference before applying numeric ceilings, for explaining conflicts.
+    pub fn requested_limit(&self, key: Limit) -> Resolved<u16> {
+        self.resolve(key.builtin(), |p| p.limits.get(&key).copied())
+    }
+
+    /// The preference before enforcing explicit project merge consent.
+    pub fn requested_flag(&self, key: Flag) -> Resolved<bool> {
+        self.resolve(key.builtin(), |p| p.flags.get(&key).copied())
+    }
+
     pub fn effective(&self) -> Result<EffectiveSettings, Invalid> {
         use Limit::*;
         if !self.ceilings.flags.is_empty() || self.ceilings.autonomy.is_some() {
@@ -182,7 +192,7 @@ impl Settings {
         }
         let mut limits = BTreeMap::new();
         for key in Limit::ALL {
-            let mut selected = self.resolve(key.builtin(), |p| p.limits.get(&key).copied());
+            let mut selected = self.requested_limit(key);
             // The profile owner's global budget applies to every project.
             // A narrower project or next-run request can still tighten it.
             if key == GlobalAgents
@@ -214,7 +224,7 @@ impl Settings {
         }
         let mut flags = BTreeMap::new();
         for key in Flag::ALL {
-            let mut selected = self.resolve(key.builtin(), |p| p.flags.get(&key).copied());
+            let mut selected = self.requested_flag(key);
             if key == Flag::AutomaticMerge
                 && selected.value
                 && self.project.flags.get(&key) != Some(&true)

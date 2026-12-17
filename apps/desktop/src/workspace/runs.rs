@@ -5,6 +5,7 @@ use axiom_engine::{
     decisions::Decision,
     history::{Entry, History, Status},
     planning::{Generation, State, Task},
+    quality::BudgetDecision,
 };
 
 #[derive(Clone, PartialEq)]
@@ -12,6 +13,7 @@ struct Snapshot {
     history: History,
     plans: Vec<Generation>,
     decisions: Vec<Decision>,
+    stops: Vec<BudgetDecision>,
 }
 
 async fn load(id: ProjectId) -> Result<Snapshot, Error> {
@@ -20,6 +22,7 @@ async fn load(id: ProjectId) -> Result<Snapshot, Error> {
         history: db.history(id).await?,
         plans: db.generations(id).await.map_err(|_| Error::Storage)?,
         decisions: db.inbox(Some(id)).await.map_err(|_| Error::Storage)?,
+        stops: db.budget_inbox(Some(id)).await?,
     })
 }
 
@@ -117,10 +120,37 @@ fn Overview(
         .filter_map(|e| e.evidence.as_ref()?.draft.as_ref().map(|url| (e, url)))
         .take(5)
         .collect();
+    let pending = data.decisions.len() + data.stops.len();
+    let inbox = language.inbox();
     rsx! {
-        if !data.decisions.is_empty() {
-            h2 { "{copy.waiting}" small { class: "badge", "{data.decisions.len()}" } }
+        if pending > 0 {
+            h2 { "{copy.waiting}" small { class: "badge", "{pending}" } }
             div { class: "decision-cards",
+                for entry in &data.stops {
+                    {{
+                        let stop = &entry.stop;
+                        let id = stop.id;
+                        let reason = if stop.task.is_some() { inbox.task_attempts } else { language.limit(stop.limit) };
+                        rsx! {
+                            button { key: "{id}", class: "decision-card", "data-budget": "{id}",
+                                onclick: move |_| {
+                                    focus.write().decision = None;
+                                    navigate.call(WorkspaceView::Inbox);
+                                },
+                                Icon { view: WorkspaceView::Inbox }
+                                span {
+                                    code { "{short(stop.run)} · {inbox.title}" }
+                                    strong { "{inbox.automatic_stop}" }
+                                    small { "{reason} · {stop.used} / {stop.maximum}"
+                                        if let Some(task) = &stop.task { " · {task}" }
+                                        else if let Some(problem) = stop.problems.first() { " · {problem}" }
+                                    }
+                                }
+                                span { aria_hidden: "true", "→" }
+                            }
+                        }
+                    }}
+                }
                 for decision in &data.decisions {
                     {{
                         let run = decision.context.run;

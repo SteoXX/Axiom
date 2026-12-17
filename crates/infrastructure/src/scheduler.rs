@@ -1,6 +1,6 @@
 //! The write lock covers selection, admission and the durable grant only.
 //! No checkout inspection, provider call or subprocess runs in a transaction.
-use crate::{SqliteJournal, history, integration, parallel, planning};
+use crate::{SqliteJournal, history, integration, parallel, planning, quality};
 use axiom_engine::{
     clarification::ProjectId,
     ids::{RequestId, RunId},
@@ -26,6 +26,7 @@ enum Event {
     Observe(OperationId, Observation),
     RecoverPrelaunch(OperationId),
     InvalidateWorker(OperationId),
+    ExhaustedRetry(OperationId),
 }
 
 async fn append(
@@ -65,6 +66,7 @@ async fn append(
         }
         Event::RecoverPrelaunch(op) => ("RecoverPrelaunch", Some(op)),
         Event::InvalidateWorker(op) => ("InvalidateWorker", Some(op)),
+        Event::ExhaustedRetry(op) => ("ExhaustedRetry", Some(op)),
     };
     // Store one independent copy with the immutable enqueue event. Later
     // observations do not rewrite this evidence or duplicate the path lists.
@@ -83,6 +85,20 @@ async fn append(
         history::encode(s)
     }
     .map_err(storage)?;
+    if let Some(op) = related
+        && let Some(task) = s
+            .tasks
+            .iter()
+            .find(|t| t.operation == Some(op) && t.state == TaskState::Failed)
+    {
+        let attempts = history::run_limits(db, s.run)
+            .await
+            .map_err(storage)?
+            .attempts;
+        quality::task_stopped(db, s.run, request, task, attempts)
+            .await
+            .map_err(storage)?;
+    }
     let result = sqlx::query(
         "INSERT INTO schedules(project_id, run_id, plan_sequence, sequence, operation, state, status,
                                command_id, kind, related_operation)
@@ -293,6 +309,46 @@ async fn check_enqueue(db: &mut SqliteConnection, expected: &Generation) -> Resu
     })
 }
 
+async fn retire_retries(
+    db: &mut SqliteConnection,
+    schedule: &mut Schedule,
+    attempts: u16,
+) -> Result<(), Error> {
+    while let Some(op) = schedule.retire_exhausted_retry(attempts)? {
+        append(db, schedule, RequestId::new(), Event::ExhaustedRetry(op)).await?;
+    }
+    Ok(())
+}
+
+/// A settings edit can revoke queued retries even while a driver is paused
+/// or offline. Do not rely on a polling interval to observe the tighter cap.
+pub(super) async fn apply_attempt_limits(
+    db: &mut SqliteConnection,
+    project: Option<ProjectId>,
+) -> Result<(), Error> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT run_id FROM current_schedules s
+         WHERE (?1 IS NULL OR project_id=?1)
+           AND EXISTS (SELECT 1 FROM json_each(s.state,'$.tasks') t
+                       WHERE json_type(t.value,'$.state.Queued') IS NOT NULL
+                         AND json_extract(t.value,'$.attempts') > 0)",
+    )
+    .bind(project.map(|id| id.to_string()))
+    .fetch_all(&mut *db)
+    .await
+    .map_err(storage)?;
+    for id in rows {
+        let run = RunId::parse(&id).map_err(storage)?;
+        let (mut schedule, _) = load(db, run).await?.ok_or(Error::Storage)?;
+        let limit = history::run_limits(db, run)
+            .await
+            .map_err(storage)?
+            .attempts;
+        retire_retries(db, &mut schedule, limit).await?;
+    }
+    Ok(())
+}
+
 impl SqliteJournal {
     /// Bind one immutable review snapshot to this run. A new review or a
     /// second enqueue from a stale window cannot supersede the grant.
@@ -436,7 +492,13 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        for mut row in project_queue(&mut tx, provider, Scan::Current).await? {
+        let mut queue = project_queue(&mut tx, provider, Scan::Current).await?;
+        // Never let an earlier grant hide a stop later in the rotation.
+        for row in &mut queue {
+            let limit = row.attempt_limit();
+            retire_retries(&mut tx, &mut row.schedule, limit).await?;
+        }
+        for mut row in queue {
             if let Some(launch) = row.grant(provider)? {
                 append(
                     &mut tx,
@@ -468,6 +530,21 @@ impl SqliteJournal {
         let budget = history::capacity(&mut tx, schedule.run)
             .await
             .map_err(storage)?;
+        // A live cap may have tightened since the failure. Persist its
+        // decision even when retry is denied, preserving the failed task.
+        if let Control::Retry(id) = &command
+            && schedule.state != axiom_engine::scheduler::State::Cancelled
+            && let Some(task) = schedule
+                .tasks
+                .iter()
+                .find(|t| t.id == *id && t.state == TaskState::Failed)
+            && quality::task_stopped(&mut tx, schedule.run, request, task, budget.attempts)
+                .await
+                .map_err(storage)?
+        {
+            tx.commit().await.map_err(storage)?;
+            return Err(Error::Limit);
+        }
         schedule.control(command.clone(), budget)?;
         append(&mut tx, &schedule, request, Event::Control(command)).await?;
         tx.commit().await.map_err(storage)

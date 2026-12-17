@@ -336,12 +336,13 @@ button[aria-pressed="true"] { border-color: #88b9ff; color: #88b9ff; }
   gap: 0.6rem;
   font-size: 0.9rem;
 }
+.settings-editor label span { color: inherit; }
 .settings-editor input { padding: 0.4rem 0.5rem; }
 .settings-editor .implementation-actions { margin-top: 0.45rem; }
 .effective { grid-template-columns: minmax(0, 1fr) minmax(0, 42%); margin: 0; }
 .effective dt, .effective dd { border-top: 1px solid #303339; padding: 0.4rem 0; font: inherit; font-size: 0.9rem; }
 .effective dd { text-align: end; font-weight: 600; }
-.effective small { display: block; font-size: 0.81rem; font-weight: 400; }
+.settings-editor label small, .effective small { display: block; font-size: 0.81rem; font-weight: 400; }
 .history-filters { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .history-filters label { flex: 1 1 9rem; display: grid; gap: 0.25rem; font-size: 0.9rem; }
 .history-list .catalog-repo strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -349,3 +350,7 @@ button[aria-pressed="true"] { border-color: #88b9ff; color: #88b9ff; }
   .project-page { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr); }
   .project-heading, .project-page .inspector { padding: 1rem; }
 }
+.settings-editor input[aria-invalid=true] { border-color: #ffc66d; }
+.settings-editor input::placeholder { opacity: 1; color: #adb3be; }
+.policy-notices { display: grid; gap: 0.4rem; }
+.policy-notices:empty { display: none; }

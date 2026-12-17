@@ -393,6 +393,7 @@ async fn native_recheck_cannot_observe_a_replacement_or_revive_a_stale_prompt() 
 mod review_tests {
     mod graph;
     mod limits;
+    mod quality;
     mod scheduler;
     mod worker;
     use super::*;
