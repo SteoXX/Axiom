@@ -53,7 +53,7 @@ impl<'a> Forge<'a> {
     }
 }
 
-impl Publisher for Forge<'_> {
+impl<'a> Publisher<axiom_infrastructure::publication::Grant<'a>> for Forge<'_> {
     async fn observe(&self, root: &Path, dest: &Destination) -> Result<Remote, Error> {
         self.reads.set(self.reads.get() + 1);
         assert_eq!(git(root, &["rev-parse", "HEAD"]), dest.base.as_str());
@@ -86,6 +86,20 @@ impl Publisher for Forge<'_> {
             .unwrap();
         assert_eq!(intent.state, State::Pending(effect));
         assert!(intent.authorized);
+        let readback = other
+            .refresh_publication(
+                dest.run,
+                dest.repository,
+                RequestId::new(),
+                Some(intent.revision),
+                self,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            readback, intent,
+            "another window cannot supersede the pending grant"
+        );
         other.close().await;
 
         assert_eq!(*self.remote.borrow(), *before);
@@ -219,16 +233,24 @@ async fn lost_receipts_reconcile_once_per_effect_and_preserve_partial_delivery()
     let mut delayed = Forge::new(dir.path(), first);
     delayed.lose_receipt = true;
     let other = Forge::new(dir.path(), second);
-    let partial = db.publish(second, github(second), &other).await.unwrap();
+    let partial = db
+        .publish(second, github(second), RequestId::new(), None, &other)
+        .await
+        .unwrap();
     assert_eq!(partial.state, State::Blocked(Block::Ci));
     assert_eq!(*other.effects.borrow(), [Effect::Push]);
 
+    let mut revision = None;
     for (index, effect) in [Effect::Push, Effect::Create, Effect::Merge]
         .into_iter()
         .enumerate()
     {
-        let pending = db.publish(first, github(first), &delayed).await.unwrap();
+        let pending = db
+            .publish(first, github(first), RequestId::new(), revision, &delayed)
+            .await
+            .unwrap();
         assert_eq!(pending.state, State::Pending(effect));
+        revision = Some(pending.revision);
         db.close().await;
         db = SqliteJournal::open(dir.path()).await.unwrap();
         let rows = db.publications(run).await.unwrap();
@@ -237,18 +259,23 @@ async fn lost_receipts_reconcile_once_per_effect_and_preserve_partial_delivery()
         assert!(rows.contains(&pending));
         let catalog = db.catalog().await.unwrap();
         assert!(catalog.busy(catalog.projects[0].id));
-        assert!(db.publish(first, github(first), &delayed).await.is_err());
+        assert!(
+            db.publish(first, github(first), RequestId::new(), revision, &delayed)
+                .await
+                .is_err()
+        );
         let unknown = db
-            .refresh_publication(run, first.repository, &delayed)
+            .refresh_publication(run, first.repository, RequestId::new(), revision, &delayed)
             .await
             .unwrap();
         assert_eq!(unknown.state, State::Pending(effect));
         assert_eq!(unknown.operation, pending.operation);
         delayed.remote.replace(delayed.delayed.take().unwrap());
         let observed = db
-            .refresh_publication(run, first.repository, &delayed)
+            .refresh_publication(run, first.repository, RequestId::new(), revision, &delayed)
             .await
             .unwrap();
+        revision = Some(observed.revision);
         assert!(!observed.pending());
         assert_eq!(observed.operation, pending.operation);
         assert_eq!(delayed.effects.borrow().len(), index + 1);
@@ -279,7 +306,17 @@ async fn lost_receipts_reconcile_once_per_effect_and_preserve_partial_delivery()
         .await
         .unwrap();
     other.remote.borrow_mut().ci = Ci::Passed;
-    assert!(db.publish(second, github(second), &other).await.is_err());
+    assert!(
+        db.publish(
+            second,
+            github(second),
+            RequestId::new(),
+            Some(partial.revision),
+            &other
+        )
+        .await
+        .is_err()
+    );
     let latest = db
         .delivery_candidates(run)
         .await
@@ -288,7 +325,16 @@ async fn lost_receipts_reconcile_once_per_effect_and_preserve_partial_delivery()
         .find(|r| r.repository == second.repository)
         .unwrap();
     assert!(!latest.auto_merge);
-    let manual = db.publish(&latest, github(&latest), &other).await.unwrap();
+    let manual = db
+        .publish(
+            &latest,
+            github(&latest),
+            RequestId::new(),
+            Some(partial.revision),
+            &other,
+        )
+        .await
+        .unwrap();
     assert_eq!(manual.state, State::Blocked(Block::Policy));
     assert_eq!(*other.effects.borrow(), [Effect::Push, Effect::Create]);
 }
@@ -302,7 +348,8 @@ async fn default_requires_review_and_current_ci_and_never_duplicates_a_pr() {
     assert!(before.review_required && !before.auto_merge);
     let forge = Forge::new(dir.path(), &before);
     assert_eq!(
-        db.publish(&before, github(&before), &forge).await,
+        db.publish(&before, github(&before), RequestId::new(), None, &forge)
+            .await,
         Err(Error::InvalidCandidate)
     );
     assert_eq!(forge.reads.get(), 0);
@@ -313,25 +360,62 @@ async fn default_requires_review_and_current_ci_and_never_duplicates_a_pr() {
     assert_eq!(release.head.as_str(), candidate(&worker));
     assert_eq!(release.block, None);
     let waiting = db
-        .publish(&release, github(&release), &forge)
+        .publish(&release, github(&release), RequestId::new(), None, &forge)
         .await
         .unwrap();
     assert_eq!(waiting.state, State::Blocked(Block::Ci));
     let retargeted =
         delivery::Target::parse("different/repo", &release.base_branch, "Add filters").unwrap();
-    assert!(db.publish(&release, retargeted, &forge).await.is_err());
+    assert!(
+        db.publish(
+            &release,
+            retargeted,
+            RequestId::new(),
+            Some(waiting.revision),
+            &forge
+        )
+        .await
+        .is_err()
+    );
     forge.remote.borrow_mut().ci = Ci::Passed;
-    db.refresh_publication(run, release.repository, &forge)
+    let mut receipt = db
+        .refresh_publication(
+            run,
+            release.repository,
+            RequestId::new(),
+            Some(waiting.revision),
+            &forge,
+        )
         .await
         .unwrap();
     assert_eq!(*forge.effects.borrow(), [Effect::Push]);
+    let reads = forge.reads.get();
+    assert_eq!(
+        db.publish(
+            &release,
+            github(&release),
+            RequestId::new(),
+            Some(waiting.revision),
+            &forge
+        )
+        .await,
+        Err(Error::Stale)
+    );
+    assert_eq!(forge.reads.get(), reads);
     for _ in 0..2 {
         let opened = db
-            .publish(&release, github(&release), &forge)
+            .publish(
+                &release,
+                github(&release),
+                RequestId::new(),
+                Some(receipt.revision),
+                &forge,
+            )
             .await
             .unwrap();
         assert_eq!(opened.pr, Some(PR));
         assert_eq!(opened.state, State::Blocked(Block::Policy));
+        receipt = opened;
     }
     // A force-push must not turn a refresh or a new click into another push.
     {
@@ -340,12 +424,24 @@ async fn default_requires_review_and_current_ci_and_never_duplicates_a_pr() {
         r.pull.as_mut().unwrap().head = release.base.clone();
     }
     let refreshed = db
-        .refresh_publication(run, release.repository, &forge)
+        .refresh_publication(
+            run,
+            release.repository,
+            RequestId::new(),
+            Some(receipt.revision),
+            &forge,
+        )
         .await
         .unwrap();
     assert_eq!(refreshed.state, State::Blocked(Block::Stale));
     let stale = db
-        .publish(&release, github(&release), &forge)
+        .publish(
+            &release,
+            github(&release),
+            RequestId::new(),
+            Some(refreshed.revision),
+            &forge,
+        )
         .await
         .unwrap();
     assert_eq!(stale.state, State::Blocked(Block::Stale));
@@ -364,15 +460,24 @@ async fn finding_and_stale_worker_reject_local_consent_before_any_github_read() 
     assert_eq!(release.block, Some(Block::Findings));
     let forge = Forge::new(dir.path(), &release);
     assert_eq!(
-        db.publish(&release, github(&release), &forge).await,
+        db.publish(&release, github(&release), RequestId::new(), None, &forge)
+            .await,
         Err(Error::InvalidCandidate)
     );
     let mut forged = release.clone();
     forged.block = None;
-    assert!(db.publish(&forged, github(&forged), &forge).await.is_err());
+    assert!(
+        db.publish(&forged, github(&forged), RequestId::new(), None, &forge)
+            .await
+            .is_err()
+    );
     git(&worker.path, &["commit", "--allow-empty", "-m", "stale"]);
     assert!(db.delivery_candidates(run).await.is_err());
-    assert!(db.publish(&forged, github(&forged), &forge).await.is_err());
+    assert!(
+        db.publish(&forged, github(&forged), RequestId::new(), None, &forge)
+            .await
+            .is_err()
+    );
     assert_eq!(forge.reads.get(), 0);
     assert!(forge.effects.borrow().is_empty());
     assert!(db.publications(run).await.unwrap().is_empty());
@@ -393,8 +498,8 @@ async fn two_windows_observing_the_same_branch_can_create_only_one_pr() {
 
     let second = SqliteJournal::open(dir.path()).await.unwrap();
     let (one, two) = tokio::join!(
-        db.publish(&release, github(&release), &forge),
-        second.publish(&release, github(&release), &forge),
+        db.publish(&release, github(&release), RequestId::new(), None, &forge),
+        second.publish(&release, github(&release), RequestId::new(), None, &forge),
     );
     let opened = match (one, two) {
         (Ok(p), Err(Error::Stale)) | (Err(Error::Stale), Ok(p)) => p,

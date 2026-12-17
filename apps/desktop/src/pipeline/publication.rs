@@ -5,10 +5,10 @@ use axiom_engine::{
     catalog::{self, Repository},
     delivery::{
         Target,
-        publication::{Block, Effect, PullState},
+        publication::{Block, Effect, PullState, branch},
     },
     feature::Error,
-    ids::{RepositoryId, RunId},
+    ids::{RepositoryId, RequestId, RunId},
 };
 use axiom_infrastructure::{
     Github,
@@ -86,22 +86,16 @@ fn dispatch(mut activity: Signal<Activity>, action: Action) {
         let (run, repo) = key;
         let result = async {
             let db = open().await.map_err(|_| Error::Storage)?;
-            let previous = db
-                .publications(run)
-                .await?
-                .into_iter()
-                .find(|p| p.destination.repository == repo);
-            if previous.as_ref().map(|p| p.revision) != expected {
-                return Err(Error::Stale);
-            }
+            let request = RequestId::new();
             match action {
                 Action::Publish(grant) => {
-                    if previous.as_ref().is_some_and(Publication::pending) {
-                        return Err(Error::Uncertain);
-                    }
-                    db.publish(&grant.release, grant.target, &Github).await
+                    db.publish(&grant.release, grant.target, request, expected, &Github)
+                        .await
                 }
-                Action::Refresh(_, _) => db.refresh_publication(run, repo, &Github).await,
+                Action::Refresh(_, _) => {
+                    db.refresh_publication(run, repo, request, expected, &Github)
+                        .await
+                }
             }
         }
         .await;
@@ -320,6 +314,7 @@ fn Candidate(
     });
     let proposal = draft.read().proposal(&release, revision);
     let ready = proposal.is_some() && draft.read().consent == proposal;
+    let branch_name = branch(release.run, release.repository);
     let show_error =
         proposal.is_none() && !draft.read().slug.is_empty() && !draft.read().title.is_empty();
     rsx! {
@@ -329,7 +324,7 @@ fn Candidate(
                 span {if release.review_required {"{l.required}"} else {"{l.optional}"}}
             }
             code {"{fields.base} · {release.base_branch} · {release.base}"}
-            code {"{fields.head_branch} · axiom/run-{release.run}-{release.repository}"}
+            code {"{fields.head_branch} · {branch_name}"}
             code {"{fields.head_commit} · {release.head}"}
             if let Some(reason)=release.block {
                 p {role:"status",class:"notice","{language.delivery_block(reason)}"}

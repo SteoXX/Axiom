@@ -343,3 +343,160 @@ fn explicit_consent_and_current_review_apply_before_every_effect() {
         }
     }
 }
+
+#[test]
+fn preview_and_dispatch_share_review_and_merge_policy() {
+    let (candidate, dest, remote) = fixture();
+    let settings = automatic();
+    let default = Settings::default().effective().unwrap();
+    let mut e = evidence(&candidate, &settings);
+    e.project_opt_in = true;
+    let preview = |e: &Evidence<'_>| {
+        e.release(dest.repository, dest.target.base().into())
+            .unwrap()
+    };
+    let next = |e: &Evidence<'_>| decide(e, &dest, &remote, Some(&dest.head), Some(PR));
+    assert!(preview(&e).auto_merge);
+    assert_eq!(next(&e), Apply(Merge));
+    for denied in [
+        Evidence {
+            project_opt_in: false,
+            ..e
+        },
+        Evidence {
+            frozen: &default,
+            ..e
+        },
+        Evidence {
+            current: &default,
+            ..e
+        },
+    ] {
+        assert!(!preview(&denied).auto_merge);
+        assert_eq!(next(&denied), Blocked(Block::Policy));
+    }
+    for (blocked, reason) in [
+        (
+            Evidence {
+                reviewed: None,
+                ..e
+            },
+            Block::Review,
+        ),
+        (Evidence { clear: false, ..e }, Block::Findings),
+        (
+            Evidence {
+                unresolved: true,
+                ..e
+            },
+            Block::Unknown,
+        ),
+    ] {
+        let release = preview(&blocked);
+        assert_eq!(release.block, Some(reason));
+        assert_eq!(next(&blocked), Blocked(reason));
+        assert_eq!(
+            Publication::authorized(&release, dest.target.clone(), None),
+            Err(Error::InvalidCandidate)
+        );
+    }
+}
+
+#[test]
+fn a_reverted_patch_is_never_a_publication_target() {
+    let (mut candidate, dest, mut remote) = fixture();
+    let change = candidate.changes.get_mut(&dest.repository).unwrap();
+    change.diff.clear();
+    change.owners.clear();
+    let settings = automatic();
+    let mut e = evidence(&candidate, &settings);
+    e.project_opt_in = true;
+    assert_eq!(
+        e.release(dest.repository, dest.target.base().into()),
+        Err(Error::InvalidCandidate)
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            decide(&e, &dest, &remote, None, None),
+            Blocked(Block::Checks)
+        );
+        if remote.pull.take().is_none() {
+            remote.branch = None;
+        }
+    }
+}
+
+#[test]
+fn pending_update_settles_only_for_the_original_merged_pr_and_exact_head() {
+    let (candidate, dest, mut remote) = fixture();
+    let settings = automatic();
+    let release = evidence(&candidate, &settings)
+        .release(dest.repository, dest.target.base().into())
+        .unwrap();
+    let old_release = Release {
+        head: sha("c"),
+        sequence: release.sequence - 1,
+        ..release.clone()
+    };
+    let mut old = Publication::authorized(&old_release, dest.target.clone(), None).unwrap();
+    let mut before = remote.clone();
+    before.branch = Some(old_release.head.clone());
+    before.pull.as_mut().unwrap().head = old_release.head.clone();
+    old.remember(before.clone());
+    let mut record = Publication::authorized(&release, dest.target.clone(), Some(old)).unwrap();
+    record.state = Apply(Push).into();
+    record.remember(before);
+    assert_eq!(record.pr, Some(PR));
+    assert_eq!(record.expected_branch(), Some(&old_release.head));
+
+    let pending = record.clone();
+    remote.pull.as_mut().unwrap().state = PullState::Merged;
+    remote.base = sha("d");
+    remote.branch = None;
+    remote.permitted = false;
+    assert!(!observed(Push, &dest, &remote, None));
+    for change in [
+        |p: &mut Pull| p.number = 2.try_into().unwrap(),
+        |p: &mut Pull| p.head = sha("c"),
+        |p: &mut Pull| p.state = PullState::Open,
+    ] {
+        let mut unrelated = remote.clone();
+        change(unrelated.pull.as_mut().unwrap());
+        record.acknowledge(unrelated);
+        assert_eq!(record, pending);
+    }
+    record.acknowledge(remote.clone());
+    assert_eq!(record.operation, pending.operation);
+    assert_eq!(record.state, State::Merged);
+    assert_eq!(record.remote, Some(remote));
+    assert_eq!(
+        Publication::authorized(&release, dest.target, Some(record)),
+        Err(Error::Stale)
+    );
+}
+
+#[test]
+fn refresh_cannot_dispatch_an_action_or_replace_an_unconfirmed_intent() {
+    let (candidate, dest, mut remote) = fixture();
+    let settings = automatic();
+    let release = evidence(&candidate, &settings)
+        .release(dest.repository, dest.target.base().into())
+        .unwrap();
+    let mut record = Publication::authorized(&release, dest.target, None).unwrap();
+    let pull = remote.pull.take();
+    record.decide_refresh(remote.clone(), Ok(Apply(Create)));
+    assert_eq!(record.state, State::Observed(Push));
+    record.state = Apply(Create).into();
+    let pending = record.clone();
+    remote.pull = pull;
+    remote.base = sha("d");
+    record.acknowledge(remote.clone());
+    assert_eq!(record, pending);
+    record.decide_refresh(remote.clone(), Err(Error::Stale));
+    assert_eq!(record, pending);
+    remote.pull.as_mut().unwrap().state = PullState::Merged;
+    remote.branch = None;
+    record.acknowledge(remote);
+    assert_eq!(record.state, State::Merged);
+    assert_eq!(record.pr, Some(PR));
+}

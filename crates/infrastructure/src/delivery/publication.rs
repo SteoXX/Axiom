@@ -301,7 +301,7 @@ fn prepare(dest: &Destination, before: &Remote, effect: Effect) -> Result<Action
     }
 }
 
-impl Publisher for Github {
+impl<'a> Publisher<crate::publication::Grant<'a>> for Github {
     async fn observe(&self, root: &Path, dest: &Destination) -> Result<Remote, Error> {
         if dest.target.base() == dest.branch() || dest.base == dest.head {
             return Err(Error::Destination);
@@ -328,14 +328,6 @@ impl Publisher for Github {
         )?;
         let remote = inspect(&data, dest)?;
         verify_refs(&refs, dest, &remote)?;
-        // A successful merge can already have advanced the base.
-        if !remote
-            .pull
-            .as_ref()
-            .is_some_and(|p| p.state == PullState::Merged)
-        {
-            local(root, dest).await?;
-        }
         Ok(remote)
     }
 
@@ -348,6 +340,7 @@ impl Publisher for Github {
         if self.observe(root, dest).await? != *before {
             return Err(Error::Stale);
         }
+        local(root, dest).await?;
         grant.recheck().await?;
         let url = origin(root, dest.target.repository()).await?;
         match action {

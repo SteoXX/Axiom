@@ -4,7 +4,6 @@ use crate::{
     settings,
 };
 use axiom_engine::{
-    decisions::Autonomy,
     delivery::publication::Evidence,
     planning::review::Workspace,
     settings::{EffectiveSettings, Flag},
@@ -62,31 +61,6 @@ impl Policy {
         c: &Candidate,
         repository: RepositoryId,
     ) -> Result<Release, Error> {
-        let evidence = self.evidence(c, true);
-        let policies = [evidence.frozen, evidence.current];
-        let review_required = policies.iter().any(|s| {
-            s.flags
-                .get(&Flag::IndependentReview)
-                .is_none_or(|v| v.value)
-        });
-        let auto_merge = self.project_opt_in
-            && policies.iter().all(|s| {
-                s.autonomy.value == Autonomy::FullAutonomous
-                    && s.flags.get(&Flag::AutomaticMerge).is_some_and(|v| v.value)
-            });
-        let block = if evidence.unresolved {
-            Some(Block::Unknown)
-        } else if evidence.reviewed.is_some_and(|r| r != c) {
-            Some(Block::Stale)
-        } else if review_required && evidence.reviewed.is_none() {
-            Some(Block::Review)
-        } else if !evidence.clear {
-            Some(Block::Findings)
-        } else if c.validate().is_err() {
-            Some(Block::Checks)
-        } else {
-            None
-        };
         let base_branch = self
             .workspace
             .registrations
@@ -96,16 +70,6 @@ impl Policy {
             .registration
             .base
             .clone();
-        Ok(Release {
-            run: c.run,
-            repository,
-            sequence: c.sequence,
-            base: c.changes.get(&repository).ok_or(Error::Stale)?.base.clone(),
-            head: c.vector.get(&repository).ok_or(Error::Stale)?.clone(),
-            base_branch,
-            review_required,
-            auto_merge,
-            block,
-        })
+        self.evidence(c, true).release(repository, base_branch)
     }
 }

@@ -1,6 +1,7 @@
 //! Standalone draft delivery and [publication] of integrated candidates.
 //! A missing receipt is resolved by reading the original destination.
 pub mod publication;
+pub mod publisher;
 
 use crate::{
     feature::{Error, Journal, Run},

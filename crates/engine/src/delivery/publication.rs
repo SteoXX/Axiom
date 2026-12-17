@@ -1,8 +1,13 @@
 //! Publication of a reviewed graph. A decision authorizes at most one effect.
 //! The caller journals it before dispatch and reconciles it before deciding again.
+mod record;
+
+pub use record::{Publication, Release, State};
+
 use super::Target;
 use crate::{
     decisions::{Action, Gates, Outcome, Policy, Review},
+    feature::Error,
     ids::{RepositoryId, RunId},
     implementation::CommitId,
     inspection::Candidate,
@@ -20,9 +25,13 @@ pub struct Destination {
     pub head: CommitId,
 }
 
+pub fn branch(run: RunId, repository: RepositoryId) -> String {
+    format!("axiom/run-{run}-{repository}")
+}
+
 impl Destination {
     pub fn branch(&self) -> String {
-        format!("axiom/run-{}-{}", self.run, self.repository)
+        branch(self.run, self.repository)
     }
 }
 
@@ -105,6 +114,100 @@ pub struct Evidence<'a> {
     pub authorized: bool,
 }
 
+impl Evidence<'_> {
+    fn review_required(&self) -> bool {
+        [self.frozen, self.current].iter().any(|s| {
+            s.flags
+                .get(&Flag::IndependentReview)
+                .is_none_or(|f| f.value)
+        })
+    }
+
+    /// Local evidence is identical at preview and dispatch. Only the latter
+    /// can attest current forge permissions, branch rules and CI.
+    fn local_gates(&self, repository: RepositoryId) -> Result<Gates<'_>, Block> {
+        if self.unresolved {
+            return Err(Block::Unknown);
+        }
+        let candidate = self.candidate;
+        let head = candidate.vector.get(&repository).ok_or(Block::Stale)?;
+        // A repair may have removed the repository's entire patch while its
+        // checks and commits still contribute to the graph.
+        let change = candidate.changes.get(&repository).ok_or(Block::Stale)?;
+        if change.diff.is_empty() || candidate.validate().is_err() {
+            return Err(Block::Checks);
+        }
+        let review = match self.reviewed {
+            Some(reviewed) if reviewed != candidate => return Err(Block::Stale),
+            Some(_) => Review::Passed(head),
+            None if self.review_required() => return Err(Block::Review),
+            None => Review::NotRequired,
+        };
+        if !self.clear {
+            return Err(Block::Findings);
+        }
+        Ok(Gates {
+            candidate: head,
+            verified: Some(head),
+            required_criteria_verified: true,
+            blocking_findings_resolved: self.clear,
+            review,
+            effects_resolved: !self.unresolved,
+            destination_allowed: self.authorized,
+            branch_rules_pass: true,
+        })
+    }
+
+    fn allows(&self, effect: Effect, gates: Gates<'_>) -> bool {
+        let action = match effect {
+            Effect::Merge => Action::Merge {
+                gates,
+                project_opt_in: self.project_opt_in,
+            },
+            Effect::Push | Effect::Create => Action::PullRequest(gates),
+        };
+        [self.frozen, self.current].iter().all(|settings| {
+            let policy = Policy {
+                settings,
+                permitted: gates.destination_allowed,
+                paid_usage_allowed_or_unused: true,
+                within_limits: true,
+                material_ambiguity: false,
+            };
+            match policy.evaluate(action) {
+                Outcome::Continue => true,
+                // Explicit publication consent covers confirmation of PR creation only.
+                Outcome::Confirm => effect != Effect::Merge && self.authorized,
+                _ => false,
+            }
+        })
+    }
+
+    pub fn release(&self, repository: RepositoryId, base_branch: String) -> Result<Release, Error> {
+        let candidate = self.candidate;
+        let change = candidate.changes.get(&repository).ok_or(Error::Stale)?;
+        if change.diff.is_empty() {
+            return Err(Error::InvalidCandidate);
+        }
+        let gates = self.local_gates(repository);
+        Ok(Release {
+            run: candidate.run,
+            repository,
+            sequence: candidate.sequence,
+            base: change.base.clone(),
+            head: candidate
+                .vector
+                .get(&repository)
+                .ok_or(Error::Stale)?
+                .clone(),
+            base_branch,
+            review_required: self.review_required(),
+            auto_merge: gates.is_ok_and(|g| self.allows(Effect::Merge, g)),
+            block: gates.err(),
+        })
+    }
+}
+
 fn pinned(remote: &Remote, original_pr: Option<NonZeroU64>) -> bool {
     original_pr.is_none_or(|id| remote.pull.as_ref().is_some_and(|p| p.number == id))
 }
@@ -126,7 +229,8 @@ pub fn observed(
         .is_some_and(|p| p.state == PullState::Merged);
     let pushed = remote.base == dest.base && remote.branch.as_ref() == Some(&dest.head);
     match effect {
-        Effect::Push => pushed,
+        // An update to the original PR can be merged before push readback.
+        Effect::Push => pushed || (merged && original_pr.is_some()),
         // A person may have merged the new PR before the first readback.
         Effect::Create => merged || (pushed && remote.pull.is_some()),
         Effect::Merge => merged && original_pr.is_some(),
@@ -176,29 +280,10 @@ pub fn decide(
     if !e.authorized || !remote.permitted {
         return Blocked(Block::Permission);
     }
-    if e.unresolved {
-        return Blocked(Block::Unknown);
-    }
-    // Candidate validation proves coverage of every approved criterion and
-    // passing mandatory commands on the corresponding slices of the vector.
-    if candidate.validate().is_err() {
-        return Blocked(Block::Checks);
-    }
-    let policies = [e.frozen, e.current];
-    let needs_review = policies.iter().any(|s| {
-        s.flags
-            .get(&Flag::IndependentReview)
-            .is_none_or(|f| f.value)
-    });
-    let review = match e.reviewed {
-        Some(reviewed) if reviewed != candidate => return Blocked(Block::Stale),
-        Some(_) => Review::Passed(&dest.head),
-        None if needs_review => return Blocked(Block::Review),
-        None => Review::NotRequired,
+    let mut gates = match e.local_gates(dest.repository) {
+        Ok(gates) => gates,
+        Err(block) => return Blocked(block),
     };
-    if !e.clear {
-        return Blocked(Block::Findings);
-    }
     let effect = if !pushed {
         Effect::Push
     } else if remote.ci != Ci::Passed {
@@ -210,39 +295,13 @@ pub fn decide(
     } else {
         Effect::Merge
     };
-    let gates = Gates {
-        candidate: &dest.head,
-        verified: candidate.vector.get(&dest.repository),
-        required_criteria_verified: true,
-        blocking_findings_resolved: e.clear,
-        review,
-        effects_resolved: !e.unresolved,
-        destination_allowed: e.authorized && remote.permitted,
-        branch_rules_pass: effect != Effect::Merge || remote.rules_pass,
-    };
-    for settings in policies {
-        let policy = Policy {
-            settings,
-            permitted: remote.permitted,
-            paid_usage_allowed_or_unused: true,
-            within_limits: true,
-            material_ambiguity: false,
-        };
-        let action = match effect {
-            Effect::Merge => Action::Merge {
-                gates,
-                project_opt_in: e.project_opt_in,
-            },
-            Effect::Push | Effect::Create => Action::PullRequest(gates),
-        };
-        match policy.evaluate(action) {
-            Outcome::Continue => {}
-            // Explicit publication consent covers confirmation of PR creation only.
-            Outcome::Confirm if effect != Effect::Merge && e.authorized => {}
-            _ => return Blocked(Block::Policy),
-        }
+    gates.destination_allowed = e.authorized && remote.permitted;
+    gates.branch_rules_pass = effect != Effect::Merge || remote.rules_pass;
+    if e.allows(effect, gates) {
+        Apply(effect)
+    } else {
+        Blocked(Block::Policy)
     }
-    Apply(effect)
 }
 
 #[cfg(test)]
