@@ -6,6 +6,8 @@
 
 [Issue #48](https://github.com/SteoXX/Axiom/issues/48) remains open. On T3 Code 0.1.16 even a reachable link with full access allows only inspection in Axiom. Selecting an ID does not schedule a task. The [scheduler](../crates/engine/src/scheduler.rs) checks task targets, repository grants and catalog registrations before enqueue, when reading the queue and when reconstructing a launch. A saved graph with a linked target cannot obtain a local lease. If the saved bindings of an active operation no longer match, Axiom keeps its outcome unknown and its slots and resources reserved. It cannot inspect that operation locally or infer completion from a missing local worker. Other projects can still use available capacity.
 
+In **Plan review**, a restored linked schedule shows a warning instead of local recovery controls. Check the original environment and task in T3 Code without starting a replacement. For a mismatch between the saved project or repository references, compare the plan with the original registrations in **Projects**. The inspector keeps the unknown outcome, reserved slots and original operation ID visible.
+
 The following findings come from the public 0.1.16 source and CLI help. No Axiom-initiated two-machine run has been verified.
 
 | Public route | What prevents qualification |

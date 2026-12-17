@@ -261,6 +261,7 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
 #[tokio::test]
 async fn restored_linked_lease_stays_unknown_without_blocking_a_healthy_project() {
     use super::scheduler::{graph, project, view};
+    use axiom_engine::planning::review::LocalBindingError;
     use axiom_engine::scheduler::{Error as ScheduleError, Provider};
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 
@@ -323,6 +324,14 @@ async fn restored_linked_lease_stays_unknown_without_blocking_a_healthy_project(
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         let held = db.active().await.unwrap().pop().unwrap();
         assert_eq!(held.lease.operation, op);
+        assert_eq!(
+            held.generation.check_local_bindings(),
+            Err(if started {
+                LocalBindingError::LinkedTarget
+            } else {
+                LocalBindingError::Mismatch
+            })
+        );
         assert!(held.lease.unknown && !held.may_start());
         assert_eq!(
             view(&db, &g).await.tasks[0].state,

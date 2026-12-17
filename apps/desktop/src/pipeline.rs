@@ -125,13 +125,18 @@ pub(crate) fn use_snapshot(
     run: RunId,
     selected: Option<TaskId>,
     discovery: Report,
+    unsupported: bool,
 ) -> Resource<Result<Snapshot, Error>> {
     let mut driver = use_context::<Signal<Driver>>();
-    let mut selection = use_reactive((&run, &selected), |selection| selection);
+    let mut selection = use_reactive((&run, &selected, &unsupported), |selection| selection);
     use_resource(move || {
         let _ = driver.read().revision;
-        let cli = launcher(discovery);
-        let (run, id) = selection();
+        let (run, id, unsupported) = selection();
+        let cli = if unsupported {
+            None
+        } else {
+            launcher(discovery)
+        };
         async move {
             let db = open().await?;
             let pool = match cli {
@@ -141,7 +146,7 @@ pub(crate) fn use_snapshot(
             let unavailable = pool.as_ref().err().copied();
             let pool = pool.unwrap_or_default();
             let mut schedule = db.schedule(run, &pool).await?;
-            if let Some(s) = &schedule {
+            if !unsupported && let Some(s) = &schedule {
                 for task in &s.tasks {
                     if task.state != TaskState::Succeeded {
                         continue;
@@ -291,7 +296,9 @@ async fn coordinate(
             owners.insert(handle.id(), owner);
         };
         for launch in db.active().await? {
-            queue(launch, false);
+            if launch.generation.has_local_bindings() {
+                queue(launch, false);
+            }
         }
         let pool = cli.pool().await.unwrap_or_default();
         while let Some(launch) = db.reserve(&pool).await? {
@@ -418,6 +425,32 @@ pub(crate) fn Controls(
 mod tests {
     use super::*;
     use axiom_engine::scheduler::Lease;
+
+    #[test]
+    fn unsupported_routes_explain_the_safe_next_step_in_both_languages() {
+        use axiom_engine::planning::review::LocalBindingError::{LinkedTarget, Mismatch};
+        for (language, verify, projects, reserved) in [
+            (
+                Language::English,
+                "Check the original environment",
+                "Projects",
+                "Capacity reserved",
+            ),
+            (
+                Language::Italian,
+                "Verifica l’ambiente",
+                "Progetti",
+                "Capacità riservata",
+            ),
+        ] {
+            let linked = language.route_error(LinkedTarget);
+            let mismatch = language.route_error(Mismatch);
+            assert!(linked.contains(verify) && linked.contains("T3 Code"));
+            assert!(mismatch.contains(projects));
+            assert_ne!(linked, mismatch);
+            assert_eq!(language.pipeline().reserved, reserved);
+        }
+    }
 
     #[test]
     fn recovery_guidance_distinguishes_qualification_and_observation_errors() {

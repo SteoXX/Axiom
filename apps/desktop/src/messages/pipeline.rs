@@ -1,5 +1,8 @@
 use super::Language;
-use axiom_engine::scheduler::{Blocked, TaskState};
+use axiom_engine::{
+    planning::review::LocalBindingError,
+    scheduler::{Blocked, TaskState},
+};
 
 pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
     let tr = |en, it| l.translated(en, it);
@@ -39,6 +42,7 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
 
 pub(crate) struct PipelineLabels {
     pub execution: &'static str,
+    pub reserved: &'static str,
     pub cancel_requested: &'static str,
     pub paused: &'static str,
     pub resume: &'static str,
@@ -54,6 +58,19 @@ pub(crate) struct PipelineLabels {
     pub history: &'static str,
 }
 impl Language {
+    pub(crate) fn route_error(self, problem: LocalBindingError) -> &'static str {
+        match problem {
+            LocalBindingError::LinkedTarget => self.translated(
+                "This plan targets a linked environment. Axiom cannot start or reconcile linked tasks. Check the original environment and task in T3 Code. Do not start a replacement.",
+                "Il piano usa un ambiente collegato. Axiom non può avviare o riconciliare attività collegate. Verifica l’ambiente e l’attività originali in T3 Code. Non avviare un’altra attività.",
+            ),
+            LocalBindingError::Mismatch => self.translated(
+                "The saved project or repository references do not match. Local execution is blocked. Compare the plan with the original registrations in Projects before taking further action.",
+                "I riferimenti salvati al progetto o ai repository non corrispondono. Esecuzione locale bloccata. Confronta il piano con le registrazioni originali in Progetti prima di procedere.",
+            ),
+        }
+    }
+
     pub(crate) fn schedule_error(self, error: axiom_engine::scheduler::Error) -> &'static str {
         use axiom_engine::scheduler::Error::*;
         match error {
@@ -87,6 +104,7 @@ impl Language {
         let tr = |en, it| self.translated(en, it);
         PipelineLabels {
             execution: tr("Execution", "Esecuzione"),
+            reserved: tr("Capacity reserved", "Capacità riservata"),
             cancel_requested: tr(
                 "Cancellation requested. T3 may still be working.",
                 "Annullamento richiesto. T3 potrebbe essere ancora attivo.",

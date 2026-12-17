@@ -211,34 +211,56 @@ impl Plan {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalBindingError {
+    LinkedTarget,
+    Mismatch,
+}
+
 impl Generation {
+    pub fn has_local_bindings(&self) -> bool {
+        self.check_local_bindings().is_ok()
+    }
+
     /// Recheck the route after loading a reviewed plan. A local registration
     /// alone cannot authorize a linked task, or vice versa.
-    pub fn has_local_bindings(&self) -> bool {
+    pub fn check_local_bindings(&self) -> Result<(), LocalBindingError> {
+        use LocalBindingError::*;
         let (Some(workspace), Some(plan)) = (&self.workspace, self.plan()) else {
-            return false;
+            return Err(Mismatch);
         };
         let mut local = BTreeSet::new();
         for r in &workspace.registrations {
-            if !matches!(r.registration.target, catalog::Target::Local(_)) || !local.insert(r.id) {
-                return false;
+            if !matches!(r.registration.target, catalog::Target::Local(_)) {
+                return Err(LinkedTarget);
+            }
+            if !local.insert(r.id) {
+                return Err(Mismatch);
             }
         }
         let mut granted = BTreeSet::new();
         for r in &self.input.repositories {
-            if r.target != Target::Local || r.project != self.input.project || !granted.insert(r.id)
-            {
-                return false;
+            if r.target != Target::Local {
+                return Err(LinkedTarget);
+            }
+            if r.project != self.input.project || !granted.insert(r.id) {
+                return Err(Mismatch);
             }
         }
-        local == granted
-            && plan.tasks.iter().all(|task| {
-                task.target == Target::Local
-                    && task.project == self.input.project
-                    && !task.scopes.is_empty()
-                    && task.scopes.iter().all(|s| local.contains(&s.repository))
-                    && task.checks.iter().all(|c| local.contains(&c.repository))
+        if plan.tasks.iter().any(|t| t.target != Target::Local) {
+            return Err(LinkedTarget);
+        }
+        if local != granted
+            || plan.tasks.iter().any(|task| {
+                task.project != self.input.project
+                    || task.scopes.is_empty()
+                    || task.scopes.iter().any(|s| !local.contains(&s.repository))
+                    || task.checks.iter().any(|c| !local.contains(&c.repository))
             })
+        {
+            return Err(Mismatch);
+        }
+        Ok(())
     }
 
     /// Read-side disclosure only. Appends also check these registrations

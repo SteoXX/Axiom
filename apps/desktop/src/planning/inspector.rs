@@ -25,6 +25,7 @@ pub(super) fn Inspector(
         return rsx! {};
     };
 
+    let local = g.has_local_bindings();
     let mut draft = use_signal(|| task.clone());
     let mut question = use_signal(String::new);
     let mut reason = use_signal(String::new);
@@ -51,8 +52,14 @@ pub(super) fn Inspector(
             if let Some(view)=execution.as_ref() && let Some(s)=&view.schedule && let Some(t)=s.tasks.iter().find(|t|t.id==task.id) {
                 div {class:"worker-record",
                     strong {"{crate::pipeline::label(language,t.state)}"}
-                    p {"{language.workspace().local} · T3 Code · Codex"}
-                    p {"{language.model(Model::SolMedium)}"}
+                    if local {
+                        p {"{language.workspace().local} · T3 Code · Codex"}
+                        p {"{language.model(Model::SolMedium)}"}
+                    } else if let axiom_engine::scheduler::TaskState::Active(lease)=t.state {
+                        small {{language.pipeline().reserved} " · {lease.slots}"}
+                        small {{language.translated("Operation ID", "ID operazione")}}
+                        code {"{lease.operation}"}
+                    }
                     if !t.requirements.resources.is_empty() {
                         small {{language.pipeline().resources} " · " {t.requirements.resources.iter().cloned().collect::<Vec<_>>().join(", ")}}
                     }
@@ -75,7 +82,7 @@ pub(super) fn Inspector(
                         }
                     }
                 }
-            } else {
+            } else if local {
                 div {
                     strong {"{l.projected}"}
                     p {"{language.workspace().local} · T3 Code · Codex"}
