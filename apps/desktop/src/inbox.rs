@@ -1,0 +1,297 @@
+use crate::{canvas::launcher, discovery::Report, messages::Language, profile_path};
+use axiom_engine::{
+    clarification::ProjectId,
+    decisions::{self, Answer, Context, Decision, DecisionId, Error, Layout, Owner, Question},
+    planning::{Journal, Planner},
+};
+use axiom_infrastructure::SqliteJournal;
+use axiom_providers::T3;
+use dioxus::prelude::*;
+
+async fn journal() -> Result<SqliteJournal, Error> {
+    SqliteJournal::open(&profile_path().ok_or(Error::Storage)?)
+        .await
+        .map_err(|_| Error::Storage)
+}
+
+async fn recheck(expected: &Context) -> Result<(), Error> {
+    let journal = journal().await?;
+    let g = journal
+        .generation(expected.run)
+        .await?
+        .ok_or(Error::Stale)?;
+    if g.decision()?.as_ref().map(|d| &d.context) != Some(expected)
+        || !matches!(expected.owner, Owner::T3 { .. })
+    {
+        return Err(Error::Stale);
+    }
+    let (_, threads) = T3.local().await.map_err(|_| Error::Unavailable)?;
+    let planner = Planner {
+        journal,
+        threads: threads.ok_or(Error::Unavailable)?,
+    };
+    planner.inspect(expected.run).await?;
+    Ok(())
+}
+
+#[component]
+pub(crate) fn Inbox(language: Language, discovery: Report, project: Option<ProjectId>) -> Element {
+    let key = project.map(|p| p.to_string()).unwrap_or_default();
+    rsx! { Queue { key: "{key}", language, discovery, project } }
+}
+
+fn active_question(rows: &[Decision], selected: Option<DecisionId>) -> Option<&Decision> {
+    rows.iter()
+        .find(|d| Some(d.context.id) == selected)
+        .or_else(|| rows.first())
+}
+
+#[component]
+fn Queue(language: Language, discovery: Report, project: Option<ProjectId>) -> Element {
+    let labels = language.inbox();
+    let mut items = use_resource(move || async move { journal().await?.inbox(project).await });
+    let mut selected = use_signal(|| None);
+    let mut feedback = use_signal(|| None);
+    let mut busy = use_signal(|| false);
+    let mut refresh = move || {
+        items.clear();
+        selected.set(None);
+        items.restart();
+    };
+    let mut submit = move |(context, answer): (Context, Option<Answer>)| {
+        // A late event from a previously selected editor must never apply
+        // its draft to the currently selected question.
+        let current = items.peek();
+        let displayed = current
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|rows| active_question(rows, *selected.peek()));
+        if *busy.peek() || displayed.map(|d| &d.context) != Some(&context) {
+            return;
+        }
+        busy.set(true);
+        feedback.set(None);
+        spawn(async move {
+            let result = if let Some(answer) = answer {
+                match journal().await {
+                    Ok(db) => decisions::answer(&db, &context, answer).await.map(|_| true),
+                    Err(error) => Err(error),
+                }
+            } else {
+                recheck(&context).await.map(|_| false)
+            };
+            busy.set(false);
+            if matches!(result, Ok(_) | Err(Error::Stale)) {
+                refresh();
+            }
+            feedback.set(Some(result));
+        });
+    };
+    let source = items.read();
+    let entries = source.as_ref().and_then(|r| r.as_ref().ok());
+    let count = entries.map_or(0, Vec::len);
+    let active = entries.and_then(|rows| active_question(rows, selected()));
+    let disabled = busy();
+    rsx! {
+        style { {include_str!("inbox.css")} }
+        section { class: "inbox",
+            div { class: "inbox-heading",
+                h1 { "{labels.title} · {count}" }
+                button { id: "refresh-inbox", disabled, onclick: move |_| {
+                    feedback.set(None);
+                    refresh();
+                }, "{labels.refresh}" }
+            }
+            match feedback() {
+                Some(Ok(true)) => rsx! { p { role: "status", class: "inbox-saved", "{labels.saved}" } },
+                Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(error)}" } },
+                _ => rsx! {},
+            }
+            match source.as_ref() {
+                None => rsx! { p { role: "status", "{labels.loading}" } },
+                Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
+                Some(Ok(rows)) if rows.is_empty() => rsx! { p { role: "status", "{labels.empty}" } },
+                Some(Ok(rows)) => rsx! {
+                    div { class: "inbox-columns",
+                        div { class: "inbox-list",
+                            for entry in rows {
+                                {{
+                                    let id = entry.context.id;
+                                    let owner = match &entry.context.owner {
+                                        Owner::Planner => labels.planner.to_owned(),
+                                        Owner::T3 {..} => "T3 Code".to_owned(),
+                                        Owner::Task(task) => format!("{} · {task}",labels.task),
+                                    };
+                                    let run = entry.context.run.to_string();
+                                    let title = entry.question.as_ref().map_or(labels.native, |q| &q.question);
+                                    rsx! { button { key: "{id}", disabled, class:"inbox-item",
+                                        aria_pressed: active.is_some_and(|d| d.context.id == id),
+                                        onclick: move |_| { selected.set(Some(id)); feedback.set(None); },
+                                        small { "{&run[..8]} · {owner}" }
+                                        strong { "{title}" }
+                                    } }
+                                }}
+                            }
+                        }
+                        if let Some(entry) = active {
+                            {{
+                                let context = entry.context.clone();
+                                let id = context.id;
+                                let revision = context.revision.0;
+                                rsx! {
+                                    section { class:"inbox-detail",
+                                        div { class:"inbox-heading",
+                                            small { class: "notice", "{labels.waiting}" }
+                                            code { "{labels.plan} v{revision}" }
+                                        }
+                                        if let Some(question) = &entry.question {
+                                            Editor { key: "{id}", question: question.clone(), language, disabled,
+                                                submit: move |answer| submit((context.clone(), Some(answer))) }
+                                        } else {
+                                            Native { key: "{id}", context: context.clone(), language, discovery, disabled,
+                                                inspect: move |context| submit((context, None)) }
+                                        }
+                                        Original { entry: entry.clone(), language }
+                                    }
+                                }
+                            }}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Original(entry: Decision, language: Language) -> Element {
+    let labels = language.inbox();
+    let c = entry.context;
+    rsx! {
+        details { class:"inbox-source",
+            summary { "{labels.original}" }
+            p { "{entry.brief}" }
+            if let Some(task) = entry.task {
+                strong { "{task.title}" }
+                p { "{task.objective}" }
+            }
+            if let Some(sha) = c.candidate { code { "SHA · {sha}" } }
+            code { "{labels.project} · {c.project}" }
+            code { "{language.messages().request} · {c.request}" }
+            code { "{labels.run} · {c.run}" }
+            code { "{labels.plan} · {c.id.plan}" }
+        }
+    }
+}
+
+#[component]
+fn Editor(
+    question: Question,
+    language: Language,
+    disabled: bool,
+    submit: EventHandler<Answer>,
+) -> Element {
+    let labels = language.inbox();
+    let mut draft = use_signal(Answer::default);
+    let ready = !disabled && draft.read().valid(&question);
+    rsx! {
+        h2 { "{question.question}" }
+        p { "{question.reason}" }
+        if !question.choices.is_empty() {
+            div { class:"inbox-choices", role: "radiogroup", aria_label: "{question.question}",
+                for (i, option) in question.choices.iter().enumerate() {
+                    {{
+                        let choice = Some((i+1) as u8);
+                        let checked = draft.read().choice == choice;
+                        rsx! {
+                            label { class: "inbox-choice", "data-selected": "{checked}",
+                                if let Some(preview) = &option.preview {
+                                    {{
+                                        let (class, position) = match preview.layout {
+                                            Layout::Row => ("inbox-preview", labels.row),
+                                            Layout::Stack => ("inbox-preview stack", labels.stack),
+                                        };
+                                        rsx! {
+                                            span { class, role:"group", aria_label:"{position}",
+                                                for field in &preview.fields { span { "{field}" } }
+                                            }
+
+                                        }
+                                    }}
+                                }
+                                span { class:"inbox-option-name",
+                                    input { r#type:"radio", name:"decision-choice", checked, disabled,
+                                        onchange: move |_| draft.write().choice = choice }
+                                    strong { "{option.label}" }
+                                    if question.recommended == choice { small { "{labels.suggested}" } }
+                                }
+                                span { "{option.consequence}" }
+                            }
+                        }
+                    }}
+                }
+                label { class:"inbox-custom",
+                    input { r#type:"radio", name:"decision-choice", checked: draft.read().choice.is_none(), disabled,
+                        onchange: move |_| draft.write().choice = None }
+                    "{labels.custom}"
+                }
+            }
+        }
+        label { r#for:"decision-answer", "{labels.answer}" }
+        textarea { id:"decision-answer", rows:2, disabled,
+            oninput: move |event| draft.write().text = event.value() }
+        div { class:"inbox-footer",
+            small { "{labels.help}" }
+            button { id:"save-answer", class:"primary", disabled: !ready, onclick: move |_| {
+                if ready { submit.call(draft.peek().clone()); }
+            }, "{labels.save}" }
+        }
+    }
+}
+
+#[component]
+fn Native(
+    context: Context,
+    language: Language,
+    discovery: Report,
+    disabled: bool,
+    inspect: EventHandler<Context>,
+) -> Element {
+    let labels = language.inbox();
+    let Owner::T3 {
+        project,
+        ref binding,
+    } = context.owner
+    else {
+        return rsx! {};
+    };
+    let id = context.id.plan;
+    let original = context.clone();
+    let link = use_resource(move || {
+        let cli = launcher(discovery);
+        let expected = original.clone();
+        async move {
+            let g = journal()
+                .await
+                .ok()?
+                .generation(expected.run)
+                .await
+                .ok()??;
+            if g.decision().ok()??.context != expected {
+                return None;
+            }
+            cli?.planning_link(&g).await.ok()?
+        }
+    });
+    rsx! {
+        h2 { "{labels.native}" }
+        if let Some(Some(url)) = link.read().as_ref() {
+            a { href: "{url}", rel:"noreferrer noopener", target:"_blank", "{labels.open}" }
+        }
+        p { "{labels.fallback}" }
+        code { "Axiom plan {id}" }
+        code { "{language.messages().project_id} · {project}" }
+        code { "Thread · {binding.thread}" }
+        button { class:"primary", disabled, onclick: move |_| inspect.call(context.clone()), "{labels.inspect}" }
+    }
+}

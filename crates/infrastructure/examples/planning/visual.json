@@ -1,0 +1,20 @@
+{
+  "project": "41000000-0000-4000-8000-000000000004",
+  "request": "42000000-0000-4000-8000-000000000004",
+  "run": "43000000-0000-4000-8000-000000000004",
+  "brief": "Before planning, ask me to choose the date range filter. I need a visual comparison of one combined field versus two fields for start and end. Include both wireframe previews and recommend an option.",
+  "criteria": ["The chosen design supports keyboard entry of both dates."],
+  "repositories": [
+    {
+      "id": "44000000-0000-4000-8000-000000000004",
+      "project": "41000000-0000-4000-8000-000000000004",
+      "target": "Local",
+      "conventions": "Desktop date controls live in filters. Use day-month-year.",
+      "read": ["filters"],
+      "write": ["filters"],
+      "capabilities": ["Read", "Write", "Check"],
+      "commands": ["python3 -m unittest filters.test_dates"]
+    }
+  ],
+  "single_task": false
+}

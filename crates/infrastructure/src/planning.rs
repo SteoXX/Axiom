@@ -1,6 +1,7 @@
 use crate::SqliteJournal;
 use axiom_engine::{
     clarification::ProjectId,
+    decisions::{Decision, Error as DecisionError},
     ids::RunId,
     planning::{Error, Generation, Journal},
 };
@@ -20,6 +21,16 @@ fn decode((project, run, sequence, id, state): Row) -> Result<Generation, Error>
 }
 
 impl SqliteJournal {
+    /// Each run can expose only its latest decision. A replacement snapshot
+    /// makes earlier questions immediately ineligible for a reply.
+    pub async fn inbox(&self, project: Option<ProjectId>) -> Result<Vec<Decision>, DecisionError> {
+        self.latest_generations(project)
+            .await?
+            .into_iter()
+            .filter_map(|g| g.decision().transpose())
+            .collect()
+    }
+
     /// Latest snapshots for this project only, including unresolved launches.
     pub async fn generations(&self, project: ProjectId) -> Result<Vec<Generation>, Error> {
         self.latest_generations(Some(project)).await

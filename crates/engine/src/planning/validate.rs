@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Invalid {
     Input,
+    InvalidChoices,
     ForeignProject,
     UnsupportedTarget,
     Repository(RepositoryId),
@@ -181,6 +182,13 @@ impl Proposal {
     pub fn validate(&self, input: &Input) -> Result<(), Invalid> {
         input.validate()?;
         let (rationale, tasks) = match self {
+            Self::Options(q) => {
+                return if q.valid() && !q.choices.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Invalid::InvalidChoices)
+                };
+            }
             Self::Clarify { question, reason } => {
                 return if text(question) && text(reason) {
                     Ok(())

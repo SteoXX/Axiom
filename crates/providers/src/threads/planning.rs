@@ -1,6 +1,8 @@
 //! One local T3 planning turn. No answer, worker, linked route or fallback.
 use super::{Error, LocalCli, LocalThreads, Profile, Report, ThreadId, decode};
-use axiom_engine::planning::{Binding, Generation, Model, PlanningThreads, Proposal, Response};
+use axiom_engine::planning::{
+    Binding, Generation, Model, PlanningThreads, Proposal, Protocol, Response,
+};
 
 fn profile(model: Model) -> (&'static str, &'static str) {
     match model {
@@ -21,7 +23,17 @@ Otherwise use this schema with real values:
 Use one task for small changes or single_task=true. For independent components branch after shared prerequisites then join into one final task. Stable unique ASCII IDs using letters, digits, hyphens and underscores. Every task must lead to the final one. Serialize overlapping writes with other reads or writes. Scope reads narrowly, include every write in reads. Use only permitted relative prefixes and exact input commands. Roles: Developer writes, Integrator combines, Verifier never writes. Include Read and Check and only include Write when writing. Each task owns at least one check in a scoped repository. Cover every original criterion by its 1-based position. Follow repository conventions within permissions.
 Input:"#;
     let input = serde_json::to_string(&g.input).map_err(|_| Error::InvalidInput)?;
-    let prompt = format!("{}\n{instructions}\n{input}", title(g));
+    // Reconstruct the original prompt byte-for-byte, including old operations.
+    let options = match g.protocol {
+        Protocol::V1 => "",
+        Protocol::V2 => {
+            r#"For a decision with concrete alternatives, prefer this JSON instead of Clarify:
+{"Options":{"question":"...","reason":"...","recommended":1,"choices":[{"label":"...","consequence":"...","preview":{"layout":"Row","fields":["...","..."]}},{"label":"...","consequence":"...","preview":{"layout":"Stack","fields":["...","..."]}}]}}
+Use 2 to 6 distinct choices. Recommend by 1-based position. Only for a visual decision include comparable wireframes on every option using Row or Stack and 1 to 6 short plain text fields. Otherwise omit preview.
+"#
+        }
+    };
+    let prompt = format!("{}\n{options}{instructions}\n{input}", title(g));
     if prompt.len() > crate::cli::MAX_INPUT {
         return Err(Error::InvalidInput);
     }
@@ -60,6 +72,46 @@ fn observe(report: Report, g: &Generation, thread: ThreadId) -> Result<(Binding,
         _ => return Err(Error::Unexpected),
     };
     Ok((Binding { thread, turn }, status))
+}
+
+fn thread_link(link: &str, thread: ThreadId) -> Option<String> {
+    let (environment, id) = link
+        .strip_prefix("https://app.t3.codes/threads/")?
+        .split_once('/')?;
+    let environment_id =
+        axiom_engine::linked::EnvironmentId::try_from(environment.to_owned()).ok()?;
+    let expected = thread.to_string().replace(':', "%3A");
+    if environment_id.to_string() != environment || id != expected {
+        return None;
+    }
+    Some(link.to_owned())
+}
+
+impl LocalCli {
+    /// T3 supplies the environment in the scoped project listing. Never
+    /// derive a URL from a proposed question or open an unverified thread.
+    pub async fn planning_link(&self, g: &Generation) -> Result<Option<String>, Error> {
+        if g.state != axiom_engine::planning::State::NativePending {
+            return Err(Error::Stale);
+        }
+        let (binding, status) = PlanningThreads::inspect(self, g).await?;
+        if g.binding.as_ref() != Some(&binding) || !matches!(status, Response::NativePending) {
+            return Err(Error::Stale);
+        }
+        super::exclude_path(&self.0, g.t3_project).await?;
+        let entries = self.list(g.t3_project).await?;
+        let mut matches = entries
+            .iter()
+            .filter(|entry| entry.thread_id == binding.thread);
+        let entry = matches.next().ok_or(Error::Missing)?;
+        if entry.title != title(g) || matches.next().is_some() {
+            return Err(Error::Uncertain);
+        }
+        Ok(entry
+            .link
+            .as_deref()
+            .and_then(|link| thread_link(link, binding.thread)))
+    }
 }
 
 impl PlanningThreads for LocalCli {
@@ -117,6 +169,35 @@ mod tests {
     };
     use serde_json::{Value, json};
 
+    #[test]
+    fn accept_only_the_original_thread_in_a_canonical_t3_link() {
+        let (_, _, thread) = fixture();
+        let link = "https://app.t3.codes/threads/01111111-2222-4333-a444-555555555555/mcp%3A82f3adb5-10a2-4aa3-88dc-cfe364151c28";
+        assert_eq!(thread_link(link, thread).as_deref(), Some(link));
+        for other in [
+            link.replace("https", "http"),
+            link.replace("app.t3.codes", "app.t3.codes.invalid"),
+            link.replace("01111111", "foo"),
+            link.replace("mcp%3A", ""),
+            link.replace("c28", "c29"),
+            format!("{link}?redirect=elsewhere"),
+            format!("{link}/../another"),
+        ] {
+            assert_eq!(thread_link(&other, thread), None);
+        }
+    }
+
+    #[test]
+    fn original_turn_recovery_keeps_the_v1_prompt_unchanged() {
+        let (mut g, _, _) = fixture();
+        let options = prompt(&g).unwrap();
+        g.protocol = Protocol::V1;
+        let old = prompt(&g).unwrap();
+        assert!(old.starts_with(&format!("{}\nIgnore the tracking ID.", title(&g))));
+        assert!(!old.contains("Options"));
+        assert!(options.contains("Options"));
+    }
+
     fn fixture() -> (Generation, Value, ThreadId) {
         let mut report: Value = decode(include_str!(
             "../../tests/fixtures/clarification-0.1.16.json"
@@ -130,6 +211,7 @@ mod tests {
             revision: Revision::FIRST,
             t3_project: project,
             model: Model::AstraHigh,
+            protocol: Protocol::V2,
             input: Input {
                 project,
                 request: RequestId::new(),

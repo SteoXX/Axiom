@@ -134,6 +134,7 @@ pub struct Task {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Proposal {
+    Options(crate::decisions::Question),
     Clarify { question: String, reason: String },
     Plan { rationale: String, tasks: Vec<Task> },
 }

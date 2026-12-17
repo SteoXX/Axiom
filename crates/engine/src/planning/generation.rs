@@ -1,5 +1,9 @@
 use super::*;
 use crate::clarification::{Error as ProviderError, ThreadId, TurnId};
+use crate::{
+    decisions::{Question, Resolution},
+    implementation::CommitId,
+};
 
 /// An explicit, local T3 planning profile. No automatic model selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +22,13 @@ pub struct Binding {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
+    Options(Question),
+    TaskQuestion {
+        affected: Box<Task>,
+        head: Option<CommitId>,
+        prompt: Question,
+    },
+    Clarified(Box<Resolution>),
     Launching,
     Running,
     NativePending,
@@ -25,14 +36,37 @@ pub enum State {
     Failed,
     Malformed,
     Invalid(Invalid),
-    NeedsInput { question: String, reason: String },
-    NonExecutable { rationale: String, tasks: Vec<Task> },
+    NeedsInput {
+        question: String,
+        reason: String,
+    },
+    NonExecutable {
+        rationale: String,
+        tasks: Vec<Task>,
+    },
 }
 
 impl State {
+    pub fn waiting_for_answer(&self) -> bool {
+        matches!(
+            self,
+            Self::NeedsInput { .. }
+                | Self::Options(_)
+                | Self::TaskQuestion { .. }
+                | Self::NativePending
+        )
+    }
+
     pub fn pending(&self) -> bool {
         matches!(self, Self::Launching | Self::Running | Self::NativePending)
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Protocol {
+    #[default]
+    V1,
+    V2,
 }
 
 /// The plan identity also correlates its one generation operation. Journal
@@ -45,6 +79,8 @@ pub struct Generation {
     pub input: Input,
     pub t3_project: ProjectId,
     pub model: Model,
+    #[serde(default)]
+    pub protocol: Protocol,
     pub binding: Option<Binding>,
     pub state: State,
 }
@@ -114,6 +150,7 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
             input,
             t3_project,
             model,
+            protocol: Protocol::V2,
             binding: None,
             state: State::Launching,
         };
@@ -146,6 +183,7 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
             Response::Proposed(proposal) => match proposal.validate(&generation.input) {
                 Err(e) => State::Invalid(e),
                 Ok(()) => match proposal {
+                    Proposal::Options(question) => State::Options(question),
                     Proposal::Clarify { question, reason } => {
                         State::NeedsInput { question, reason }
                     }

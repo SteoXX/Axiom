@@ -1,0 +1,171 @@
+use axiom_engine::{decisions::*, implementation::CommitId};
+
+fn policy(autonomy: Autonomy) -> Policy {
+    Policy {
+        autonomy,
+        permitted: true,
+        paid_usage_allowed_or_unused: true,
+        within_limits: true,
+        material_ambiguity: false,
+    }
+}
+
+fn current(candidate: &CommitId) -> Gates<'_> {
+    Gates {
+        candidate,
+        verified: Some(candidate),
+        review: Review::Passed(candidate),
+        effects_resolved: true,
+        destination_allowed: true,
+        branch_rules_pass: true,
+    }
+}
+
+#[test]
+fn each_mode_distinguishes_plans_stages_publication_and_project_merge_opt_in() {
+    use Action::*;
+    use Autonomy::*;
+    use Outcome::*;
+    let head = CommitId::try_from("b".repeat(40)).unwrap();
+    let gates = current(&head);
+    assert_eq!(Autonomy::default(), Autonomous);
+    for (mode, simple, complex, major, pr, merge) in [
+        (Assisted, Confirm, Confirm, Confirm, Confirm, Confirm),
+        (Supervised, Confirm, Confirm, Continue, Confirm, Confirm),
+        (Autonomous, Continue, Confirm, Continue, Continue, Confirm),
+        (
+            FullAutonomous,
+            Continue,
+            Continue,
+            Continue,
+            Continue,
+            Continue,
+        ),
+    ] {
+        let p = policy(mode);
+        assert_eq!(
+            p.evaluate(Plan {
+                complex: false,
+                require_confirmation: false
+            }),
+            simple
+        );
+        assert_eq!(
+            p.evaluate(Plan {
+                complex: true,
+                require_confirmation: false
+            }),
+            complex
+        );
+        assert_eq!(
+            p.evaluate(Plan {
+                complex: false,
+                require_confirmation: true
+            }),
+            Confirm
+        );
+        assert_eq!(p.evaluate(Routine), Continue);
+        assert_eq!(p.evaluate(MajorStage), major);
+        assert_eq!(p.evaluate(PullRequest(gates)), pr);
+        assert_eq!(
+            p.evaluate(Merge {
+                gates,
+                project_opt_in: false
+            }),
+            Confirm
+        );
+        assert_eq!(
+            p.evaluate(Merge {
+                gates,
+                project_opt_in: true
+            }),
+            merge
+        );
+    }
+}
+
+#[test]
+fn no_mode_overrides_a_hard_limit_ambiguity_or_outdated_evidence() {
+    use Autonomy::*;
+    use Outcome::*;
+    let head = CommitId::try_from("b".repeat(40)).unwrap();
+    let other = CommitId::try_from("a".repeat(40)).unwrap();
+    let good = current(&head);
+    for mode in [Assisted, Supervised, Autonomous, FullAutonomous] {
+        let p = policy(mode);
+        for opted_in in [true, false] {
+            let merge = |gates| Action::Merge {
+                gates,
+                project_opt_in: opted_in,
+            };
+            assert_eq!(
+                Policy {
+                    permitted: false,
+                    ..p
+                }
+                .evaluate(merge(good)),
+                Blocked(Block::Permission)
+            );
+            assert_eq!(
+                Policy {
+                    paid_usage_allowed_or_unused: false,
+                    ..p
+                }
+                .evaluate(merge(good)),
+                Blocked(Block::PaidUsage)
+            );
+            assert_eq!(
+                Policy {
+                    within_limits: false,
+                    ..p
+                }
+                .evaluate(merge(good)),
+                Blocked(Block::Limit)
+            );
+            assert_eq!(
+                Policy {
+                    material_ambiguity: true,
+                    ..p
+                }
+                .evaluate(merge(good)),
+                Clarify
+            );
+            for invalid in [
+                Gates {
+                    verified: None,
+                    ..good
+                },
+                Gates {
+                    verified: Some(&other),
+                    ..good
+                },
+                Gates {
+                    review: Review::Required,
+                    ..good
+                },
+                Gates {
+                    review: Review::Passed(&other),
+                    ..good
+                },
+                Gates {
+                    destination_allowed: false,
+                    ..good
+                },
+                Gates {
+                    effects_resolved: false,
+                    ..good
+                },
+                Gates {
+                    branch_rules_pass: false,
+                    ..good
+                },
+            ] {
+                assert_eq!(p.evaluate(merge(invalid)), Blocked(Block::Evidence));
+                assert_eq!(
+                    p.evaluate(Action::PullRequest(invalid)),
+                    Blocked(Block::Evidence)
+                );
+            }
+        }
+    }
+}

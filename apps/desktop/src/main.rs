@@ -5,6 +5,7 @@ mod catalog;
 mod discovery;
 mod history;
 mod implementation;
+mod inbox;
 mod linked;
 mod messages;
 
