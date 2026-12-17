@@ -160,12 +160,16 @@ pub(super) async fn record(
 pub(super) async fn within_capacity(
     db: &mut SqliteConnection,
     run: RunId,
-    pool: u16,
+    provider: &axiom_engine::scheduler::Provider,
 ) -> Result<bool, Error> {
-    if capacity(db, run).await?.check(0, pool).is_err() {
+    if capacity(db, run)
+        .await?
+        .check(0, provider.capacity)
+        .is_err()
+    {
         return Ok(false);
     }
-    crate::scheduler::allows_start(db, run, pool)
+    crate::scheduler::allows_start(db, run, provider)
         .await
         .map_err(storage)
 }
@@ -219,18 +223,35 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
     // T3 may continue background work while asking a native question or
     // resume it outside this process. Keep that reservation until observed.
     // Local plan questions follow a completed turn and need no active slot.
-    let (global,local,running_plans,running_project_plans):(i64,i64,i64,i64)=sqlx::query_as(
+    let (global,local,running_turns,running_project_turns):(i64,i64,i64,i64)=sqlx::query_as(
         "WITH active AS (
-           SELECT requests.project_id, json_extract(g.state,'$.state') AS phase,progress.status
+           SELECT requests.project_id, progress.status,
+                  json_extract(g.state,'$.state') AS plan_phase,
+                  CASE WHEN json_valid(f.state)
+                       THEN json_extract(f.state,'$.id')=substr(runs.run_id,-36)
+                        AND json_extract(f.state,'$.phase')='Bound'
+                        AND json_extract(f.state,'$.binding.status')='Running'
+                  END AS implementing,
+                  CASE WHEN json_valid(c.state)
+                       THEN json_extract(c.state,'$.id')=substr(runs.run_id,-36)
+                        AND json_extract(c.state,'$.phase') IN ('Asking','Finishing')
+                  END AS clarifying
            FROM runs JOIN requests USING(request_id) JOIN progress USING(run_id)
            LEFT JOIN planning g ON json_extract(intent,'$.workflow')='Planning'
                AND g.run_id=substr(runs.run_id,-36) AND g.sequence=progress.revision
+           LEFT JOIN features f ON json_extract(intent,'$.workflow')='Implementation'
+               AND f.revision=progress.revision
+           LEFT JOIN clarifications c ON json_extract(intent,'$.workflow')='Clarification'
+               AND c.revision=progress.revision
            WHERE progress.revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
+         ), occupied AS (
+           SELECT project_id, plan_phase='Running' OR implementing OR clarifying AS confirmed
+           FROM active WHERE json_extract(status,'$')='Active' OR plan_phase='NativePending'
          )
          SELECT count(*), count(*) FILTER(WHERE project_id=?1),
-                count(*) FILTER(WHERE phase='Running'),
-                count(*) FILTER(WHERE phase='Running' AND project_id=?1)
-         FROM active WHERE json_extract(status,'$')='Active' OR phase='NativePending'",
+                count(*) FILTER(WHERE confirmed),
+                count(*) FILTER(WHERE confirmed AND project_id=?1)
+         FROM occupied",
     )
     .bind(&owner)
     .fetch_one(&mut *db)
@@ -262,8 +283,8 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
     };
     Ok(Budget {
         global: global + scheduled,
-        running_plans,
-        running_project_plans,
+        running_turns,
+        running_project_turns,
         project: local + project_slots,
         global_limit: limit(Limit::GlobalAgents)?,
         provider_limit: provider

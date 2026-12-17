@@ -14,7 +14,7 @@ async fn main() -> Result<(), Error> {
     let engine = Feature {
         journal: SqliteJournal::open(profile)
             .await?
-            .with_provider_limit(axiom_providers::WorkerCli::profile_limit().await),
+            .with_start_profile(|| Box::pin(axiom_providers::WorkerCli::start_profile())),
         git: Git,
         threads: threads.ok_or(Error::Uncertain)?,
     };

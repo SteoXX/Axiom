@@ -57,9 +57,15 @@ impl Language {
     pub(crate) fn schedule_error(self, error: axiom_engine::scheduler::Error) -> &'static str {
         use axiom_engine::scheduler::Error::*;
         match error {
-            Offline=>self.translated("T3 is offline or unsupported. Check T3 setup and reconnect to the original profile.","T3 è offline o non supportato. Controlla la configurazione e riconnetti il profilo originale."),
-            Profile=>self.pipeline().profile,
-            Worker=>self.translated("Check the original worker and checkout before reconciling.","Controlla il worker e il worktree originali prima di riconciliare."),
+            Offline => self.translated(
+                "T3 is unavailable or did not respond. Reconnect to the original profile before reconciling.",
+                "T3 non è disponibile o non ha risposto. Riconnetti il profilo originale prima di riconciliare.",
+            ),
+            Profile => self.pipeline().profile,
+            Worker => self.translated(
+                "Check the original T3 thread and checkout before reconciling.",
+                "Controlla il thread T3 e il worktree originali prima di riconciliare.",
+            ),
             Storage => self.implementation_messages().storage,
             Stale => self.implementation_messages().stale_run,
             Limit => self.translated(
@@ -95,8 +101,8 @@ impl Language {
                 "Il piano richiede un adattatore di integrazione.",
             ),
             profile: tr(
-                "The worker profile is unverified. Check its server receipt and delegation settings.",
-                "Il profilo worker non è verificato. Controlla la ricevuta del server e le impostazioni di delega.",
+                "Check the original worker profile, server receipt, model access and delegation settings.",
+                "Controlla il profilo worker originale, la ricevuta del server, l’accesso al modello e le impostazioni di delega.",
             ),
             consent: tr(
                 "Authorize local Codex Sol Medium and the listed checks. Worktrees do not sandbox commands.",

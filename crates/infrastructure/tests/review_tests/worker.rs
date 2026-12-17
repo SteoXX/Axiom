@@ -75,6 +75,9 @@ struct Threads {
     path: RefCell<Option<PathBuf>>,
     status: Cell<AgentStatus>,
     lose_receipt: bool,
+    preflight_error: Option<ProviderError>,
+    lookup_error: Cell<Option<ProviderError>>,
+    wrong_turn: Cell<bool>,
     file: &'static str,
 }
 
@@ -84,12 +87,19 @@ impl Default for Threads {
             path: Default::default(),
             status: Cell::new(AgentStatus::Running),
             lose_receipt: false,
+            preflight_error: None,
+            lookup_error: Cell::new(None),
+            wrong_turn: Cell::new(false),
             file: "src/change.txt",
         }
     }
 }
 
 impl FeatureThreads for &Threads {
+    async fn preflight(&self, _: &Run) -> Result<(), ProviderError> {
+        self.preflight_error.map_or(Ok(()), Err)
+    }
+
     async fn register(&self, run: &Run) -> Result<ProjectId, ProviderError> {
         assert_eq!(run.phase, Phase::Registering);
         ProjectId::parse("01111111-2222-4333-a444-555555555555")
@@ -116,7 +126,13 @@ impl FeatureThreads for &Threads {
 
     async fn find(&self, run: &Run) -> Result<Option<feature::Binding>, ProviderError> {
         assert_eq!(self.path.borrow().as_ref(), Some(&run.path));
-        let turn = binding();
+        if let Some(error) = self.lookup_error.get() {
+            return Err(error);
+        }
+        let mut turn = binding();
+        if self.wrong_turn.get() {
+            turn.turn.0.push_str("-other");
+        }
         Ok(Some(feature::Binding {
             project: run.project.unwrap(),
             thread: turn.thread,
@@ -137,8 +153,9 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
     let operation = launch.lease.operation;
     assert_eq!(
         drive(&db, &launch, &threads, Step::Start(&root)).await,
-        Ok(Observation::Unknown)
+        Err(feature::Error::Provider(ProviderError::Timeout))
     );
+    assert!(db.active().await.unwrap()[0].lease.unknown);
     assert!(
         !db.recover_prelaunch(RequestId::new(), operation)
             .await
@@ -191,7 +208,20 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
     assert_eq!(check.command, "git diff --exit-code");
     assert!(check.passed);
     fs::write(saved.path.join("untracked"), "changed").unwrap();
+    let mut connection = reject_event(dir.path()).await;
+    assert_eq!(
+        db.revalidate_worker(id, operation).await,
+        Err(feature::Error::Storage)
+    );
+    sqlx::query("DROP TRIGGER reject_event")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     assert!(!db.revalidate_worker(id, operation).await.unwrap());
+    assert_eq!(
+        db.revalidate_worker(id, operation).await,
+        Err(feature::Error::Stale)
+    );
     assert_eq!(
         db.schedule(id, &provider()).await.unwrap().unwrap().tasks[0].state,
         TaskState::Failed
@@ -335,4 +365,115 @@ async fn stale_payload_and_prelaunch_cancellation_cannot_start_a_worker() {
     );
     assert!(db.active().await.unwrap().is_empty());
     assert!(threads.path.borrow().is_none());
+}
+
+async fn reject_event(dir: &Path) -> sqlx::SqliteConnection {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_event BEFORE INSERT ON schedules
+         BEGIN SELECT RAISE(FAIL, 'test write failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection
+}
+
+#[tokio::test]
+async fn observation_write_failure_preserves_the_original_intent_and_reports_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    let mut connection = reject_event(dir.path()).await;
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Err(feature::Error::Storage)
+    );
+    let held = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(held.lease.operation, launch.lease.operation);
+    assert!(held.lease.unknown);
+    assert_eq!(
+        db.worker_run(held.lease.operation)
+            .await
+            .unwrap()
+            .unwrap()
+            .phase,
+        Phase::Bound
+    );
+    sqlx::query("DROP TRIGGER reject_event")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Inspect).await,
+        Ok(Observation::Running)
+    );
+    assert!(!db.active().await.unwrap()[0].lease.unknown);
+}
+
+#[tokio::test]
+async fn stale_and_unavailable_inspections_keep_the_lease_and_the_specific_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Ok(Observation::Running)
+    );
+    threads.wrong_turn.set(true);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Err(feature::Error::Stale)
+    );
+    assert!(db.active().await.unwrap()[0].lease.unknown);
+    threads.wrong_turn.set(false);
+    for error in [
+        ProviderError::Unavailable,
+        ProviderError::ProjectAmbiguous,
+        ProviderError::NativeRequest,
+    ] {
+        assert_eq!(
+            drive(&db, &launch, &threads, Step::Inspect).await,
+            Ok(Observation::Running)
+        );
+        threads.lookup_error.set(Some(error));
+        assert_eq!(
+            drive(&db, &launch, &threads, Step::Inspect).await,
+            Err(feature::Error::Provider(error))
+        );
+        let held = db.active().await.unwrap().pop().unwrap();
+        assert_eq!(held.lease.operation, launch.lease.operation);
+        assert!(held.lease.unknown);
+        threads.lookup_error.set(None);
+    }
+}
+
+#[tokio::test]
+async fn rejected_worker_profile_surfaces_the_cause_and_never_launches() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads {
+        preflight_error: Some(ProviderError::ProjectAmbiguous),
+        ..Default::default()
+    };
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Err(feature::Error::Provider(ProviderError::ProjectAmbiguous))
+    );
+    assert!(threads.path.borrow().is_none());
+    assert!(db.active().await.unwrap().is_empty());
+    assert_eq!(
+        db.schedule(launch.generation.input.run, &provider())
+            .await
+            .unwrap()
+            .unwrap()
+            .tasks[0]
+            .state,
+        TaskState::Failed
+    );
 }

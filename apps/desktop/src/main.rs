@@ -61,7 +61,7 @@ async fn open_journal(
 ) -> Result<axiom_infrastructure::SqliteJournal, axiom_engine::clarification::Error> {
     Ok(axiom_infrastructure::SqliteJournal::open(dir)
         .await?
-        .with_provider_limit(axiom_providers::WorkerCli::profile_limit().await))
+        .with_start_profile(|| Box::pin(axiom_providers::WorkerCli::start_profile())))
 }
 
 fn profile_path() -> Option<PathBuf> {

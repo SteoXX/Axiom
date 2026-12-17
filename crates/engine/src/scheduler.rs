@@ -193,8 +193,8 @@ pub struct Budget {
     pub project: i64,
     /// Subset of existing turns that have a confirmed running receipt.
     /// Used for projection only. These still consume capacity until terminal.
-    pub running_plans: i64,
-    pub running_project_plans: i64,
+    pub running_turns: i64,
+    pub running_project_turns: i64,
     pub global_limit: u16,
     pub provider_limit: u16,
     pub project_limit: u16,
@@ -350,8 +350,8 @@ impl Admission<'_> {
     /// compatible project for a group which needs an unresolved lease to end.
     fn can_drain(&self, req: &Requirements, task: &Task) -> bool {
         let mut available = self.budget;
-        available.global -= self.budget.running_plans;
-        available.project -= self.budget.running_project_plans;
+        available.global -= self.budget.running_turns;
+        available.project -= self.budget.running_project_turns;
         for held in self.held {
             if held.lease.unknown {
                 if conflict(req, task, &held.requirements, &held.task).is_some() {

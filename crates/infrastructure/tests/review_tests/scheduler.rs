@@ -920,7 +920,9 @@ async fn uncertain_lease_cannot_starve_small_work_behind_a_weighted_waiter() {
 async fn dedicated_provider_limit_is_enforced_before_any_worker_lease() {
     let dir = tempfile::tempdir().unwrap();
     let (mut p, _, _) = setup(dir.path()).await;
-    p.journal = p.journal.with_provider_limit(1);
+    p.journal = p
+        .journal
+        .with_start_profile(|| Box::pin(async { Provider::local(1) }));
     let mut launch = input();
     launch.run = RunId::new();
     p.start(launch.clone(), launch.project, Model::SolMedium)
@@ -1157,7 +1159,9 @@ async fn disjoint_sibling_does_not_forfeit_an_older_runs_resource_priority() {
 async fn new_planning_turns_cannot_repeatedly_take_the_last_released_slot() {
     let dir = tempfile::tempdir().unwrap();
     let (mut p, a, request) = setup(dir.path()).await;
-    p.journal = p.journal.with_provider_limit(1);
+    p.journal = p
+        .journal
+        .with_start_profile(|| Box::pin(async { Provider::local(1) }));
     let db = &p.journal;
     let g = graph(&p, &a, &request, &["old"]).await;
     let mut first = input();
@@ -1196,4 +1200,122 @@ async fn new_planning_turns_cannot_repeatedly_take_the_last_released_slot() {
     next.run = RunId::new();
     next.request = RequestId::new();
     p.start(next, project, Model::SolMedium).await.unwrap();
+}
+
+#[tokio::test]
+async fn confirmed_standalone_turns_yield_to_an_older_one_slot_budget() {
+    use axiom_engine::{clarification as c, feature as f};
+    for finish_question in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut p, a, request) = setup(dir.path()).await;
+        p.journal = p
+            .journal
+            .with_start_profile(|| Box::pin(async { Provider::local(2) }));
+        let db = &p.journal;
+        set(db, a.id, Layer::NextRun, &[(Limit::GlobalAgents, 1)]).await;
+        let g = graph(&p, &a, &request, &["old"]).await;
+        let mut old: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/m2-v4.json")).unwrap();
+        let mut question: c::Run = serde_json::from_value(old["clarifications"].take()).unwrap();
+        let mut feature: f::Run = serde_json::from_value(old["features"].take()).unwrap();
+        feature.implementation = None;
+        feature.delivery = None;
+        let mut binding = feature.binding.take().unwrap();
+        binding.status = f::AgentStatus::Running;
+        feature.revision = 1;
+        feature.phase = f::Phase::Preparing;
+        f::Journal::append(db, &feature).await.unwrap();
+        feature.revision += 1;
+        feature.phase = f::Phase::Bound;
+        feature.binding = Some(binding);
+        f::Journal::append(db, &feature).await.unwrap();
+        question.revision = 1;
+        question.phase = c::Phase::Launching;
+        c::Journal::append(db, &question).await.unwrap();
+        question.revision += 1;
+        question.phase = c::Phase::Asking;
+        c::Journal::append(db, &question).await.unwrap();
+        db.enqueue(RequestId::new(), &g, Default::default(), false)
+            .await
+            .unwrap();
+        let pool = Provider::local(2);
+        assert!(db.reserve(&pool).await.unwrap().is_none());
+
+        // Either order must protect the next release from being refilled.
+        feature.revision += 1;
+        feature.binding.as_mut().unwrap().status = f::AgentStatus::Completed;
+        question.revision += 1;
+        question.phase = c::Phase::Completed;
+        if finish_question {
+            c::Journal::append(db, &question).await.unwrap();
+            let mut other = question.clone();
+            other.revision += 1;
+            other.id = RunId::new().to_string().parse().unwrap();
+            other.phase = c::Phase::Launching;
+            assert_eq!(c::Journal::append(db, &other).await, Err(c::Error::Limit));
+            assert!(db.reserve(&pool).await.unwrap().is_none());
+            f::Journal::append(db, &feature).await.unwrap();
+        } else {
+            f::Journal::append(db, &feature).await.unwrap();
+            let mut other = feature.clone();
+            other.revision += 1;
+            other.id = RunId::new().to_string().parse().unwrap();
+            other.phase = f::Phase::Preparing;
+            other.binding = None;
+            assert_eq!(
+                f::Journal::append(db, &other).await,
+                Err(f::Error::Provider(c::Error::Limit))
+            );
+            assert!(db.reserve(&pool).await.unwrap().is_none());
+            c::Journal::append(db, &question).await.unwrap();
+        }
+        assert_eq!(db.reserve(&pool).await.unwrap().unwrap().task.project, a.id);
+    }
+}
+
+#[tokio::test]
+async fn stale_worker_identity_retains_the_ceiling_without_vetoing_a_planning_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, a, request) = setup(dir.path()).await;
+    p.journal = p
+        .journal
+        .with_start_profile(|| Box::pin(async { Provider::local(1) }));
+    let g = graph(&p, &a, &request, &["old"]).await;
+    p.journal
+        .enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    // A restart left a one-slot receipt, but the live server no longer matches.
+    p.journal = SqliteJournal::open(dir.path())
+        .await
+        .unwrap()
+        .with_start_profile(|| {
+            Box::pin(async {
+                Provider {
+                    capacity: 1,
+                    ..Default::default()
+                }
+            })
+        });
+    let db = &p.journal;
+    assert!(db.reserve(&Provider::default()).await.unwrap().is_none());
+    let mut next = input();
+    next.run = RunId::new();
+    let id = next.project;
+    let mut turn = p.start(next.clone(), id, Model::SolMedium).await.unwrap();
+    next.run = RunId::new();
+    next.request = RequestId::new();
+    assert_eq!(p.start(next, id, Model::SolMedium).await, Err(Error::Limit));
+    turn.sequence += 1;
+    turn.state = State::Failed;
+    db.append(&turn).await.unwrap();
+    assert_eq!(
+        db.reserve(&Provider::local(1))
+            .await
+            .unwrap()
+            .unwrap()
+            .task
+            .project,
+        a.id
+    );
 }

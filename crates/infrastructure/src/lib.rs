@@ -12,7 +12,7 @@ pub mod worker;
 pub use git::Git;
 
 use axiom_engine::clarification::{Error, Journal, Run};
-use axiom_engine::feature;
+use axiom_engine::{feature, scheduler::Provider};
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -81,18 +81,30 @@ pub async fn worktree_root(profile: &Path) -> Result<std::path::PathBuf, feature
     Ok(root)
 }
 
+// Only standalone starts need a profile lookup. Scheduled launches supply
+// their own current provider to reserve. Never call this hook under SQLite.
+type StartProfile = fn() -> std::pin::Pin<Box<dyn Future<Output = Provider> + Send>>;
+
 #[derive(Clone)]
 pub struct SqliteJournal {
     pool: SqlitePool,
-    provider_limit: u16,
+    start_profile: StartProfile,
 }
 
 impl SqliteJournal {
-    /// Apply the trusted local provider ceiling to pre-scheduler workflows.
-    /// Their grants share the exact same capacity query as scheduled work.
-    pub fn with_provider_limit(mut self, slots: u16) -> Self {
-        self.provider_limit = slots;
+    /// Read the live worker eligibility and the shared ceiling immediately
+    /// before a standalone clarification, implementation or planning intent.
+    pub fn with_start_profile(mut self, probe: StartProfile) -> Self {
+        self.start_profile = probe;
         self
+    }
+
+    async fn starting(&self, starts: bool) -> Option<Provider> {
+        if starts {
+            Some((self.start_profile)().await)
+        } else {
+            None
+        }
     }
 
     pub async fn close(self) {
@@ -193,7 +205,14 @@ impl SqliteJournal {
         tx.commit().await.map_err(|_| Error::Storage)?;
         Ok(Self {
             pool,
-            provider_limit: u16::MAX,
+            start_profile: || {
+                Box::pin(async {
+                    Provider {
+                        capacity: u16::MAX,
+                        ..Provider::default()
+                    }
+                })
+            },
         })
     }
 }
@@ -217,6 +236,10 @@ impl Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &Run) -> Result<(), Error> {
+        use axiom_engine::clarification::Phase;
+        let profile = self
+            .starting(matches!(next.phase, Phase::Launching | Phase::Sending))
+            .await;
         let event =
             axiom_engine::history::Event::clarification(next).map_err(|_| Error::Storage)?;
         let mut tx = self
@@ -240,9 +263,8 @@ impl Journal for SqliteJournal {
         history::record(&mut tx, event, None)
             .await
             .map_err(|_| Error::Storage)?;
-        use axiom_engine::clarification::Phase;
-        if matches!(next.phase, Phase::Launching | Phase::Sending)
-            && !history::within_capacity(&mut tx, run, self.provider_limit)
+        if let Some(profile) = profile
+            && !history::within_capacity(&mut tx, run, &profile)
                 .await
                 .map_err(|_| Error::Storage)?
         {
@@ -275,6 +297,12 @@ impl feature::Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &feature::Run) -> Result<(), feature::Error> {
+        let profile = self
+            .starting(matches!(
+                next.phase,
+                feature::Phase::Preparing | feature::Phase::Launching
+            ))
+            .await;
         let event =
             axiom_engine::history::Event::feature(next).map_err(|_| feature::Error::Storage)?;
         let snapshot = next.clone();
@@ -303,12 +331,10 @@ impl feature::Journal for SqliteJournal {
         history::record(&mut tx, event, None)
             .await
             .map_err(|_| feature::Error::Storage)?;
-        if matches!(
-            next.phase,
-            feature::Phase::Preparing | feature::Phase::Launching
-        ) && !history::within_capacity(&mut tx, run, self.provider_limit)
-            .await
-            .map_err(|_| feature::Error::Storage)?
+        if let Some(profile) = profile
+            && !history::within_capacity(&mut tx, run, &profile)
+                .await
+                .map_err(|_| feature::Error::Storage)?
         {
             return Err(feature::Error::Provider(Error::Limit));
         }

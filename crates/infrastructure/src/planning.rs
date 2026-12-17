@@ -114,6 +114,7 @@ impl Journal for SqliteJournal {
                     })?;
             }
         }
+        let profile = self.starting(next.state == State::Launching).await;
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
@@ -143,8 +144,8 @@ impl Journal for SqliteJournal {
             .await
             .map_err(|_| Error::Storage)?;
         guard(&mut tx, next).await?;
-        if next.state == State::Launching
-            && !crate::history::within_capacity(&mut tx, next.input.run, self.provider_limit)
+        if let Some(profile) = profile
+            && !crate::history::within_capacity(&mut tx, next.input.run, &profile)
                 .await
                 .map_err(|_| Error::Storage)?
         {

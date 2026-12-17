@@ -3,14 +3,29 @@
 use crate::{Git, SqliteJournal, git};
 use axiom_engine::{
     catalog::Target,
+    clarification::Error as ProviderError,
     execution::{self, permitted_files},
     feature::{Error, Feature, FeatureThreads, Journal, Phase, Run},
     ids::{RequestId, RunId},
     implementation::{Stage, candidate_is_current},
-    planning::{Generation, Journal as PlanJournal, Task},
-    scheduler::{Launch, Observation, OperationId},
+    planning::{Error as PlanError, Generation, Journal as PlanJournal, Task},
+    scheduler::{Error as ScheduleError, Launch, Observation, OperationId},
 };
 use std::path::Path;
+
+fn journal_error(error: ScheduleError) -> Error {
+    match error {
+        ScheduleError::Stale => Error::Stale,
+        ScheduleError::Storage => Error::Storage,
+        ScheduleError::Offline => Error::Provider(ProviderError::Unavailable),
+        ScheduleError::Profile => Error::Provider(ProviderError::ProjectAmbiguous),
+        ScheduleError::Limit => Error::Provider(ProviderError::Limit),
+        ScheduleError::Worker => Error::Uncertain,
+        ScheduleError::Invalid | ScheduleError::Confirmation | ScheduleError::Unapproved => {
+            Error::InvalidInput
+        }
+    }
+}
 
 struct Attempt<'a> {
     db: &'a SqliteJournal,
@@ -24,18 +39,27 @@ impl SqliteJournal {
         let g = self
             .generation(id)
             .await
-            .map_err(|_| Error::Storage)?
+            .map_err(|error| match error {
+                PlanError::Stale => Error::Stale,
+                PlanError::Storage => Error::Storage,
+                PlanError::Provider(e) => Error::Provider(e),
+                PlanError::Invalid(_) => Error::InvalidInput,
+                PlanError::Limit => Error::Provider(ProviderError::Limit),
+            })?
             .ok_or(Error::Stale)?;
         let (task, _) = execution::local_writer(&g).ok_or(Error::Stale)?;
         let run = self.worker_run(op).await?.ok_or(Error::Stale)?;
         let work = run.implementation.as_ref().ok_or(Error::Stale)?;
         let valid = work.stage == Stage::Passed
-            && check_base(&g, task, &run).await.is_ok()
-            && candidate_is_current(&Git, &run).await;
+            && match check_base(&g, task, &run).await {
+                Ok(()) => candidate_is_current(&Git, &run).await,
+                Err(Error::InvalidCandidate) => false,
+                Err(error) => return Err(error),
+            };
         if !valid {
             self.invalidate_worker(id, op)
                 .await
-                .map_err(|_| Error::Stale)?;
+                .map_err(journal_error)?;
         }
         Ok(valid)
     }
@@ -151,7 +175,7 @@ pub async fn drive(
     let saved = db
         .active()
         .await
-        .map_err(|_| Error::Storage)?
+        .map_err(journal_error)?
         .into_iter()
         .find(|l| l.lease.operation == launch.lease.operation)
         .ok_or(Error::Stale)?;
@@ -173,39 +197,40 @@ pub async fn drive(
         && db
             .recover_prelaunch(RequestId::new(), launch.lease.operation)
             .await
-            .map_err(|_| Error::Storage)?
+            .map_err(journal_error)?
     {
         return Ok(Observation::Cancelled);
     }
-    let observed = match step {
+    // A failed observation leaves the worker's outcome unresolved. Persist
+    // the conservative lease state before returning the original error.
+    let (observed, problem) = match step {
         Step::Start(root) => {
             if worker.journal.current().await?.is_some() {
                 return Err(Error::Stale);
             }
             match execution::start(&worker, launch, root).await {
-                Ok(_) => Observation::Running,
-                Err(Error::Stale | Error::Storage) => Observation::Unknown,
-                Err(_) => match worker.journal.current().await?.map(|r| r.phase) {
+                Ok(_) => (Observation::Running, None),
+                Err(error @ (Error::Stale | Error::Storage)) => (Observation::Unknown, Some(error)),
+                Err(error) => match worker.journal.current().await?.map(|r| r.phase) {
                     Some(Phase::Launching | Phase::Bound | Phase::Registering) => {
-                        Observation::Unknown
+                        (Observation::Unknown, Some(error))
                     }
-                    _ => Observation::Failed,
+                    // No provider launch is outstanding. Preserve the reason
+                    // for a failed preflight or a confirmed rejection.
+                    _ => (Observation::Failed, Some(error)),
                 },
             }
         }
         Step::Inspect => match execution::follow(&worker, launch.lease.cancel_requested).await {
             Ok(Observation::Succeeded) => {
                 let run = worker.journal.current().await?.ok_or(Error::Uncertain)?;
-                if check_base(&launch.generation, &launch.task, &run)
-                    .await
-                    .is_ok()
-                {
-                    Observation::Succeeded
-                } else {
-                    Observation::Failed
+                match check_base(&launch.generation, &launch.task, &run).await {
+                    Ok(()) => (Observation::Succeeded, None),
+                    Err(Error::InvalidCandidate) => (Observation::Failed, None),
+                    Err(error) => (Observation::Unknown, Some(error)),
                 }
             }
-            Ok(outcome) => outcome,
+            Ok(outcome) => (outcome, None),
             Err(
                 Error::InvalidCandidate | Error::NoChanges | Error::TestUnavailable | Error::Git,
             ) if worker.journal.current().await?.is_some_and(|r| {
@@ -214,9 +239,9 @@ pub async fn drive(
                         .is_some_and(|i| !matches!(i.stage, Stage::Testing | Stage::Committing))
             }) =>
             {
-                Observation::Failed
+                (Observation::Failed, None)
             }
-            Err(_) => Observation::Unknown,
+            Err(error) => (Observation::Unknown, Some(error)),
         },
     };
     if !matches!(observed, Observation::Unknown if launch.lease.unknown)
@@ -224,7 +249,7 @@ pub async fn drive(
     {
         db.observe(launch.lease.operation, observed)
             .await
-            .map_err(|_| Error::Stale)?;
+            .map_err(journal_error)?;
     }
-    Ok(observed)
+    problem.map_or(Ok(observed), Err)
 }

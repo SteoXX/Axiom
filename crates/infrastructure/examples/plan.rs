@@ -29,7 +29,7 @@ async fn main() -> Result<(), String> {
     let journal = SqliteJournal::open(Path::new(profile))
         .await
         .map_err(|e| format!("{e:?}"))?
-        .with_provider_limit(axiom_providers::WorkerCli::profile_limit().await);
+        .with_start_profile(|| Box::pin(axiom_providers::WorkerCli::start_profile()));
     let stored = journal
         .generation(input.run)
         .await

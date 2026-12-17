@@ -154,15 +154,13 @@ async fn admission<'a>(
     g: &Generation,
     provider: &'a Provider,
     held: &'a [Launch],
-    profile_limit: u16,
 ) -> Result<Admission<'a>, Error> {
     let current_grants = match planning::guard(db, g).await {
         Ok(()) => true,
         Err(plan::Error::Stale) => false,
         Err(_) => return Err(Error::Storage),
     };
-    let mut budget = history::capacity(db, g.input.run).await.map_err(storage)?;
-    budget.provider_limit = budget.provider_limit.min(profile_limit);
+    let budget = history::capacity(db, g.input.run).await.map_err(storage)?;
     Ok(Admission {
         provider,
         held,
@@ -202,13 +200,12 @@ async fn queued(db: &mut SqliteConnection) -> Result<Vec<(RunId, (i64, i64))>, E
 async fn project_queue(
     db: &mut SqliteConnection,
     provider: &Provider,
-    profile_limit: u16,
 ) -> Result<Vec<Pending>, Error> {
     let held = held(db).await?;
     let mut queue = Vec::new();
     for (run, rank) in queued(db).await? {
         let (schedule, g) = load(db, run).await?.ok_or(Error::Storage)?;
-        let a = admission(db, &g, provider, &held, profile_limit).await?;
+        let a = admission(db, &g, provider, &held).await?;
         queue.push(Pending::new(schedule, g, rank, &a)?);
     }
     Pending::prioritize(&mut queue)?;
@@ -221,8 +218,11 @@ async fn project_queue(
 pub(super) async fn allows_start(
     db: &mut SqliteConnection,
     run: RunId,
-    pool: u16,
+    provider: &Provider,
 ) -> Result<bool, Error> {
+    if !provider.controlled {
+        return Ok(true);
+    }
     let queue = queued(db).await?;
     if queue.is_empty() {
         return Ok(true);
@@ -235,13 +235,12 @@ pub(super) async fn allows_start(
         return Ok(true);
     }
     let held = held(db).await?;
-    let provider = Provider::local(pool);
     for (queued, _) in queue {
         let (mut schedule, g) = load(db, queued).await?.ok_or(Error::Storage)?;
         let same = owner
             .as_ref()
             .is_some_and(|s| s == &schedule.project.to_string());
-        let mut a = admission(db, &g, &provider, &held, pool).await?;
+        let mut a = admission(db, &g, provider, &held).await?;
         a.budget.global -= 1;
         a.budget.project -= i64::from(same);
         schedule.project_queue(&g, &a)?;
@@ -300,7 +299,7 @@ impl SqliteJournal {
         let Some((mut schedule, g)) = load(&mut tx, run).await? else {
             return Ok(None);
         };
-        if let Some(row) = project_queue(&mut tx, provider, self.provider_limit)
+        if let Some(row) = project_queue(&mut tx, provider)
             .await?
             .into_iter()
             .find(|row| row.schedule.run == run)
@@ -308,7 +307,7 @@ impl SqliteJournal {
             schedule = row.schedule;
         } else {
             let held = held(&mut tx).await?;
-            let a = admission(&mut tx, &g, provider, &held, self.provider_limit).await?;
+            let a = admission(&mut tx, &g, provider, &held).await?;
             schedule.project_queue(&g, &a)?;
         }
         tx.commit().await.map_err(storage)?;
@@ -331,7 +330,7 @@ impl SqliteJournal {
         let held = held(&mut tx).await?;
         for (run, _) in queued(&mut tx).await? {
             let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
-            let a = admission(&mut tx, &g, provider, &held, self.provider_limit).await?;
+            let a = admission(&mut tx, &g, provider, &held).await?;
             schedule.project_queue(&g, &a)?;
             if schedule.waiting_for_capacity(&a) {
                 tx.commit().await.map_err(storage)?;
@@ -352,7 +351,7 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        for mut row in project_queue(&mut tx, provider, self.provider_limit).await? {
+        for mut row in project_queue(&mut tx, provider).await? {
             if let Some(launch) = row.grant(provider)? {
                 append(
                     &mut tx,

@@ -545,8 +545,8 @@ fn Content(
             if matches!(p.disposition,Disposition::Automatic|Disposition::Approved) && !stale {
                 if let Some(view)=snapshot {
                     crate::pipeline::Controls{g:g.clone(),snapshot:view.clone(),language,discovery,disabled:editing()||busy}
-                }else if matches!(data.as_ref(),Some(Err(_))){
-                    p{role:"alert","{language.implementation_messages().storage}"}
+                }else if let Some(Err(problem))=data.as_ref(){
+                    p{role:"alert",{language.schedule_error(*problem)}}
                 }
             }
             div {class:"plan-body",

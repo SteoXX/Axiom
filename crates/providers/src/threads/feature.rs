@@ -230,56 +230,69 @@ impl LocalCli {
     }
 }
 
-fn worker_slots(receipt: &str, policy: &str) -> Option<u16> {
+fn receipt_fields(receipt: &str) -> Option<(u16, &str)> {
     let (slots, body) = receipt
         .strip_prefix("axiom-single-worker-v2\n")?
         .split_once('\n')?;
-    if body.trim_end() != policy.trim_end()
-        || !body.contains("The running server (pid ")
-        || !body.contains(", started ")
-    {
+    if !body.contains("The running server (pid ") || !body.contains(", started ") {
         return None;
     }
-    slots.parse::<u16>().ok().filter(|n| *n > 0)
+    let slots = slots.parse::<u16>().ok().filter(|n| *n > 0)?;
+    Some((slots, body.trim_end()))
+}
+
+fn worker_slots(receipt: &str, policy: &str) -> Option<u16> {
+    let (slots, saved) = receipt_fields(receipt)?;
+    (saved == policy.trim_end()).then_some(slots)
+}
+
+async fn read_receipt(home: &std::path::Path) -> Result<Option<String>, Error> {
+    let path = home.join("axiom-worker-policy");
+    match tokio::fs::symlink_metadata(&path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(meta) if meta.is_file() && meta.len() <= 1024 => tokio::fs::read_to_string(path)
+            .await
+            .map(Some)
+            .map_err(|_| Error::ProjectAmbiguous),
+        _ => Err(Error::ProjectAmbiguous),
+    }
 }
 
 async fn worker_receipt(home: &std::path::Path, policy: &str) -> Result<u16, Error> {
-    let receipt = home.join("axiom-worker-policy");
-    let meta = tokio::fs::symlink_metadata(&receipt)
-        .await
-        .map_err(|_| Error::ProjectAmbiguous)?;
-    if !meta.is_file() || meta.len() > 1024 {
-        return Err(Error::ProjectAmbiguous);
-    }
-    let saved = tokio::fs::read_to_string(receipt)
-        .await
-        .map_err(|_| Error::ProjectAmbiguous)?;
+    let saved = read_receipt(home).await?.ok_or(Error::ProjectAmbiguous)?;
     worker_slots(&saved, policy).ok_or(Error::ProjectAmbiguous)
 }
 
 impl WorkerCli {
-    /// A restrictive ceiling for earlier workflows, even with no outstanding
-    /// scheduler lease. Reading it never authorizes a provider launch.
-    pub async fn profile_limit() -> u16 {
-        let Some(home) = std::env::var_os("T3CODE_HOME") else {
-            return u16::MAX;
+    /// A receipt restricts standalone starts even while no worker is active.
+    /// Only a live, qualified server can give the worker queue priority.
+    /// A missing receipt is an ordinary profile. A malformed one fails closed.
+    pub async fn start_profile() -> axiom_engine::scheduler::Provider {
+        use axiom_engine::scheduler::Provider;
+        let ordinary = Provider {
+            capacity: u16::MAX,
+            ..Provider::default()
         };
-        let path = std::path::Path::new(&home).join("axiom-worker-policy");
-        match tokio::fs::symlink_metadata(&path).await {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => u16::MAX,
-            Ok(meta) if meta.is_file() && meta.len() <= 1024 => {
-                let Ok(saved) = tokio::fs::read_to_string(path).await else {
-                    return 0;
-                };
-                let Some((_, body)) = saved.split_once('\n') else {
-                    return 0;
-                };
-                let Some((_, policy)) = body.split_once('\n') else {
-                    return 0;
-                };
-                worker_slots(&saved, policy).unwrap_or_default()
-            }
-            _ => 0,
+        let Some(home) = std::env::var_os("T3CODE_HOME") else {
+            return ordinary;
+        };
+        let saved = match read_receipt(std::path::Path::new(&home)).await {
+            Ok(None) => return ordinary,
+            Ok(Some(saved)) => saved,
+            Err(_) => return Provider::default(),
+        };
+        let Some((capacity, _)) = receipt_fields(&saved) else {
+            return Provider::default();
+        };
+        if let Ok((_, Some(cli))) = super::T3.local().await
+            && let Ok(mut pool) = cli.worker().pool().await
+        {
+            pool.capacity = pool.capacity.min(capacity);
+            return pool;
+        }
+        Provider {
+            capacity,
+            ..Provider::default()
         }
     }
 

@@ -6,8 +6,9 @@ use crate::{
     profile_path,
 };
 use axiom_engine::{
+    clarification::Error as ProviderError,
     execution,
-    feature::Run,
+    feature::{Error as WorkerError, Run},
     ids::{OperationId, RequestId, RunId},
     planning::{Generation, TaskId},
     scheduler::{Control, Error, Launch, Observation, Requirements, Schedule, State, TaskState},
@@ -19,7 +20,10 @@ use axiom_infrastructure::{
 };
 use axiom_providers::WorkerCli;
 use dioxus::prelude::*;
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use tokio::task::JoinSet;
 
 #[derive(Default)]
@@ -27,13 +31,32 @@ pub(crate) struct Driver {
     working: bool,
     // These are in-process preflights, never capacity counters. Admission
     // and all durable ownership remain in SQLite.
-    starting: std::collections::BTreeSet<OperationId>,
-    wake: bool,
+    starting: BTreeSet<OperationId>,
+    wake: Option<RunId>,
     revision: usize,
-    failure: Option<Error>,
+    failures: BTreeMap<RunId, Error>,
 }
 
 impl Driver {
+    fn report(&mut self, run: RunId, problem: Option<Error>) {
+        if let Some(error) = problem {
+            self.failures.insert(run, error);
+        } else {
+            self.failures.remove(&run);
+        }
+        self.revision += 1;
+    }
+
+    fn worker_result(
+        &mut self,
+        run: RunId,
+        operation: OperationId,
+        result: Result<Observation, Error>,
+    ) {
+        self.starting.remove(&operation);
+        self.report(run, result.err());
+    }
+
     fn recoverable(&self, task: TaskState) -> Option<OperationId> {
         match task {
             TaskState::Active(lease) if !self.starting.contains(&lease.operation) => {
@@ -41,6 +64,19 @@ impl Driver {
             }
             _ => None,
         }
+    }
+}
+
+fn worker_error(error: WorkerError) -> Error {
+    use ProviderError as P;
+    use WorkerError as W;
+    match error {
+        W::Storage | W::Provider(P::Storage | P::NewerSchema) => Error::Storage,
+        W::Stale | W::Provider(P::Stale) => Error::Stale,
+        W::Provider(P::Unavailable | P::Timeout) => Error::Offline,
+        W::Provider(P::ProjectAmbiguous | P::Denied | P::ModelUnavailable) => Error::Profile,
+        W::Provider(P::Limit) => Error::Limit,
+        _ => Error::Worker,
     }
 }
 
@@ -79,12 +115,11 @@ pub(crate) fn use_snapshot(
     discovery: Report,
 ) -> Resource<Result<Snapshot, Error>> {
     let driver = use_context::<Signal<Driver>>();
-    let selected = use_reactive((&selected,), move |(selected,)| selected);
-    let mut selected = selected;
+    let mut selection = use_reactive((&run, &selected), |selection| selection);
     use_resource(move || {
         let _ = driver.read().revision;
         let cli = launcher(discovery);
-        let id = selected();
+        let (run, id) = selection();
         async move {
             let db = open().await?;
             let pool = match cli {
@@ -98,10 +133,7 @@ pub(crate) fn use_snapshot(
                 for task in &s.tasks {
                     if task.state == TaskState::Succeeded
                         && let Some(op) = task.operation
-                        && !db
-                            .revalidate_worker(run, op)
-                            .await
-                            .map_err(|_| Error::Storage)?
+                        && !db.revalidate_worker(run, op).await.map_err(worker_error)?
                     {
                         schedule = db.schedule(run, &pool).await?;
                         break;
@@ -113,7 +145,7 @@ pub(crate) fn use_snapshot(
                 .and_then(|s| s.tasks.iter().find(|t| Some(&t.id) == id.as_ref()))
                 .and_then(|t| t.operation);
             let worker = match operation {
-                Some(op) => db.worker_run(op).await.map_err(|_| Error::Storage)?,
+                Some(op) => db.worker_run(op).await.map_err(worker_error)?,
                 None => None,
             };
             Ok(Snapshot {
@@ -133,6 +165,10 @@ enum Command {
 }
 
 fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
+    let run = match &command {
+        Command::Enqueue(g, _) => g.input.run,
+        Command::Control(s, _) | Command::Inspect(s) => s.run,
+    };
     let request = RequestId::new();
     let cli = launcher(discovery).map(|local| local.worker());
     spawn_for_tool(driver, async move {
@@ -169,28 +205,25 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
             Ok::<_, Error>(db)
         }
         .await;
-        {
-            let mut d = driver.write();
-            d.failure = result.as_ref().err().copied();
-            d.revision += 1;
-        }
+        driver.write().report(run, result.as_ref().err().copied());
         let (Ok(db), Some(cli)) = (result, cli) else {
             return;
         };
         if driver.peek().working {
-            driver.write().wake = true;
+            driver.write().wake = Some(run);
             return;
         }
         driver.write().working = true;
+        let mut owner = run;
         loop {
-            driver.write().wake = false;
             if let Err(error) = coordinate(&db, &cli, driver).await {
-                driver.write().failure = Some(error);
+                driver.write().report(owner, Some(error));
             }
             driver.write().starting.clear();
-            if !driver.peek().wake {
+            let Some(next) = driver.write().wake.take() else {
                 break;
-            }
+            };
+            owner = next;
         }
         driver.write().working = false;
     });
@@ -207,19 +240,23 @@ async fn coordinate(
     let mut delay = 3;
     loop {
         let mut jobs = JoinSet::new();
+        // One scan can serve several projects. Keep ownership outside each
+        // spawned job so even a failed join reports to the original run.
+        let mut owners = BTreeMap::new();
         let mut queue = |launch: Launch, fresh: bool| {
             let (db, cli, root) = (db.clone(), cli.clone(), root.clone());
-            jobs.spawn(async move {
+            let owner = (launch.generation.input.run, launch.lease.operation);
+            let handle = jobs.spawn(async move {
                 let step = if fresh {
                     Step::Start(&root)
                 } else {
                     Step::Inspect
                 };
-                (
-                    launch.lease.operation,
-                    worker::drive(&db, &launch, cli, step).await,
-                )
+                worker::drive(&db, &launch, cli, step)
+                    .await
+                    .map_err(worker_error)
             });
+            owners.insert(handle.id(), owner);
         };
         for launch in db.active().await? {
             queue(launch, false);
@@ -242,26 +279,18 @@ async fn coordinate(
         driver.write().revision += 1;
         let mut running = false;
         let mut released = false;
-        while let Some(result) = jobs.join_next().await {
+        while let Some(joined) = jobs.join_next_with_id().await {
+            let (id, result) = match joined {
+                Ok(pair) => pair,
+                Err(error) => (error.id(), Err(Error::Worker)),
+            };
+            let (run, op) = owners.remove(&id).ok_or(Error::Worker)?;
+            driver.write().worker_result(run, op, result);
             match result {
-                Ok((op, result)) => {
-                    driver.write().starting.remove(&op);
-                    match result {
-                        Ok(Observation::Running) => running = true,
-                        Ok(Observation::Unknown) => {}
-                        Ok(_) => released = true,
-                        Err(error) => {
-                            driver.write().failure = Some(match error {
-                                axiom_engine::feature::Error::Stale => Error::Stale,
-                                axiom_engine::feature::Error::Storage => Error::Storage,
-                                _ => Error::Worker,
-                            })
-                        }
-                    }
-                }
-                Err(_) => driver.write().failure = Some(Error::Worker),
+                Ok(Observation::Running) => running = true,
+                Ok(Observation::Unknown) | Err(_) => {}
+                Ok(_) => released = true,
             }
-            driver.write().revision += 1;
         }
         if !released {
             if !running && !db.waiting_for_capacity(&pool).await? {
@@ -291,7 +320,7 @@ pub(crate) fn Controls(
     let mut consent = use_signal(|| false);
     let send = EventHandler::new(move |cmd| dispatch(driver, discovery, cmd));
     let online = crate::workspace::ready(discovery);
-    let problem = driver.read().failure;
+    let problem = driver.read().failures.get(&g.input.run).copied();
     rsx! {
         if let Some(error)=problem {p{role:"alert",class:"notice",{language.schedule_error(error)}}}
         if let Some(s)=snapshot.schedule {
@@ -363,6 +392,54 @@ mod tests {
             .into();
             assert_eq!(messages.len(), 6);
         }
+    }
+
+    #[test]
+    fn worker_diagnostics_select_the_matching_recovery_guidance_in_both_languages() {
+        use ProviderError as P;
+        use WorkerError as W;
+        for (cause, expected) in [
+            (W::Storage, Error::Storage),
+            (W::Stale, Error::Stale),
+            (W::Provider(P::Stale), Error::Stale),
+            (W::Provider(P::Unavailable), Error::Offline),
+            (W::Provider(P::Timeout), Error::Offline),
+            (W::Provider(P::ProjectAmbiguous), Error::Profile),
+            (W::Provider(P::Denied), Error::Profile),
+            (W::Provider(P::NativeRequest), Error::Worker),
+            (W::Uncertain, Error::Worker),
+            (W::Git, Error::Worker),
+        ] {
+            let category = worker_error(cause);
+            assert_eq!(category, expected);
+            let en = Language::English.schedule_error(category);
+            let it = Language::Italian.schedule_error(category);
+            assert!(!en.is_empty() && !it.is_empty() && en != it);
+        }
+    }
+
+    #[test]
+    fn commands_and_worker_results_do_not_overwrite_another_runs_problem() {
+        let mut driver = Driver::default();
+        let a = RunId::new();
+        let b = RunId::new();
+        let op_a = OperationId::new();
+        let op_b = OperationId::new();
+        driver.starting.extend([op_a, op_b]);
+        driver.report(a, Some(Error::Stale));
+        driver.report(b, None);
+        assert_eq!(driver.failures.get(&a), Some(&Error::Stale));
+        assert!(!driver.failures.contains_key(&b));
+        driver.worker_result(b, op_b, Err(Error::Offline));
+        assert_eq!(driver.failures.get(&a), Some(&Error::Stale));
+        assert_eq!(driver.failures.get(&b), Some(&Error::Offline));
+        assert_eq!(driver.starting, BTreeSet::from([op_a]));
+        driver.worker_result(a, op_a, Ok(Observation::Running));
+        driver.report(a, None);
+        assert!(!driver.failures.contains_key(&a));
+        assert_eq!(driver.failures.get(&b), Some(&Error::Offline));
+        driver.worker_result(b, op_b, Ok(Observation::Succeeded));
+        assert!(driver.failures.is_empty());
     }
 
     #[test]
