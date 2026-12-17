@@ -1,0 +1,102 @@
+use crate::SqliteJournal;
+use axiom_engine::{
+    clarification::ProjectId,
+    ids::RunId,
+    planning::{Error, Generation, Journal},
+};
+
+type Row = (String, String, i64, String, String);
+
+fn decode((project, run, sequence, id, state): Row) -> Result<Generation, Error> {
+    let g: Generation = serde_json::from_str(&state).map_err(|_| Error::Storage)?;
+    if g.sequence != sequence
+        || g.id.to_string() != id
+        || g.input.run.to_string() != run
+        || g.input.project.to_string() != project
+    {
+        return Err(Error::Storage);
+    }
+    Ok(g)
+}
+
+impl SqliteJournal {
+    /// Latest snapshots for this project only, including unresolved launches.
+    pub async fn generations(&self, project: ProjectId) -> Result<Vec<Generation>, Error> {
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT project_id, run_id, sequence, plan_id, state FROM planning
+             WHERE (run_id, sequence) IN (
+                SELECT run_id, max(sequence) FROM planning WHERE project_id = ?1 GROUP BY run_id
+             ) ORDER BY run_id",
+        )
+        .bind(project.to_string())
+        .fetch_all(&self.0)
+        .await
+        .map_err(|_| Error::Storage)?;
+        tokio::task::spawn_blocking(move || rows.into_iter().map(decode).collect())
+            .await
+            .map_err(|_| Error::Storage)?
+    }
+}
+
+impl Journal for SqliteJournal {
+    async fn generation(&self, run: RunId) -> Result<Option<Generation>, Error> {
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT project_id, run_id, sequence, plan_id, state FROM planning
+             WHERE run_id = ?1 ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(run.to_string())
+        .fetch_optional(&self.0)
+        .await
+        .map_err(|_| Error::Storage)?;
+        row.map(decode).transpose()
+    }
+
+    async fn append(&self, next: &Generation) -> Result<(), Error> {
+        let result = sqlx::query(
+            "INSERT INTO planning (run_id, sequence, plan_id, state, project_id)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE ?2 = 1 + (SELECT coalesce(max(sequence), 0) FROM planning WHERE run_id = ?1)
+             AND (?2 = 1 OR EXISTS (
+                 SELECT 1 FROM planning WHERE run_id = ?1 AND sequence = ?2 - 1 AND plan_id = ?3 AND project_id = ?5
+             ))",
+        )
+        .bind(next.input.run.to_string())
+        .bind(next.sequence)
+        .bind(next.id.to_string())
+        .bind(serde_json::to_string(next).map_err(|_| Error::Storage)?)
+        .bind(next.input.project.to_string())
+        .execute(&self.0)
+        .await
+        .map_err(|_| Error::Storage)?;
+        if result.rows_affected() != 1 {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn v4_upgrade_preserves_feature_state_without_authorizing_planning() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(
+            "DROP TABLE planning; PRAGMA user_version = 4;
+             INSERT INTO features (revision, state) VALUES (1, 'existing')",
+        )
+        .execute(&db.0)
+        .await
+        .unwrap();
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT state FROM features")
+            .fetch_one(&db.0)
+            .await
+            .unwrap();
+        assert_eq!(state, "existing");
+        assert!(db.generation(RunId::new()).await.unwrap().is_none());
+    }
+}

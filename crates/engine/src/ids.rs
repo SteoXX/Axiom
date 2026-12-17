@@ -59,6 +59,7 @@ macro_rules! identity {
 identity!(RepositoryId);
 identity!(RequestId);
 identity!(RunId);
+identity!(PlanId);
 
 #[cfg(test)]
 mod tests {

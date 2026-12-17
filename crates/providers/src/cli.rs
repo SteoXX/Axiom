@@ -14,6 +14,7 @@ use tokio::{
     time::timeout,
 };
 
+pub(super) const MAX_INPUT: usize = 8192;
 const MAX_BYTES: u64 = 64 * 1024;
 // The host CLI prints every page of the project's thread list at once.
 const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
@@ -114,7 +115,7 @@ pub(super) async fn execute(
     args: &[&str],
     input: Option<&str>,
 ) -> Result<Reply, DiscoveryError> {
-    if input.is_some_and(|text| text.len() > 8192) {
+    if input.is_some_and(|text| text.len() > MAX_INPUT) {
         return Err(DiscoveryError::InvalidOutput);
     }
 

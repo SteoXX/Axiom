@@ -1,0 +1,20 @@
+{
+  "project": "41000000-0000-4000-8000-000000000001",
+  "request": "42000000-0000-4000-8000-000000000001",
+  "run": "43000000-0000-4000-8000-000000000001",
+  "brief": "Trim outer whitespace in the name formatter and add its regression test.",
+  "criteria": ["Outer spaces disappear while inner spaces remain unchanged."],
+  "repositories": [
+    {
+      "id": "44000000-0000-4000-8000-000000000001",
+      "project": "41000000-0000-4000-8000-000000000001",
+      "target": "Local",
+      "conventions": "Python formatter and unittest suite live under names. Keep the public signature.",
+      "read": ["names"],
+      "write": ["names"],
+      "capabilities": ["Read", "Write", "Check"],
+      "commands": ["python3 -m unittest names.test_format"]
+    }
+  ],
+  "single_task": true
+}

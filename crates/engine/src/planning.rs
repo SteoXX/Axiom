@@ -1,0 +1,128 @@
+//! Model proposals are untrusted. Validating a plan never authorizes a worker.
+mod generation;
+mod validate;
+pub use crate::ids::PlanId;
+pub use generation::*;
+pub use validate::Invalid;
+
+use crate::{
+    clarification::ProjectId,
+    ids::{RepositoryId, RequestId, RunId},
+    linked::Target,
+};
+use serde::{Deserialize, Serialize};
+use std::num::{NonZeroU16, NonZeroU64};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision(pub NonZeroU64);
+
+impl Revision {
+    pub const FIRST: Self = Self(NonZeroU64::MIN);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct TaskId(String);
+
+impl TryFrom<String> for TaskId {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if (1..=64).contains(&value.len())
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        {
+            Ok(Self(value))
+        } else {
+            Err("invalid task identifier")
+        }
+    }
+}
+
+impl std::fmt::Display for TaskId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Frozen request and the caller's repository permissions. Conventions are
+/// descriptive only and never grant access to more files or commands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    pub project: ProjectId,
+    pub request: RequestId,
+    pub run: RunId,
+    pub brief: String,
+    pub criteria: Vec<String>,
+    pub repositories: Vec<Repository>,
+    pub single_task: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repository {
+    pub id: RepositoryId,
+    pub project: ProjectId,
+    pub target: Target,
+    pub conventions: String,
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+    pub capabilities: Vec<Capability>,
+    pub commands: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Capability {
+    Read,
+    Write,
+    Check,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Role {
+    Developer,
+    Integrator,
+    Verifier,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    pub repository: RepositoryId,
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+}
+
+/// The containing task is responsible for this check. Criteria are numbered
+/// from one in the original, immutable request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub criterion: NonZeroU16,
+    pub repository: RepositoryId,
+    pub command: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    pub id: TaskId,
+    pub title: String,
+    pub objective: String,
+    pub dependencies: Vec<TaskId>,
+    pub project: ProjectId,
+    pub target: Target,
+    pub scopes: Vec<Scope>,
+    pub role: Role,
+    pub capabilities: Vec<Capability>,
+    pub outputs: Vec<String>,
+    pub checks: Vec<Check>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Proposal {
+    Clarify { question: String, reason: String },
+    Plan { rationale: String, tasks: Vec<Task> },
+}

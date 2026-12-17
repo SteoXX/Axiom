@@ -44,7 +44,9 @@ fn diagnostic(args: &[&str], error: &str) -> Error {
         ["thread", "start", ..]
             if error.starts_with(&format!(
                 "Model {} is not advertised by provider codex. Advertised models: ",
-                Profile::MODEL
+                args.windows(2)
+                    .find(|pair| pair[0] == "--model")
+                    .map_or(Profile::MODEL, |pair| pair[1])
             )) && error.ends_with("; orchestrator_capabilities with search finds them.") =>
         {
             Error::ModelUnavailable
@@ -177,12 +179,33 @@ impl Report {
         thread: ThreadId,
         expected_title: &str,
     ) -> Result<TurnId, Error> {
+        let turn = self.identity(project, thread, expected_title, Profile::MODEL)?;
+        if self.pending() {
+            return Err(Error::NativeRequest);
+        }
+        Ok(turn)
+    }
+
+    fn pending(&self) -> bool {
+        let t = &self.thread;
+        t.pending_request_count > 0
+            || !t.pending_question_request_ids.is_empty()
+            || !t.pending_background_tasks.is_empty()
+    }
+
+    fn identity(
+        &self,
+        project: ProjectId,
+        thread: ThreadId,
+        expected_title: &str,
+        expected_model: &str,
+    ) -> Result<TurnId, Error> {
         let t = &self.thread;
         if t.listing.thread_id != thread
             || t.listing.project_id != project
             || t.listing.title != expected_title
             || t.provider_instance_id != "codex"
-            || t.model != Profile::MODEL
+            || t.model != expected_model
             || t.archived
             || t.read_only
         {
@@ -190,12 +213,6 @@ impl Report {
         }
         if t.active_run_id.is_some() && t.active_run_id != t.latest_run_id {
             return Err(Error::Uncertain);
-        }
-        if t.pending_request_count > 0
-            || !t.pending_question_request_ids.is_empty()
-            || !t.pending_background_tasks.is_empty()
-        {
-            return Err(Error::NativeRequest);
         }
         t.latest_run_id.clone().ok_or(Error::Uncertain)
     }
@@ -344,6 +361,7 @@ impl LocalThreads for LocalCli {
 }
 
 mod feature;
+mod planning;
 
 #[cfg(test)]
 mod tests;
