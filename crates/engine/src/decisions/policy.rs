@@ -17,6 +17,8 @@ pub enum Review<'a> {
 pub struct Gates<'a> {
     pub candidate: &'a CommitId,
     pub verified: Option<&'a CommitId>,
+    pub required_criteria_verified: bool,
+    pub blocking_findings_resolved: bool,
     pub review: Review<'a>,
     pub effects_resolved: bool,
     pub destination_allowed: bool,
@@ -26,6 +28,8 @@ pub struct Gates<'a> {
 impl Gates<'_> {
     fn current(self) -> bool {
         self.verified == Some(self.candidate)
+            && self.required_criteria_verified
+            && self.blocking_findings_resolved
             && (self.review == Review::NotRequired || self.review == Review::Passed(self.candidate))
             && self.effects_resolved
             && self.destination_allowed
@@ -97,10 +101,10 @@ impl Policy<'_> {
             return Clarify;
         }
         let mode = self.settings.autonomy.value;
-        let confirm_complex = self
+        let confirm_every_plan = self
             .settings
             .flags
-            .get(&Flag::ConfirmComplex)
+            .get(&Flag::ConfirmEveryPlan)
             .is_none_or(|f| f.value);
         let merge_allowed = self
             .settings
@@ -114,7 +118,8 @@ impl Policy<'_> {
             } => {
                 require_confirmation
                     || matches!(mode, Assisted | Supervised)
-                    || (mode == Autonomous && complex && confirm_complex)
+                    || confirm_every_plan
+                    || (mode == Autonomous && complex)
             }
             Routine => false,
             MajorStage => mode == Assisted,

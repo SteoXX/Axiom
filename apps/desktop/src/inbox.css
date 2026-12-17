@@ -81,7 +81,21 @@
 .inbox-custom { grid-column: 1/-1; cursor: pointer; }
 .inbox input { accent-color: #88b9ff; margin: 0 0.3rem 0 0; width: 0.9rem; height: 0.9rem; }
 .inbox .primary { align-self: flex-end; }
-.inbox-source { margin-top: 0.25rem; }
+#inbox-original { align-self: flex-start; background: transparent; color: #88b9ff; border: 0; padding-inline: 0; }
+.inbox-source {
+  color: #f2f4f7;
+  background: #191b1f;
+  border: 1px solid #454951;
+  border-radius: 0.75rem;
+  padding: 1.5rem;
+  box-sizing: border-box;
+  width: min(42rem, 95vw);
+  max-height: 85vh;
+  overflow-wrap: anywhere;
+}
+.inbox-source::backdrop { background: rgb(0 0 0 / 65%); }
+.inbox-source p { margin-block: 0.5rem; }
+.inbox-source strong { display: block; margin-top: 1rem; }
 .inbox-source code { display: block; }
 .inbox a { color: #88b9ff; }
 .inbox-saved { color: #69d8b1; }

@@ -23,6 +23,7 @@ struct Fixture {
     lose_receipt: bool,
     launched: Option<tokio::sync::Notify>,
     observation: Cell<Option<(Binding, Response)>>,
+    advance_during_inspection: Option<SqliteJournal>,
 }
 
 impl PlanningThreads for Fixture {
@@ -42,7 +43,13 @@ impl PlanningThreads for Fixture {
         Ok(binding())
     }
 
-    async fn inspect(&self, _: &Generation) -> Result<(Binding, Response), ProviderError> {
+    async fn inspect(&self, g: &Generation) -> Result<(Binding, Response), ProviderError> {
+        if let Some(db) = &self.advance_during_inspection {
+            let mut changed = g.clone();
+            changed.sequence += 1;
+            changed.state = State::Running;
+            db.append(&changed).await.unwrap();
+        }
         self.observation.take().ok_or(ProviderError::Missing)
     }
 }
@@ -226,5 +233,78 @@ async fn dropping_a_launch_leaves_an_inspectable_intent() {
         planner.inspect(input.run).await.unwrap().state,
         State::Running
     );
+    assert_eq!(planner.threads.launches.get(), 1);
+}
+
+#[tokio::test]
+async fn native_recheck_cannot_observe_a_replacement_or_revive_a_stale_prompt() {
+    use axiom_engine::decisions::Error as DecisionError;
+    let dir = tempfile::tempdir().unwrap();
+    let mut planner = Planner {
+        journal: SqliteJournal::open(dir.path()).await.unwrap(),
+        threads: Fixture::default(),
+    };
+    let input = input();
+    let run = input.run;
+    planner
+        .start(input.clone(), input.project, Model::SolMedium)
+        .await
+        .unwrap();
+    planner
+        .threads
+        .observation
+        .set(Some((binding(), Response::NativePending)));
+    let first = planner
+        .inspect(run)
+        .await
+        .unwrap()
+        .decision()
+        .unwrap()
+        .unwrap()
+        .context;
+    // Another view refreshes before this one finishes discovery.
+    planner
+        .threads
+        .observation
+        .set(Some((binding(), Response::Running)));
+    planner.inspect(run).await.unwrap();
+    planner
+        .threads
+        .observation
+        .set(Some((binding(), Response::NativePending)));
+    let second = planner
+        .inspect(run)
+        .await
+        .unwrap()
+        .decision()
+        .unwrap()
+        .unwrap()
+        .context;
+    assert_ne!(first.id, second.id);
+    // No observation is available. Inspecting the new turn would return Missing.
+    assert_eq!(
+        planner.inspect_decision(&first).await,
+        Err(DecisionError::Replaced)
+    );
+    planner
+        .threads
+        .observation
+        .set(Some((binding(), Response::NativePending)));
+    assert_eq!(
+        planner.inspect_decision(&second).await.unwrap().state,
+        State::NativePending
+    );
+    // Another writer moves the state while the original provider call is pending.
+    planner.threads.advance_during_inspection =
+        Some(SqliteJournal::open(dir.path()).await.unwrap());
+    planner
+        .threads
+        .observation
+        .set(Some((binding(), Response::NativePending)));
+    assert_eq!(
+        planner.inspect_decision(&second).await,
+        Err(DecisionError::Replaced)
+    );
+    assert!(planner.journal.inbox(None).await.unwrap().is_empty());
     assert_eq!(planner.threads.launches.get(), 1);
 }

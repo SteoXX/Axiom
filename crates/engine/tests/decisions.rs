@@ -25,6 +25,8 @@ fn current(candidate: &CommitId) -> Gates<'_> {
     Gates {
         candidate,
         verified: Some(candidate),
+        required_criteria_verified: true,
+        blocking_findings_resolved: true,
         review: Review::Passed(candidate),
         effects_resolved: true,
         destination_allowed: true,
@@ -153,6 +155,14 @@ fn no_mode_overrides_a_hard_limit_ambiguity_or_outdated_evidence() {
             );
             for invalid in [
                 Gates {
+                    required_criteria_verified: false,
+                    ..good
+                },
+                Gates {
+                    blocking_findings_resolved: false,
+                    ..good
+                },
+                Gates {
                     verified: None,
                     ..good
                 },
@@ -189,4 +199,32 @@ fn no_mode_overrides_a_hard_limit_ambiguity_or_outdated_evidence() {
             }
         }
     }
+}
+
+#[test]
+fn explicit_settings_can_only_tighten_plan_confirmation() {
+    for mode in [Autonomy::Autonomous, Autonomy::FullAutonomous] {
+        let mut prefs = Settings::default();
+        prefs.project.autonomy = Some(mode);
+        prefs.project.flags.insert(Flag::ConfirmEveryPlan, true);
+        let frozen = prefs.effective().unwrap();
+        for complex in [true, false] {
+            assert_eq!(
+                policy(&frozen).evaluate(Action::Plan {
+                    complex,
+                    require_confirmation: false
+                }),
+                Outcome::Confirm
+            );
+        }
+    }
+    let mut prefs = Settings::default();
+    prefs.next_run.flags.insert(Flag::ConfirmEveryPlan, false);
+    assert_eq!(
+        policy(&prefs.effective().unwrap()).evaluate(Action::Plan {
+            complex: true,
+            require_confirmation: false
+        }),
+        Outcome::Confirm
+    );
 }

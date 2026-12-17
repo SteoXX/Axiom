@@ -1,7 +1,7 @@
 use super::*;
 use crate::clarification::{Error as ProviderError, ThreadId, TurnId};
 use crate::{
-    decisions::{Question, Resolution},
+    decisions::{self, Context, Owner, Question, Resolution},
     implementation::CommitId,
 };
 
@@ -166,7 +166,45 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
     }
 
     pub async fn inspect(&self, run: RunId) -> Result<Generation, Error> {
-        let mut generation = self.journal.generation(run).await?.ok_or(Error::Stale)?;
+        let generation = self.journal.generation(run).await?.ok_or(Error::Stale)?;
+        self.observe(generation).await
+    }
+
+    /// Recheck exactly the native question the operator saw, even when
+    /// discovery yielded while another client advanced the journal.
+    pub async fn inspect_decision(
+        &self,
+        expected: &Context,
+    ) -> Result<Generation, decisions::Error> {
+        let run = expected.run;
+        let generation = self
+            .journal
+            .generation(run)
+            .await?
+            .ok_or(decisions::Error::Stale)?;
+        expected.current(&generation)?;
+        if !matches!(expected.owner, Owner::T3 { .. }) {
+            return Err(decisions::Error::Invalid);
+        }
+        let observed = self.observe(generation).await;
+        // A still-pending observation does not append. Recheck its sequence
+        // too, so no successful result can revive a superseded question.
+        if matches!(&observed, Err(Error::Stale))
+            || observed
+                .as_ref()
+                .is_ok_and(|g| g.state == State::NativePending)
+        {
+            let latest = self
+                .journal
+                .generation(run)
+                .await?
+                .ok_or(decisions::Error::Stale)?;
+            expected.current(&latest)?;
+        }
+        observed.map_err(Into::into)
+    }
+
+    async fn observe(&self, mut generation: Generation) -> Result<Generation, Error> {
         if !generation.state.pending() {
             return Ok(generation);
         }

@@ -14,7 +14,7 @@ Schema 8 prevents older clients from reading the new states or reconstructing a 
 
 ## Consequences
 
-One run exposes one current question. Other runs remain available. No reply grants permission or starts a worker. A clarified request waits for the next planning action. The planning operation remains a single turn. Native questions stay with the original T3 thread until an authenticated observation changes the journal. Opening a verified link passes the original thread reference to the system browser.
+One run exposes one current question. Other runs remain available. No reply grants permission or starts a worker. A clarified request waits for the next planning action. The planning operation remains a single turn. Native questions stay with the original T3 thread until an authenticated observation changes the journal. Rechecking a native question verifies the displayed identity after CLI discovery and observes only that snapshot. A concurrent change invalidates the response even when the observation would leave the question pending. Opening a verified link passes the original thread reference to the system browser.
 
 ## Verification
 

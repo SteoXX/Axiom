@@ -53,13 +53,9 @@ pub enum Layout {
     Stack,
 }
 
-fn text(s: &str) -> bool {
-    valid_input(s) && !s.contains('\0')
-}
-
 impl Question {
     pub fn valid(&self) -> bool {
-        if !text(&self.question) || !text(&self.reason) {
+        if !valid_input(&self.question) || !valid_input(&self.reason) {
             return false;
         }
         if self.choices.is_empty() {
@@ -76,13 +72,13 @@ impl Question {
         let visual = self.choices[0].preview.is_some();
         let mut labels = std::collections::BTreeSet::new();
         self.choices.iter().all(|c| {
-            text(&c.label)
-                && text(&c.consequence)
+            valid_input(&c.label)
+                && valid_input(&c.consequence)
                 && labels.insert(c.label.trim().to_lowercase())
                 && c.preview.is_some() == visual
                 && c.preview.as_ref().is_none_or(|p| {
                     (1..=6).contains(&p.fields.len())
-                        && p.fields.iter().all(|f| f.len() <= 100 && text(f))
+                        && p.fields.iter().all(|f| f.len() <= 100 && valid_input(f))
                 })
         })
     }
@@ -126,6 +122,8 @@ pub struct Context {
 pub struct Decision {
     pub context: Context,
     pub brief: String,
+    #[serde(default)]
+    pub criteria: Vec<String>,
     pub task: Option<Task>,
     /// Only T3 can supply the native question body.
     pub question: Option<Question>,
@@ -143,9 +141,9 @@ impl Answer {
         match self.choice {
             Some(i) => {
                 (1..=question.choices.len()).contains(&usize::from(i))
-                    && (self.text.is_empty() || text(&self.text))
+                    && (self.text.is_empty() || valid_input(&self.text))
             }
-            None => text(&self.text),
+            None => valid_input(&self.text),
         }
     }
 }
@@ -161,8 +159,57 @@ pub enum Error {
     Invalid,
     Native,
     Stale,
+    AlreadyAnswered,
+    PlanChanged,
+    CandidateChanged,
+    OwnerChanged,
+    Replaced,
     Storage,
     Unavailable,
+}
+
+impl Error {
+    pub fn expired(self) -> bool {
+        matches!(
+            self,
+            Self::Stale
+                | Self::AlreadyAnswered
+                | Self::PlanChanged
+                | Self::CandidateChanged
+                | Self::OwnerChanged
+                | Self::Replaced
+        )
+    }
+}
+
+impl Context {
+    pub fn current(&self, generation: &Generation) -> Result<Decision, Error> {
+        if self.project != generation.input.project
+            || self.request != generation.input.request
+            || self.run != generation.input.run
+        {
+            return Err(Error::Stale);
+        }
+        if self.id.plan != generation.id || self.revision != generation.revision {
+            return Err(Error::PlanChanged);
+        }
+        if let State::Clarified(resolution) = &generation.state
+            && resolution.decision.context == *self
+        {
+            return Err(Error::AlreadyAnswered);
+        }
+        let decision = generation.decision()?.ok_or(Error::Replaced)?;
+        if self.owner != decision.context.owner {
+            return Err(Error::OwnerChanged);
+        }
+        if self.candidate != decision.context.candidate {
+            return Err(Error::CandidateChanged);
+        }
+        if self.id != decision.context.id {
+            return Err(Error::Replaced);
+        }
+        Ok(decision)
+    }
 }
 
 impl From<planning::Error> for Error {
@@ -232,6 +279,7 @@ impl Generation {
                 owner,
             },
             brief: self.input.brief.clone(),
+            criteria: self.input.criteria.clone(),
             task,
             question,
         }))
@@ -273,10 +321,7 @@ pub async fn answer(
         .generation(expected.run)
         .await?
         .ok_or(Error::Stale)?;
-    let decision = generation.decision()?.ok_or(Error::Stale)?;
-    if decision.context != *expected {
-        return Err(Error::Stale);
-    }
+    let decision = expected.current(&generation)?;
     let question = decision.question.as_ref().ok_or(Error::Native)?;
     if !answer.valid(question) {
         return Err(Error::Invalid);
@@ -284,6 +329,16 @@ pub async fn answer(
     let resolution = Resolution { decision, answer };
     generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;
     generation.state = State::Clarified(Box::new(resolution.clone()));
-    journal.append(&generation).await?;
+    match journal.append(&generation).await {
+        Err(planning::Error::Stale) => {
+            let latest = journal
+                .generation(expected.run)
+                .await?
+                .ok_or(Error::Stale)?;
+            expected.current(&latest)?;
+            return Err(Error::Replaced);
+        }
+        other => other?,
+    }
     Ok(resolution)
 }

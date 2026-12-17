@@ -20,17 +20,16 @@ async fn recheck(expected: &Context) -> Result<(), Error> {
         .generation(expected.run)
         .await?
         .ok_or(Error::Stale)?;
-    if g.decision()?.as_ref().map(|d| &d.context) != Some(expected)
-        || !matches!(expected.owner, Owner::T3 { .. })
-    {
-        return Err(Error::Stale);
+    expected.current(&g)?;
+    if !matches!(expected.owner, Owner::T3 { .. }) {
+        return Err(Error::Invalid);
     }
     let (_, threads) = T3.local().await.map_err(|_| Error::Unavailable)?;
     let planner = Planner {
         journal,
         threads: threads.ok_or(Error::Unavailable)?,
     };
-    planner.inspect(expected.run).await?;
+    planner.inspect_decision(expected).await?;
     Ok(())
 }
 
@@ -81,7 +80,7 @@ fn Queue(language: Language, discovery: Report, project: Option<ProjectId>) -> E
                 recheck(&context).await.map(|_| false)
             };
             busy.set(false);
-            if matches!(result, Ok(_) | Err(Error::Stale)) {
+            if result.is_ok() || result.is_err_and(Error::expired) {
                 refresh();
             }
             feedback.set(Some(result));
@@ -167,13 +166,46 @@ fn Queue(language: Language, discovery: Report, project: Option<ProjectId>) -> E
 fn Original(entry: Decision, language: Language) -> Element {
     let labels = language.inbox();
     let c = entry.context;
+    let title = if entry.task.is_some() {
+        labels.view_task
+    } else {
+        labels.original
+    };
     rsx! {
-        details { class:"inbox-source",
-            summary { "{labels.original}" }
+        button { id: "inbox-original", aria_haspopup: "dialog", aria_controls: "inbox-source",
+            onclick: move |_| {
+                dioxus_document::eval("document.getElementById('inbox-source').showModal()");
+            },
+            "{title}"
+        }
+        dialog { id: "inbox-source", class:"inbox-source", aria_labelledby:"inbox-source-title",
+            div { class: "inbox-heading",
+                h2 { id:"inbox-source-title", "{labels.plan} v{c.revision.0}" }
+                button { id: "inbox-back", onclick: move |_| {
+                    dioxus_document::eval("document.getElementById('inbox-source').close(); document.getElementById('inbox-original').focus()");
+                }, "{labels.back}" }
+            }
             p { "{entry.brief}" }
             if let Some(task) = entry.task {
-                strong { "{task.title}" }
+                h3 { "{task.title} · {task.id}" }
                 p { "{task.objective}" }
+                if !task.dependencies.is_empty() {
+                    strong { "{labels.dependencies}" }
+                    for dep in &task.dependencies { code { "{dep}" } }
+                }
+                for scope in &task.scopes {
+                    code { "{scope.repository}" }
+                    p { "{labels.read} · " {scope.read.join(", ")} }
+                    if !scope.write.is_empty() { p { "{labels.write} · " {scope.write.join(", ")} } }
+                }
+                strong { "{labels.outputs}" }
+                for output in &task.outputs { p { "{output}" } }
+                strong { "{labels.checks}" }
+                for check in &task.checks { code { "#{check.criterion} · {check.repository} · {check.command}" } }
+            }
+            strong { "{labels.criteria}" }
+            for (index, criterion) in entry.criteria.iter().enumerate() {
+                p { "#{index + 1} · {criterion}" }
             }
             if let Some(sha) = c.candidate { code { "SHA · {sha}" } }
             code { "{labels.project} · {c.project}" }
@@ -271,16 +303,14 @@ fn Native(
         let cli = launcher(discovery);
         let expected = original.clone();
         async move {
-            let g = journal()
-                .await
-                .ok()?
-                .generation(expected.run)
-                .await
-                .ok()??;
-            if g.decision().ok()??.context != expected {
-                return None;
-            }
-            cli?.planning_link(&g).await.ok()?
+            let db = journal().await.ok()?;
+            let g = db.generation(expected.run).await.ok()??;
+            expected.current(&g).ok()?;
+            let link = cli?.planning_link(&g).await.ok()??;
+            expected
+                .current(&db.generation(expected.run).await.ok()??)
+                .ok()?;
+            Some(link)
         }
     });
     rsx! {

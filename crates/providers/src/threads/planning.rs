@@ -52,8 +52,13 @@ fn observe(report: Report, g: &Generation, thread: ThreadId) -> Result<(Binding,
         return Err(Error::Uncertain);
     }
     let status = match report.thread.status.as_str() {
-        _ if report.pending() => Response::NativePending,
+        _ if report.thread.pending_request_count > 0
+            || !report.thread.pending_question_request_ids.is_empty() =>
+        {
+            Response::NativePending
+        }
         "waiting" => Response::NativePending,
+        _ if !report.thread.pending_background_tasks.is_empty() => Response::Running,
         "preparing" | "running" | "queued" | "starting" => Response::Running,
         _ if report.thread.active_run_id.is_some() => return Err(Error::Uncertain),
         "failed" => Response::Failed,
@@ -266,11 +271,13 @@ mod tests {
             changed["messages"][1]["text"] = json!(malformed);
             assert!(matches!(read(&changed), Ok((_, Response::Malformed))));
         }
+        let mut background = report.clone();
+        background["thread"]["pendingBackgroundTasks"] = json!([{}]);
+        assert!(matches!(read(&background), Ok((_, Response::Running))));
         for (field, value) in [
             ("status", json!("waiting")),
             ("pendingRequestCount", json!(1)),
             ("pendingQuestionRequestIds", json!(["pending"])),
-            ("pendingBackgroundTasks", json!([{}])),
         ] {
             let mut changed = report.clone();
             changed["thread"][field] = value;

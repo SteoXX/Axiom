@@ -168,6 +168,18 @@ await verifyMetadata(nextLanguage);
 if ((await waitFor("#decision-answer")).value !== answer.value) {
     throw new Error("Language switch cleared the pending answer");
 }
+const opener = await waitFor("#inbox-original");
+opener.focus();
+opener.click();
+const original = await waitFor("#inbox-source[open]");
+if (!original.textContent.includes("Outer spaces disappear")) {
+    throw new Error("Missing original acceptance criteria");
+}
+(await waitFor("#inbox-back")).click();
+await waitFor("#inbox-source:not([open])");
+if (document.activeElement !== opener || answer.value !== "Only for question one") {
+    throw new Error("Returning from the request lost focus or the draft");
+}
 (await waitFor(".inbox-item:nth-child(2)")).click();
 await waitFor('.inbox-item:nth-child(2)[aria-pressed="true"]');
 const secondAnswer = await waitFor("#decision-answer:enabled");

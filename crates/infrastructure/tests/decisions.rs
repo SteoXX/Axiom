@@ -146,9 +146,10 @@ async fn persist_one_answer_for_the_exact_request_and_keep_unrelated_decisions()
             ..ctx.clone()
         },
     ] {
-        assert_eq!(
-            decisions::answer(&db, &mismatch, reply()).await,
-            Err(Error::Stale)
+        assert!(
+            decisions::answer(&db, &mismatch, reply())
+                .await
+                .is_err_and(Error::expired)
         );
     }
     let competing = SqliteJournal::open(dir.path()).await.unwrap();
@@ -158,14 +159,14 @@ async fn persist_one_answer_for_the_exact_request_and_keep_unrelated_decisions()
     );
     assert!(matches!(
         (a, b),
-        (Ok(_), Err(Error::Stale)) | (Err(Error::Stale), Ok(_))
+        (Ok(_), Err(Error::AlreadyAnswered)) | (Err(Error::AlreadyAnswered), Ok(_))
     ));
     competing.close().await;
     db.close().await;
     let db = SqliteJournal::open(dir.path()).await.unwrap();
     assert_eq!(
         decisions::answer(&db, &ctx, reply()).await,
-        Err(Error::Stale)
+        Err(Error::AlreadyAnswered)
     );
     let g = db.generation(ctx.run).await.unwrap().unwrap();
     let State::Clarified(saved) = g.state else {
@@ -213,7 +214,7 @@ async fn a_native_turn_never_accepts_a_local_answer() {
     assert!(db.inbox(None).await.unwrap().is_empty());
     assert_eq!(
         decisions::answer(&db, &ctx, reply()).await,
-        Err(Error::Stale)
+        Err(Error::Replaced)
     );
 }
 
@@ -253,13 +254,16 @@ async fn task_question_expires_on_a_new_head_even_if_the_question_text_is_unchan
     let head = |c: &str| CommitId::try_from(c.repeat(40)).unwrap();
     let pending = g.ask_task(&id, Some(head("a")), options()).unwrap();
     db.append(&pending).await.unwrap();
-    let mut original = pending.decision().unwrap().unwrap().context;
+    let detail = db.inbox(Some(g.input.project)).await.unwrap().remove(0);
+    assert_eq!(detail.task.unwrap().objective, "Filter results");
+    assert_eq!(detail.criteria, g.input.criteria);
+    let mut original = detail.context;
     assert_eq!(original.owner, Owner::Task(id.clone()));
     let mut mismatched = original.clone();
     mismatched.candidate = Some(head("b"));
     assert_eq!(
         decisions::answer(&db, &mismatched, reply()).await,
-        Err(Error::Stale)
+        Err(Error::CandidateChanged)
     );
     g.sequence = 3;
     g.revision = Revision(NonZeroU64::new(2).unwrap());
@@ -268,14 +272,14 @@ async fn task_question_expires_on_a_new_head_even_if_the_question_text_is_unchan
     db.append(&latest).await.unwrap();
     assert_eq!(
         decisions::answer(&db, &original, reply()).await,
-        Err(Error::Stale)
+        Err(Error::PlanChanged)
     );
     let current = latest.decision().unwrap().unwrap().context;
     original.id = current.id;
     original.revision = current.revision;
     assert_eq!(
         decisions::answer(&db, &original, reply()).await,
-        Err(Error::Stale)
+        Err(Error::CandidateChanged)
     );
     decisions::answer(&db, &current, reply()).await.unwrap();
 }

@@ -28,15 +28,11 @@ fn unique<T: Ord>(items: &[T]) -> bool {
     items.len() == items.iter().collect::<BTreeSet<_>>().len()
 }
 
-fn text(value: &str) -> bool {
-    valid_input(value) && !value.contains('\0')
-}
-
 // A scope is a portable repository-relative prefix, never a host path or
 // glob. At execution time a worker still needs real checkout containment.
 fn area(path: &str) -> bool {
     path == "."
-        || (text(path)
+        || (valid_input(path)
             && path.split('/').all(|part| {
                 !part.is_empty()
                     && !part.ends_with(['.', ' '])
@@ -71,10 +67,10 @@ impl Input {
     pub fn validate(&self) -> Result<(), Invalid> {
         use Capability::*;
         if ProjectId::parse(&self.project.to_string()).is_err()
-            || !text(&self.brief)
+            || !valid_input(&self.brief)
             || self.criteria.is_empty()
             || self.criteria.len() > u16::MAX as usize
-            || self.criteria.iter().any(|c| !text(c))
+            || self.criteria.iter().any(|c| !valid_input(c))
             || self.repositories.is_empty()
         {
             return Err(Invalid::Input);
@@ -88,7 +84,7 @@ impl Input {
                 return Err(Invalid::UnsupportedTarget);
             }
             if !ids.insert(r.id)
-                || !text(&r.conventions)
+                || !valid_input(&r.conventions)
                 || r.commands.iter().any(|s| TestCommand::parse(s).is_err())
             {
                 return Err(Invalid::Repository(r.id));
@@ -121,10 +117,10 @@ impl Input {
 impl Task {
     fn validate(&self, input: &Input, covered: &mut [bool]) -> Result<(), Invalid> {
         use Capability::*;
-        if !text(&self.title)
-            || !text(&self.objective)
+        if !valid_input(&self.title)
+            || !valid_input(&self.objective)
             || self.outputs.is_empty()
-            || self.outputs.iter().any(|o| !text(o))
+            || self.outputs.iter().any(|o| !valid_input(o))
         {
             return Err(Invalid::EmptyField);
         }
@@ -190,7 +186,7 @@ impl Proposal {
                 };
             }
             Self::Clarify { question, reason } => {
-                return if text(question) && text(reason) {
+                return if valid_input(question) && valid_input(reason) {
                     Ok(())
                 } else {
                     Err(Invalid::EmptyField)
@@ -198,7 +194,7 @@ impl Proposal {
             }
             Self::Plan { rationale, tasks } => (rationale, tasks),
         };
-        if !text(rationale) {
+        if !valid_input(rationale) {
             return Err(Invalid::EmptyField);
         }
         if !(1..=64).contains(&tasks.len()) || (input.single_task && tasks.len() != 1) {
