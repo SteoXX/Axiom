@@ -251,6 +251,10 @@ async fn existing_active_work_survives_v4_migration_restart_and_missing_source()
     )
     .await
     .unwrap();
+    sqlx::raw_sql(include_str!("fixtures/before_v7.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql("DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version=4")
         .execute(&pool)
         .await
@@ -341,6 +345,10 @@ async fn v5_plans_survive_upgrade_and_active_planning_blocks_only_its_project() 
     )
     .await
     .unwrap();
+    sqlx::raw_sql(include_str!("fixtures/before_v7.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql("DROP TABLE catalog; PRAGMA user_version=5")
         .execute(&pool)
         .await

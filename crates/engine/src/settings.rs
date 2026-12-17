@@ -1,0 +1,271 @@
+//! Preferences are overridable. Hard ceilings are applied after precedence.
+use crate::decisions::Autonomy;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub enum Limit {
+    GlobalAgents,
+    ProjectAgents,
+    RepairCycles,
+    Attempts,
+    Depth,
+}
+
+impl Limit {
+    pub const ALL: [Self; 5] = [
+        Self::GlobalAgents,
+        Self::ProjectAgents,
+        Self::RepairCycles,
+        Self::Attempts,
+        Self::Depth,
+    ];
+
+    fn builtin(self) -> u16 {
+        match self {
+            Self::GlobalAgents => 5,
+            Self::ProjectAgents | Self::RepairCycles => 3,
+            Self::Attempts | Self::Depth => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub enum Flag {
+    IndependentReview,
+    CosmeticFixes,
+    AutomaticMerge,
+    ConfirmComplex,
+    RetainFailed,
+    WaitForQuota,
+}
+
+impl Flag {
+    pub const ALL: [Self; 6] = [
+        Self::IndependentReview,
+        Self::CosmeticFixes,
+        Self::AutomaticMerge,
+        Self::ConfirmComplex,
+        Self::RetainFailed,
+        Self::WaitForQuota,
+    ];
+    fn builtin(self) -> bool {
+        !matches!(self, Self::CosmeticFixes | Self::AutomaticMerge)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overrides {
+    pub limits: BTreeMap<Limit, u16>,
+    pub flags: BTreeMap<Flag, bool>,
+    pub autonomy: Option<Autonomy>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    User,
+    Project,
+    NextRun,
+    Ceilings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub revision: i64,
+    pub user: Overrides,
+    pub project: Overrides,
+    pub next_run: Overrides,
+    pub ceilings: Overrides,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Source {
+    BuiltIn,
+    User,
+    Project,
+    Run,
+    Ceiling,
+    GlobalAgents,
+    ProjectOptIn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolved<T> {
+    pub value: T,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectiveSettings {
+    pub revision: i64,
+    pub autonomy: Resolved<Autonomy>,
+    pub limits: BTreeMap<Limit, Resolved<u16>>,
+    pub flags: BTreeMap<Flag, Resolved<bool>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Invalid {
+    ZeroConcurrency,
+    InvalidScope,
+}
+
+impl Settings {
+    pub fn layer(&self, scope: Scope) -> &Overrides {
+        match scope {
+            Scope::User => &self.user,
+            Scope::Project => &self.project,
+            Scope::NextRun => &self.next_run,
+            Scope::Ceilings => &self.ceilings,
+        }
+    }
+
+    pub fn replace(&mut self, scope: Scope, values: Overrides) {
+        match scope {
+            Scope::User => self.user = values,
+            Scope::Project => self.project = values,
+            Scope::NextRun => self.next_run = values,
+            Scope::Ceilings => self.ceilings = values,
+        }
+    }
+
+    fn resolve<T: Copy>(&self, builtin: T, pick: impl Fn(&Overrides) -> Option<T>) -> Resolved<T> {
+        [
+            (Source::Run, &self.next_run),
+            (Source::Project, &self.project),
+            (Source::User, &self.user),
+        ]
+        .into_iter()
+        .find_map(|(source, prefs)| pick(prefs).map(|value| Resolved { value, source }))
+        .unwrap_or(Resolved {
+            value: builtin,
+            source: Source::BuiltIn,
+        })
+    }
+
+    pub fn effective(&self) -> Result<EffectiveSettings, Invalid> {
+        use Limit::*;
+        if !self.ceilings.flags.is_empty() || self.ceilings.autonomy.is_some() {
+            return Err(Invalid::InvalidScope);
+        }
+        for prefs in [&self.user, &self.project, &self.next_run, &self.ceilings] {
+            if [GlobalAgents, ProjectAgents]
+                .iter()
+                .any(|key| prefs.limits.get(key) == Some(&0))
+            {
+                return Err(Invalid::ZeroConcurrency);
+            }
+        }
+        let mut limits = BTreeMap::new();
+        for key in Limit::ALL {
+            let mut selected = self.resolve(key.builtin(), |p| p.limits.get(&key).copied());
+            let default_cap = if key == GlobalAgents {
+                key.builtin()
+            } else {
+                u16::MAX
+            };
+            let cap = self
+                .ceilings
+                .limits
+                .get(&key)
+                .copied()
+                .unwrap_or(default_cap);
+            if selected.value > cap {
+                selected = Resolved {
+                    value: cap,
+                    source: Source::Ceiling,
+                };
+            }
+            limits.insert(key, selected);
+        }
+        if limits[&ProjectAgents].value > limits[&GlobalAgents].value {
+            limits.insert(
+                ProjectAgents,
+                Resolved {
+                    value: limits[&GlobalAgents].value,
+                    source: Source::GlobalAgents,
+                },
+            );
+        }
+        let mut flags = BTreeMap::new();
+        for key in Flag::ALL {
+            let mut selected = self.resolve(key.builtin(), |p| p.flags.get(&key).copied());
+            if key == Flag::AutomaticMerge
+                && selected.value
+                && self.project.flags.get(&key) != Some(&true)
+            {
+                selected = Resolved {
+                    value: false,
+                    source: Source::ProjectOptIn,
+                };
+            }
+            flags.insert(key, selected);
+        }
+        Ok(EffectiveSettings {
+            revision: self.revision,
+            autonomy: self.resolve(Autonomy::default(), |p| p.autonomy),
+            limits,
+            flags,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Limit::*;
+
+    #[test]
+    fn preferences_can_be_raised_but_ceilings_always_win() {
+        let mut s = Settings::default();
+        let defaults = s.effective().unwrap();
+        assert_eq!(defaults.autonomy.value, Autonomy::Autonomous);
+        assert_eq!(defaults.limits[&GlobalAgents].value, 5);
+        assert_eq!(defaults.limits[&ProjectAgents].value, 3);
+        s.user.limits.insert(ProjectAgents, 2);
+        s.project.limits.insert(ProjectAgents, 3);
+        assert_eq!(
+            s.effective().unwrap().limits[&ProjectAgents],
+            Resolved {
+                value: 3,
+                source: Source::Project
+            }
+        );
+        s.next_run.limits.insert(ProjectAgents, 9);
+        s.next_run.limits.insert(GlobalAgents, 12);
+        let capped = s.effective().unwrap();
+        assert_eq!(
+            capped.limits[&GlobalAgents],
+            Resolved {
+                value: 5,
+                source: Source::Ceiling
+            }
+        );
+        assert_eq!(
+            capped.limits[&ProjectAgents],
+            Resolved {
+                value: 5,
+                source: Source::GlobalAgents
+            }
+        );
+        s.ceilings.limits.insert(ProjectAgents, 1);
+        s.ceilings.limits.insert(Attempts, 0);
+        let stricter = s.effective().unwrap();
+        assert_eq!(stricter.limits[&ProjectAgents].value, 1);
+        assert_eq!(stricter.limits[&Attempts].value, 0);
+        s.user.limits.insert(GlobalAgents, 0);
+        assert_eq!(s.effective(), Err(Invalid::ZeroConcurrency));
+    }
+
+    #[test]
+    fn automatic_merge_requires_a_project_opt_in() {
+        let mut s = Settings::default();
+        let flag = Flag::AutomaticMerge;
+        s.user.flags.insert(flag, true);
+        s.next_run.flags.insert(flag, true);
+        assert!(!s.effective().unwrap().flags[&flag].value);
+        s.project.flags.insert(flag, true);
+        assert!(s.effective().unwrap().flags[&flag].value);
+        s.next_run.flags.insert(flag, false);
+        assert!(!s.effective().unwrap().flags[&flag].value);
+    }
+}

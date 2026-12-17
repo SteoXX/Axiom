@@ -1,4 +1,9 @@
-use crate::{canvas::WorkspaceView, messages::Language, profile_path};
+use crate::{
+    canvas::WorkspaceView,
+    history::{Page, ProjectPage},
+    messages::Language,
+    profile_path,
+};
 use axiom_engine::{
     catalog::{Catalog, Change, Error, Project, Registration, Repository, Target, Work},
     clarification::{self, ProjectId},
@@ -11,6 +16,7 @@ use dioxus::prelude::*;
 #[derive(Default)]
 pub(crate) struct State {
     data: Catalog,
+    page: Option<Page>,
     pub busy: bool,
     error: Option<Error>,
     draft: Draft,
@@ -103,6 +109,7 @@ impl State {
     }
 
     fn edit(&mut self, draft: Draft) {
+        self.page = None;
         self.generation += 1;
         self.draft = draft;
         self.error = None;
@@ -247,6 +254,15 @@ pub(crate) fn Projects(
                     {copy.refresh}
                 }
             }
+            if let (Some(page), Some(project)) = (view.page, selected) {
+                for id in [project.id] {
+                    ProjectPage {
+                        key: "{id}-{view.inspection}",
+                        language, page, project: id, name: project.name.clone(), archived: project.archived,
+                        back: move |_| state.write().page = None
+                    }
+                }
+            } else {
             section { class: "catalog-center",
                 if selected.is_none() && !view.data.unassigned.is_empty() {
                     h2 { {copy.unassigned} }
@@ -275,8 +291,16 @@ pub(crate) fn Projects(
                         let id = project.id;
                         rsx! {
                             h1 { "{project.name}" }
-                            button { disabled: busy, onclick: move |_| state.write().select(Some(id)),
-                                {copy.details}
+                            div { class: "implementation-actions",
+                                button { disabled: busy, onclick: move |_| state.write().select(Some(id)),
+                                    {copy.details}
+                                }
+                                button { id: "project-history", disabled: busy, onclick: move |_| state.write().page = Some(Page::History),
+                                    {language.history().history}
+                                }
+                                button { id: "project-settings", disabled: busy, onclick: move |_| state.write().page = Some(Page::Settings),
+                                    {language.history().settings}
+                                }
                             }
                             if active {
                                 p { class: "notice", {copy.busy_hint} }
@@ -396,6 +420,7 @@ pub(crate) fn Projects(
                     }
                 }
             } }}
+            }
         }
     }
 }

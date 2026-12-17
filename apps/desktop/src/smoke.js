@@ -100,6 +100,37 @@ for (const language of [nextLanguage, initialLanguage]) {
     }
 }
 (await waitFor("#catalog-save:enabled")).click();
+(await waitFor("#project-history:enabled")).click();
+const statusFilter = await waitFor("#history-status:enabled");
+statusFilter.value = "1";
+statusFilter.dispatchEvent(new Event("change", { bubbles: true }));
+(await waitFor("#history-save:enabled")).click();
+await waitFor(".history-list [role=status] small:not(.notice)");
+await waitFor("#history-save:enabled");
+(await waitFor("#project-back")).click();
+(await waitFor("#project-history:enabled")).click();
+if ((await waitFor("#history-status:enabled")).value !== "1") {
+    throw new Error("Saved filter was not restored");
+}
+(await waitFor("#project-back")).click();
+(await waitFor("#project-settings:enabled")).click();
+const agents = await waitFor("#settings-ProjectAgents:enabled");
+agents.value = "0";
+agents.dispatchEvent(new Event("input", { bubbles: true }));
+await waitFor(".settings-preview [role=alert]");
+agents.value = "7";
+agents.dispatchEvent(new Event("input", { bubbles: true }));
+(await waitFor("#settings-save:enabled")).click();
+await waitFor("#scope-User:enabled");
+for (const language of [nextLanguage, initialLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const expected = language === "it" ? "Concorrenza globale" : "Global concurrency";
+    if (!shell.querySelector(".effective").textContent.includes(expected)) {
+        throw new Error("The projected global ceiling lacks a translated source");
+    }
+}
+(await waitFor("#project-back")).click();
 (await waitFor("#catalog-archive:enabled")).click();
 (await waitFor("#catalog-restore:enabled")).click();
 for (const name of ["alpha", "beta"]) {

@@ -1,0 +1,244 @@
+//! Index the workflow snapshot in its original transaction. No recovery path
+//! dispatches work, invents an old policy, or associates a reused folder.
+use crate::{SqliteJournal, settings};
+use axiom_engine::{
+    clarification::{self, ProjectId},
+    feature,
+    history::{Entry, Error, Event, Filter, History, Origin, Workflow},
+    ids::RunId,
+    planning,
+};
+use serde::{Serialize, de::DeserializeOwned};
+use sqlx::SqliteConnection;
+
+pub(super) fn storage<T>(_: T) -> Error {
+    Error::Storage
+}
+
+pub(super) fn encode<T: Serialize>(value: &T) -> Result<String, Error> {
+    serde_json::to_string(value).map_err(storage)
+}
+
+pub(super) fn decode<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
+    serde_json::from_str(text).map_err(storage)
+}
+
+async fn owner(
+    db: &mut SqliteConnection,
+    origin: &Origin,
+    legacy: bool,
+) -> Result<Option<ProjectId>, Error> {
+    if let Origin::Project(project) = origin {
+        return Ok(Some(*project));
+    }
+    if legacy {
+        return Ok(None);
+    }
+    let owners: Vec<String> = match origin {
+        Origin::LocalT3(id) => {
+            sqlx::query_scalar("SELECT id FROM projects WHERE local_t3=?")
+                .bind(id.to_string())
+                .fetch_all(db)
+                .await
+        }
+        Origin::Source(path) => {
+            sqlx::query_scalar(
+                "SELECT p.id FROM projects p, json_each(p.repositories) r
+             WHERE json_extract(r.value, '$.registration.target.Local')=?",
+            )
+            .bind(path.to_str().ok_or(Error::Storage)?)
+            .fetch_all(db)
+            .await
+        }
+        Origin::Project(_) => unreachable!(),
+    }
+    .map_err(storage)?;
+    match owners.as_slice() {
+        [id] => Ok(Some(ProjectId::parse(id).map_err(storage)?)),
+        _ => Ok(None),
+    }
+}
+
+pub(super) async fn record(
+    db: &mut SqliteConnection,
+    event: Event,
+    legacy_date: Option<&str>,
+) -> Result<(), Error> {
+    let run = event.run.to_string();
+    let request = event.request.id.to_string();
+    let intent = encode(&event.request)?;
+    let existing: Option<(String, String)> = sqlx::query_as(
+        "SELECT request_id,intent FROM runs JOIN requests USING(request_id) WHERE run_id=?",
+    )
+    .bind(&run)
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(storage)?;
+    if let Some((previous, original)) = existing {
+        if previous != request || original != intent {
+            return Err(Error::Stale);
+        }
+    } else {
+        let project = owner(db, &event.origin, legacy_date.is_some()).await?;
+        let project_id = project.map(|p| p.to_string());
+        let previous: Option<(Option<String>, String)> =
+            sqlx::query_as("SELECT project_id,intent FROM requests WHERE request_id=?")
+                .bind(&request)
+                .fetch_optional(&mut *db)
+                .await
+                .map_err(storage)?;
+        if let Some((prior_owner, original)) = previous {
+            if prior_owner != project_id || original != intent {
+                return Err(Error::Stale);
+            }
+        } else {
+            sqlx::query("INSERT INTO requests(request_id,project_id,intent) VALUES(?,?,?)")
+                .bind(&request)
+                .bind(project_id)
+                .bind(intent)
+                .execute(&mut *db)
+                .await
+                .map_err(storage)?;
+        }
+        let settings = if legacy_date.is_some() {
+            None
+        } else {
+            Some(encode(&settings::freeze(db, project).await?)?)
+        };
+        sqlx::query("INSERT INTO runs(run_id,request_id,created,settings) VALUES(?,?,coalesce(?,CURRENT_TIMESTAMP),?)")
+            .bind(&run).bind(&request).bind(legacy_date).bind(settings).execute(&mut *db).await.map_err(storage)?;
+    }
+    sqlx::query("INSERT INTO progress(run_id,revision,status) VALUES(?,?,?)")
+        .bind(&run)
+        .bind(event.revision)
+        .bind(encode(&event.status)?)
+        .execute(&mut *db)
+        .await
+        .map_err(storage)?;
+    if let Some(summary) = event.evidence {
+        sqlx::query("INSERT INTO evidence(run_id,revision,summary) VALUES(?,?,?)")
+            .bind(&run)
+            .bind(event.revision)
+            .bind(encode(&summary)?)
+            .execute(db)
+            .await
+            .map_err(storage)?;
+    }
+    Ok(())
+}
+
+pub(super) async fn upgrade(db: &mut SqliteConnection) -> Result<(), Error> {
+    // Read one bounded workflow snapshot at a time. Leave the source bytes
+    // untouched, including old non-JSON rows that cannot identify a run.
+    for (query, workflow) in [
+        (
+            "SELECT rowid,recorded_at,state FROM clarifications WHERE rowid>? AND json_valid(state) ORDER BY rowid LIMIT 1",
+            Workflow::Clarification,
+        ),
+        (
+            "SELECT rowid,recorded_at,state FROM features WHERE rowid>? AND json_valid(state) ORDER BY rowid LIMIT 1",
+            Workflow::Implementation,
+        ),
+        (
+            "SELECT rowid,recorded_at,state FROM planning WHERE rowid>? AND json_valid(state) ORDER BY rowid LIMIT 1",
+            Workflow::Planning,
+        ),
+    ] {
+        let mut last = 0;
+        loop {
+            let row: Option<(i64, String, String)> = sqlx::query_as(query)
+                .bind(last)
+                .fetch_optional(&mut *db)
+                .await
+                .map_err(storage)?;
+            let Some((id, date, data)) = row else { break };
+            let event = tokio::task::spawn_blocking(move || match workflow {
+                Workflow::Clarification => {
+                    Event::clarification(&decode::<clarification::Run>(&data)?)
+                }
+                Workflow::Implementation => Event::feature(&decode::<feature::Run>(&data)?),
+                Workflow::Planning => Ok(Event::planning(&decode::<planning::Generation>(&data)?)),
+            })
+            .await
+            .map_err(storage)??;
+            record(db, event, Some(&date)).await?;
+            last = id;
+        }
+    }
+    Ok(())
+}
+
+type Row = (
+    String,
+    String,
+    String,
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
+impl SqliteJournal {
+    pub async fn history(&self, project: ProjectId) -> Result<History, Error> {
+        let mut tx = self.0.begin().await.map_err(storage)?;
+        let filter: Option<String> =
+            sqlx::query_scalar("SELECT selection FROM history_filters WHERE project_id=?")
+                .bind(project.to_string())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage)?;
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT intent, run_id, created, revision, status, settings, summary
+             FROM requests JOIN runs USING(request_id) JOIN progress USING(run_id)
+             LEFT JOIN evidence USING(run_id,revision)
+             WHERE project_id=? AND revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
+             ORDER BY created DESC, runs.rowid DESC"
+        ).bind(project.to_string()).fetch_all(&mut *tx).await.map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        tokio::task::spawn_blocking(move || {
+            let entries = rows
+                .into_iter()
+                .map(
+                    |(intent, run, created, revision, status, settings, evidence)| {
+                        Ok(Entry {
+                            request: decode(&intent)?,
+                            run: RunId::parse(&run).map_err(storage)?,
+                            created,
+                            revision,
+                            status: decode(&status)?,
+                            settings: settings.as_deref().map(decode).transpose()?,
+                            evidence: evidence.as_deref().map(decode).transpose()?,
+                        })
+                    },
+                )
+                .collect::<Result<_, Error>>()?;
+            Ok(History {
+                filter: filter
+                    .as_deref()
+                    .map(decode)
+                    .transpose()?
+                    .unwrap_or_default(),
+                entries,
+            })
+        })
+        .await
+        .map_err(storage)?
+    }
+
+    pub async fn save_filter(&self, project: ProjectId, filter: Filter) -> Result<(), Error> {
+        let result = sqlx::query(
+            "INSERT INTO history_filters(project_id, selection)
+             SELECT id, ? FROM projects WHERE id=?
+             ON CONFLICT(project_id) DO UPDATE SET selection=excluded.selection",
+        )
+        .bind(encode(&filter)?)
+        .bind(project.to_string())
+        .execute(&self.0)
+        .await
+        .map_err(storage)?;
+        if result.rows_affected() != 1 {
+            return Err(Error::Missing);
+        }
+        Ok(())
+    }
+}
