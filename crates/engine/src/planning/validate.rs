@@ -42,7 +42,7 @@ fn area(path: &str) -> bool {
             }))
 }
 
-fn contains(root: &str, path: &str) -> bool {
+pub(crate) fn contains(root: &str, path: &str) -> bool {
     root == "." || root == path || path.strip_prefix(root).is_some_and(|s| s.starts_with('/'))
 }
 
@@ -53,7 +53,7 @@ fn permitted(roots: &[String], paths: &[String]) -> bool {
             .all(|p| area(p) && roots.iter().any(|r| contains(r, p)))
 }
 
-fn collides(a: &Scope, b: &Scope) -> bool {
+pub(crate) fn collides(a: &Scope, b: &Scope) -> bool {
     a.repository == b.repository
         && a.write.iter().any(|x| {
             b.write.iter().chain(&b.read).any(|y| {

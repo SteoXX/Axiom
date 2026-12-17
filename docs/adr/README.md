@@ -14,5 +14,6 @@
 | [010 · Freeze settings and project ownership with the first run intent](010-project-history.md) | Proposed |
 | [011 · Bind each answer to its original planning snapshot](011-decisions.md) | Proposed |
 | [012 · Review a local planning revision under its original policy](012-plan-review.md) | Proposed |
+| [013 · Admit approved plan tasks in the existing capacity transaction](013-schedule.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.

@@ -1,0 +1,525 @@
+//! The write lock covers selection, admission and the durable grant only.
+//! No checkout inspection, provider call or subprocess runs in a transaction.
+use crate::{SqliteJournal, history, planning};
+use axiom_engine::{
+    clarification::ProjectId,
+    ids::{RequestId, RunId},
+    planning::{self as plan, Generation, TaskId},
+    scheduler::{
+        Admission, Control, Error, Launch, Observation, OperationId, Pending, Provider,
+        Requirements, Schedule, TaskState,
+    },
+};
+use sqlx::SqliteConnection;
+use std::collections::BTreeMap;
+
+fn storage<T>(_: T) -> Error {
+    Error::Storage
+}
+
+enum Event {
+    Enqueue,
+    Grant(OperationId),
+    Control(Control),
+    Observe(OperationId, Observation),
+    RecoverPrelaunch(OperationId),
+    InvalidateWorker(OperationId),
+}
+
+async fn append(
+    db: &mut SqliteConnection,
+    s: &Schedule,
+    request: RequestId,
+    event: Event,
+) -> Result<(), Error> {
+    // Only the original grant advances the fairness cursor. Later observations
+    // reference that same operation and have independent command identities.
+    let grant = match event {
+        Event::Grant(op) => Some(op.to_string()),
+        _ => None,
+    };
+    let (kind, related) = match event {
+        Event::Enqueue => ("Enqueue", None),
+        Event::Grant(op) => ("Grant", Some(op)),
+        Event::Control(Control::Pause) => ("Pause", None),
+        Event::Control(Control::Resume) => ("Resume", None),
+        Event::Control(Control::Cancel) => ("Cancel", None),
+        Event::Control(Control::Retry(id)) => (
+            "Retry",
+            s.tasks
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|t| t.operation),
+        ),
+        Event::Observe(op, observed) => {
+            let kind = match observed {
+                Observation::Running => "Running",
+                Observation::Unknown => "Unknown",
+                Observation::Failed => "Failed",
+                Observation::Succeeded => "Succeeded",
+                Observation::Cancelled => "Cancelled",
+            };
+            (kind, Some(op))
+        }
+        Event::RecoverPrelaunch(op) => ("RecoverPrelaunch", Some(op)),
+        Event::InvalidateWorker(op) => ("InvalidateWorker", Some(op)),
+    };
+    let result = sqlx::query(
+        "INSERT INTO schedules(project_id, run_id, plan_sequence, sequence, operation, state, status,
+                               command_id, kind, related_operation)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+         WHERE ?4 = 1 + (SELECT coalesce(max(sequence),0) FROM schedules WHERE run_id=?2)",
+    )
+    .bind(s.project.to_string())
+    .bind(s.run.to_string())
+    .bind(s.plan_sequence)
+    .bind(s.sequence)
+    .bind(grant)
+    .bind(history::encode(s).map_err(storage)?)
+    .bind(history::encode(&s.status()).map_err(storage)?)
+    .bind(request.to_string())
+    .bind(kind)
+    .bind(related.map(|id| id.to_string()))
+    .execute(db)
+    .await
+    .map_err(storage)?;
+    if result.rows_affected() != 1 {
+        return Err(Error::Stale);
+    }
+    Ok(())
+}
+
+async fn load(
+    db: &mut SqliteConnection,
+    run: RunId,
+) -> Result<Option<(Schedule, Generation)>, Error> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT s.state, p.state FROM current_schedules s
+         JOIN planning p ON p.run_id=s.run_id AND p.sequence=s.plan_sequence
+         WHERE s.run_id=?",
+    )
+    .bind(run.to_string())
+    .fetch_optional(db)
+    .await
+    .map_err(storage)?;
+    let Some((state, plan)) = row else {
+        return Ok(None);
+    };
+    let s: Schedule = history::decode(&state).map_err(storage)?;
+    let g: Generation = history::decode(&plan).map_err(storage)?;
+    if s.run != run
+        || g.input.run != run
+        || s.project != g.input.project
+        || s.plan_sequence != g.sequence
+    {
+        return Err(Error::Storage);
+    }
+    Ok(Some((s, g)))
+}
+
+async fn checked_snapshot(
+    db: &mut SqliteConnection,
+    expected: &Schedule,
+) -> Result<Schedule, Error> {
+    let (saved, _) = load(db, expected.run).await?.ok_or(Error::Stale)?;
+    if saved.sequence != expected.sequence
+        || saved.project != expected.project
+        || saved.plan_sequence != expected.plan_sequence
+    {
+        return Err(Error::Stale);
+    }
+    Ok(saved)
+}
+
+async fn held(db: &mut SqliteConnection) -> Result<Vec<Launch>, Error> {
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT run_id FROM active_leases ORDER BY run_id")
+            .fetch_all(&mut *db)
+            .await
+            .map_err(storage)?;
+    let mut list = Vec::new();
+    for row in rows {
+        let run = RunId::parse(&row).map_err(storage)?;
+        let (s, g) = load(db, run).await?.ok_or(Error::Storage)?;
+        for t in &s.tasks {
+            if let TaskState::Active(lease) = t.state {
+                list.push(s.launch(&g, t, lease)?);
+            }
+        }
+    }
+    Ok(list)
+}
+
+async fn admission<'a>(
+    db: &mut SqliteConnection,
+    g: &Generation,
+    provider: &'a Provider,
+    held: &'a [Launch],
+) -> Result<Admission<'a>, Error> {
+    let current_grants = match planning::guard(db, g).await {
+        Ok(()) => true,
+        Err(plan::Error::Stale) => false,
+        Err(_) => return Err(Error::Storage),
+    };
+    let budget = history::capacity(db, g.input.run).await.map_err(storage)?;
+    Ok(Admission {
+        provider,
+        held,
+        current_grants,
+        budget,
+    })
+}
+
+async fn queued(db: &mut SqliteConnection) -> Result<Vec<(RunId, (i64, i64))>, Error> {
+    let queue: Vec<(String, i64, i64)> = sqlx::query_as(
+        "WITH candidates AS (
+           SELECT s.run_id,s.project_id,first.id AS original,
+             coalesce((SELECT max(id)-1 FROM schedules prior
+                       WHERE prior.operation IS NOT NULL AND prior.id<first.id),0) AS arrival
+           FROM current_schedules s
+           JOIN schedules first ON first.run_id=s.run_id AND first.sequence=1
+           WHERE json_extract(s.state,'$.state')='Running'
+           AND EXISTS (SELECT 1 FROM json_each(s.state,'$.tasks') t
+                       WHERE json_type(t.value,'$.state.Queued') IS NOT NULL)
+        )
+        SELECT c.run_id,coalesce((SELECT max(id) FROM schedules g
+               WHERE g.run_id=c.run_id AND g.operation IS NOT NULL),c.arrival),c.original
+        FROM candidates c
+        ORDER BY coalesce((SELECT max(id) FROM schedules g
+                           WHERE g.project_id=c.project_id AND g.operation IS NOT NULL),
+                          c.arrival),c.original",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(storage)?;
+    queue
+        .into_iter()
+        .map(|(run, rank, first)| Ok((RunId::parse(&run).map_err(storage)?, (rank, first))))
+        .collect()
+}
+
+enum Scan {
+    Current,
+    BeforeStart(Option<ProjectId>),
+}
+
+async fn project_queue(
+    db: &mut SqliteConnection,
+    provider: &Provider,
+    scan: Scan,
+) -> Result<Vec<Pending>, Error> {
+    let held = held(db).await?;
+    let mut queue = Vec::new();
+    for (run, rank) in queued(db).await? {
+        let (schedule, g) = load(db, run).await?.ok_or(Error::Storage)?;
+        let mut a = admission(db, &g, provider, &held).await?;
+        if let Scan::BeforeStart(owner) = scan {
+            a.budget.global -= 1;
+            a.budget.project -= i64::from(owner == Some(schedule.project));
+        }
+        queue.push(Pending::new(schedule, g, rank, &a)?);
+    }
+    Pending::prioritize(&mut queue)?;
+    Ok(queue)
+}
+
+/// Called after recording the tentative legacy start. A denied start rolls
+/// its complete transaction back, including settings consumption. Never
+/// count a reservation a second time when an existing feature advances.
+pub(super) async fn allows_start(
+    db: &mut SqliteConnection,
+    run: RunId,
+    provider: &Provider,
+) -> Result<bool, Error> {
+    if !provider.controlled {
+        return Ok(true);
+    }
+    let (owner,previous):(Option<String>,Option<String>)=sqlx::query_as(
+        "SELECT project_id,(SELECT json_extract(status,'$') FROM progress WHERE run_id=?1 ORDER BY revision DESC LIMIT 1 OFFSET 1)
+         FROM requests JOIN runs USING(request_id) WHERE run_id=?1"
+    ).bind(run.to_string()).fetch_one(&mut *db).await.map_err(storage)?;
+    if previous.as_deref() == Some("Active") {
+        return Ok(true);
+    }
+    let owner = owner
+        .as_deref()
+        .map(ProjectId::parse)
+        .transpose()
+        .map_err(storage)?;
+    let queue = project_queue(db, provider, Scan::BeforeStart(owner)).await?;
+    Ok(!queue.iter().any(|row| row.displaced_by_start(owner)))
+}
+
+impl SqliteJournal {
+    /// Bind one immutable review snapshot to this run. A new review or a
+    /// second enqueue from a stale window cannot supersede the grant.
+    pub async fn enqueue(
+        &self,
+        request: RequestId,
+        expected: &Generation,
+        requirements: BTreeMap<TaskId, Requirements>,
+        stage_confirmed: bool,
+    ) -> Result<Schedule, Error> {
+        let schedule = Schedule::new(expected, requirements, stage_confirmed)?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        let saved: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM planning WHERE run_id=? ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(schedule.run.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage)?;
+        if history::decode::<Generation>(&saved.ok_or(Error::Stale)?).map_err(storage)? != *expected
+        {
+            return Err(Error::Stale);
+        }
+        planning::guard(&mut tx, expected)
+            .await
+            .map_err(|e| match e {
+                plan::Error::Stale => Error::Stale,
+                _ => Error::Storage,
+            })?;
+        append(&mut tx, &schedule, request, Event::Enqueue).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(schedule)
+    }
+
+    /// Show current queue reasons without writing an intent.
+    pub async fn schedule(
+        &self,
+        run: RunId,
+        provider: &Provider,
+    ) -> Result<Option<Schedule>, Error> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        let Some((mut schedule, g)) = load(&mut tx, run).await? else {
+            return Ok(None);
+        };
+        if let Some(row) = project_queue(&mut tx, provider, Scan::Current)
+            .await?
+            .into_iter()
+            .find(|row| row.schedule.run == run)
+        {
+            schedule = row.schedule;
+        } else {
+            let held = held(&mut tx).await?;
+            let a = admission(&mut tx, &g, provider, &held).await?;
+            schedule.project_queue(&g, &a)?;
+        }
+        tx.commit().await.map_err(storage)?;
+        Ok(Some(schedule))
+    }
+
+    /// Inspection only. Launch authority is returned once, by reserve.
+    pub async fn active(&self) -> Result<Vec<Launch>, Error> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        let result = held(&mut tx).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(result)
+    }
+
+    /// No intent is written here. A second connection can release the last
+    /// blocking reservation between reserve() and this read, so ready work
+    /// must keep the driver awake as well.
+    pub async fn waiting_for_capacity(&self, provider: &Provider) -> Result<bool, Error> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        let held = held(&mut tx).await?;
+        for (run, _) in queued(&mut tx).await? {
+            let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
+            let a = admission(&mut tx, &g, provider, &held).await?;
+            schedule.project_queue(&g, &a)?;
+            if schedule.waiting_for_capacity(&a) {
+                tx.commit().await.map_err(storage)?;
+                return Ok(true);
+            }
+        }
+        tx.commit().await.map_err(storage)?;
+        Ok(false)
+    }
+
+    /// Serve the least recently admitted project, then its oldest ready run.
+    /// The last grant is a durable cursor shared by all runs of that project.
+    /// A newcomer joins just ahead of the last recipient at enqueue time.
+    /// Permanent priority for new projects would starve an older waiter.
+    pub async fn reserve(&self, provider: &Provider) -> Result<Option<Launch>, Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        for mut row in project_queue(&mut tx, provider, Scan::Current).await? {
+            if let Some(launch) = row.grant(provider)? {
+                append(
+                    &mut tx,
+                    &row.schedule,
+                    RequestId::new(),
+                    Event::Grant(launch.lease.operation),
+                )
+                .await?;
+                tx.commit().await.map_err(storage)?;
+                return Ok(Some(launch));
+            }
+        }
+        tx.commit().await.map_err(storage)?;
+        Ok(None)
+    }
+
+    pub async fn control(
+        &self,
+        request: RequestId,
+        expected: &Schedule,
+        command: Control,
+    ) -> Result<(), Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        let mut schedule = checked_snapshot(&mut tx, expected).await?;
+        let budget = history::capacity(&mut tx, schedule.run)
+            .await
+            .map_err(storage)?;
+        schedule.control(command.clone(), budget)?;
+        append(&mut tx, &schedule, request, Event::Control(command)).await?;
+        tx.commit().await.map_err(storage)
+    }
+
+    pub async fn observe(
+        &self,
+        operation: OperationId,
+        observation: Observation,
+    ) -> Result<(), Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        let run: Option<String> =
+            sqlx::query_scalar("SELECT run_id FROM active_leases WHERE operation=?")
+                .bind(operation.to_string())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage)?;
+        let run = RunId::parse(&run.ok_or(Error::Stale)?).map_err(storage)?;
+        let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
+        let before = schedule.tasks.clone();
+        schedule.observe(operation, observation)?;
+        if before != schedule.tasks {
+            append(
+                &mut tx,
+                &schedule,
+                RequestId::new(),
+                Event::Observe(operation, observation),
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(storage)
+    }
+
+    /// No provider launch was journalled, or the launch was proven absent.
+    /// Worker appends require an active lease under SQLite's same write lock.
+    /// Thus a concurrent launch either wins first or is permanently fenced.
+    pub async fn recover_prelaunch(
+        &self,
+        request: RequestId,
+        operation: OperationId,
+    ) -> Result<bool, Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        let changed = fence(&mut tx, request, operation).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(changed)
+    }
+
+    /// One operator gesture may see several interrupted workers. Validate
+    /// that original schedule once and fence the exact attempts atomically.
+    pub async fn reconcile_prelaunch(
+        &self,
+        request: RequestId,
+        expected: &Schedule,
+        operations: &[OperationId],
+    ) -> Result<Vec<OperationId>, Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        let saved = checked_snapshot(&mut tx, expected).await?;
+        let mut recovered = Vec::new();
+        for &op in operations {
+            if !saved
+                .tasks
+                .iter()
+                .any(|t| matches!(t.state,TaskState::Active(l) if l.operation==op))
+            {
+                return Err(Error::Stale);
+            }
+            if fence(&mut tx, request, op).await? {
+                recovered.push(op);
+            }
+        }
+        tx.commit().await.map_err(storage)?;
+        Ok(recovered)
+    }
+
+    /// The caller has rechecked this exact successful operation and found
+    /// its checkout stale. Preserve the earlier evidence in the journal.
+    pub async fn invalidate_worker(&self, run: RunId, operation: OperationId) -> Result<(), Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Stale)?;
+        schedule.invalidate_worker(operation)?;
+        append(
+            &mut tx,
+            &schedule,
+            RequestId::new(),
+            Event::InvalidateWorker(operation),
+        )
+        .await?;
+        tx.commit().await.map_err(storage)
+    }
+}
+
+async fn fence(
+    db: &mut SqliteConnection,
+    request: RequestId,
+    operation: OperationId,
+) -> Result<bool, Error> {
+    let safe: Option<(String, bool)> = sqlx::query_as(
+        "SELECT run_id, cancel_requested FROM active_leases
+             WHERE operation=?1 AND (
+                NOT EXISTS (SELECT 1 FROM worker_steps WHERE operation=?1)
+                OR (SELECT json_extract(state,'$.phase') FROM worker_steps
+                    WHERE operation=?1 ORDER BY revision DESC LIMIT 1)
+                    IN ('Preparing','Prepared','Registering','Registered','Collision','Rejected')
+             )",
+    )
+    .bind(operation.to_string())
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(storage)?;
+    let Some((id, cancelled)) = safe else {
+        return Ok(false);
+    };
+    let run = RunId::parse(&id).map_err(storage)?;
+    let (mut schedule, _) = load(db, run).await?.ok_or(Error::Storage)?;
+    schedule.observe(
+        operation,
+        if cancelled {
+            Observation::Cancelled
+        } else {
+            Observation::Failed
+        },
+    )?;
+    append(db, &schedule, request, Event::RecoverPrelaunch(operation)).await?;
+    Ok(true)
+}

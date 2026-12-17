@@ -60,3 +60,7 @@
 .map-node:focus-visible { outline: 3px solid #ffc66d; outline-offset: 2px; }
 .map-list .map-board { display: grid; gap: .65rem; padding: .5rem; }
 .map-list .map-node { min-width: 0; }
+.map-node[data-state=active] { border-color:#84b9ff; background:#1b304a; }
+.map-node[data-state=active] span { color:#b5d7ff; }
+.map-node[data-state=done] span { color:#91deb0; }
+.map-node[data-state=failed] span { color:#ffb19a; }

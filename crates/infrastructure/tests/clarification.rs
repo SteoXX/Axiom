@@ -332,3 +332,44 @@ async fn verified_invalid_output_ends_the_turn_without_resending() {
         .unwrap();
     assert_ne!(next.id, run.id);
 }
+
+#[tokio::test]
+async fn an_unresolved_clarification_read_does_not_change_the_turn_or_hide_an_answer_timeout() {
+    use sqlx::Connection;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fixture::default();
+    let engine = Clarification {
+        journal: SqliteJournal::open(dir.path()).await.unwrap(),
+        threads: &fake,
+    };
+    let asking = engine.start(0, project(), "draft").await.unwrap();
+    for failure in [Error::Timeout, Error::Missing] {
+        fake.failure.set(Some(failure));
+        assert_eq!(engine.inspect().await, Err(failure));
+        assert_eq!(engine.journal.current().await.unwrap().unwrap(), asking);
+    }
+    fake.failure.set(None);
+    let (waiting, question) = engine.inspect().await.unwrap().unwrap();
+    let finishing = engine
+        .answer(waiting.revision, &question.unwrap(), "answer")
+        .await
+        .unwrap();
+    fake.failure.set(Some(Error::Timeout));
+    assert_eq!(engine.inspect().await, Err(Error::Timeout));
+    let mut db = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    let events: Vec<(i64, bool)> =
+        sqlx::query_as("SELECT revision,confirmed FROM turn_observations ORDER BY id")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(
+        events,
+        [(asking.revision, false), (finishing.revision, false)]
+    );
+    assert_eq!((fake.launches.get(), fake.sends.get()), (1, 1));
+}

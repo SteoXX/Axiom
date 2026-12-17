@@ -7,6 +7,7 @@ use axiom_engine::{
     history::{Entry, Error, Event, Filter, History, Origin, Workflow},
     ids::RunId,
     planning,
+    scheduler::Budget,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::SqliteConnection;
@@ -153,11 +154,80 @@ pub(super) async fn record(
     Ok(())
 }
 
+/// A failed read changes confidence in a future release, never capacity
+/// itself. Ignore late replies to a superseded revision. The original turn
+/// stays uncertain across unrelated appends such as a cancellation request.
+pub(super) async fn inspection(
+    db: &sqlx::SqlitePool,
+    workflow: Workflow,
+    run: RunId,
+    revision: i64,
+    confirmed: bool,
+) -> Result<(), Error> {
+    // A concurrent feature cancellation advances the revision but preserves
+    // the binding. Carry only a failed read over that exact transition, and
+    // only until there is an observation of the newer revision itself.
+    sqlx::query(
+        "WITH current AS (
+            SELECT r.run_id,
+                   (SELECT max(p.revision) FROM progress p WHERE p.run_id=r.run_id) AS latest
+            FROM runs r JOIN requests USING(request_id)
+            WHERE r.run_id IN (?3,?4) AND json_extract(intent,'$.workflow')=?5
+         )
+         INSERT INTO turn_observations (run_id,revision,confirmed)
+         SELECT c.run_id,?1,?2 FROM current c
+         WHERE (c.latest=?1 OR (
+             ?5='Implementation' AND ?2=0 AND c.latest=?1+1
+             AND NOT EXISTS (SELECT 1 FROM turn_observations o
+                             WHERE o.run_id=c.run_id AND o.revision=c.latest)
+             AND EXISTS (
+                 SELECT 1 FROM features before JOIN features after
+                   ON before.revision=?1 AND after.revision=c.latest
+                 WHERE json_extract(before.state,'$.id')=?3 AND json_extract(after.state,'$.id')=?3
+                   AND json_extract(before.state,'$.cancelled')=0
+                   AND json_extract(after.state,'$.cancelled')=1
+                   AND json_extract(after.state,'$.phase')='Bound'
+                   AND json_extract(after.state,'$.binding.status')='Running'
+                   AND json_extract(after.state,'$.binding')=json_extract(before.state,'$.binding')
+             )
+         ))
+         AND ?2<>coalesce((SELECT o.confirmed FROM turn_observations o
+                           WHERE o.run_id=c.run_id AND (o.revision=?1 OR (?5='Implementation' AND ?2=0))
+                           ORDER BY o.id DESC LIMIT 1),CASE WHEN ?5='Implementation' THEN -1 ELSE 1 END)",
+    )
+    .bind(revision)
+    .bind(confirmed)
+    .bind(run.to_string())
+    .bind(format!("legacy/{workflow:?}/{run}"))
+    .bind(format!("{workflow:?}"))
+    .execute(db)
+    .await
+    .map_err(storage)?;
+    Ok(())
+}
+
 /// Count the new intent as part of the same serialized SQLite transaction.
 /// An unowned run consumes global capacity but never another project's budget.
 /// Recovery and terminal observations must always be able to release capacity.
-pub(super) async fn within_capacity(db: &mut SqliteConnection, run: RunId) -> Result<bool, Error> {
-    use axiom_engine::settings::{EffectiveSettings, Limit};
+pub(super) async fn within_capacity(
+    db: &mut SqliteConnection,
+    run: RunId,
+    provider: &axiom_engine::scheduler::Provider,
+) -> Result<bool, Error> {
+    if capacity(db, run)
+        .await?
+        .check(0, provider.capacity)
+        .is_err()
+    {
+        return Ok(false);
+    }
+    crate::scheduler::allows_start(db, run, provider)
+        .await
+        .map_err(storage)
+}
+
+pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Budget, Error> {
+    use axiom_engine::settings::{EffectiveSettings, Limit, Settings};
     let (owner, snapshot): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT project_id,settings FROM runs JOIN requests USING(request_id) WHERE run_id=?",
     )
@@ -170,47 +240,118 @@ pub(super) async fn within_capacity(db: &mut SqliteConnection, run: RunId) -> Re
         .map(ProjectId::parse)
         .transpose()
         .map_err(storage)?;
-    let current = settings::read(db, project).await?;
+    let mut current = settings::read(db, project).await?;
+    // Upcoming overrides are for a new run, never an existing one.
+    current.next_run = Default::default();
+    let live = current.effective().map_err(Error::Invalid)?;
     let frozen: EffectiveSettings = match snapshot {
         Some(text) => decode(&text)?,
         // A pre-v7 clarification can still have an unsent answer. Do not
         // retroactively give it the next run's overrides or store a policy.
-        None => {
-            let mut inherited = current.clone();
-            inherited.next_run = Default::default();
-            inherited.effective().map_err(Error::Invalid)?
-        }
+        None => live,
     };
+    // Compare the inherited layers at freeze time with those in force now.
+    // Consuming NextRun itself advances the preferences revision. Neither
+    // that append nor an unrelated edit should revoke a run override.
+    let mut inherited = Settings::default();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT scope, overrides FROM preferences p
+         WHERE ((scope='user' AND owner='') OR (scope='project' AND owner=?1))
+         AND revision=(SELECT max(revision) FROM preferences
+                       WHERE scope=p.scope AND owner=p.owner AND revision<=?2)",
+    )
+    .bind(&owner)
+    .bind(frozen.revision)
+    .fetch_all(&mut *db)
+    .await
+    .map_err(storage)?;
+    for (scope, data) in rows {
+        match scope.as_str() {
+            "user" => inherited.user = decode(&data)?,
+            "project" => inherited.project = decode(&data)?,
+            _ => return Err(Error::Storage),
+        }
+    }
     // T3 may continue background work while asking a native question or
     // resume it outside this process. Keep that reservation until observed.
     // Local plan questions follow a completed turn and need no active slot.
-    let (global, local): (i64, i64) = sqlx::query_as(
-        "SELECT count(*), count(*) FILTER(WHERE project_id=?)
-         FROM runs JOIN requests USING(request_id) JOIN progress USING(run_id)
-         WHERE revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
-         AND (json_extract(status,'$')='Active' OR
-              (json_extract(intent,'$.workflow')='Planning' AND EXISTS (
-                 SELECT 1 FROM planning g
-                 WHERE g.run_id=substr(runs.run_id,-36) AND g.sequence=progress.revision
-                 AND json_extract(g.state,'$.state')='NativePending'
-              )))",
+    let (global,local,running_turns,running_project_turns):(i64,i64,i64,i64)=sqlx::query_as(
+        "WITH active AS (
+           SELECT requests.project_id, progress.status,
+                  coalesce((SELECT o.confirmed FROM turn_observations o
+                            WHERE o.run_id=runs.run_id
+                              AND (o.revision=progress.revision OR json_extract(intent,'$.workflow')='Implementation')
+                            ORDER BY o.id DESC LIMIT 1),1) AS observed,
+                  json_extract(g.state,'$.state') AS plan_phase,
+                  CASE WHEN json_valid(f.state)
+                       THEN json_extract(f.state,'$.id')=substr(runs.run_id,-36)
+                        AND json_extract(f.state,'$.phase')='Bound'
+                        AND json_extract(f.state,'$.binding.status')='Running'
+                  END AS implementing,
+                  CASE WHEN json_valid(c.state)
+                       THEN json_extract(c.state,'$.id')=substr(runs.run_id,-36)
+                        AND json_extract(c.state,'$.phase') IN ('Asking','Finishing')
+                  END AS clarifying
+           FROM runs JOIN requests USING(request_id) JOIN progress USING(run_id)
+           LEFT JOIN planning g ON json_extract(intent,'$.workflow')='Planning'
+               AND g.run_id=substr(runs.run_id,-36) AND g.sequence=progress.revision
+           LEFT JOIN features f ON json_extract(intent,'$.workflow')='Implementation'
+               AND f.revision=progress.revision
+           LEFT JOIN clarifications c ON json_extract(intent,'$.workflow')='Clarification'
+               AND c.revision=progress.revision
+           WHERE progress.revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
+         ), occupied AS (
+           SELECT project_id, observed AND (plan_phase='Running' OR implementing OR clarifying) AS confirmed
+           FROM active WHERE json_extract(status,'$')='Active' OR plan_phase='NativePending'
+         )
+         SELECT count(*), count(*) FILTER(WHERE project_id=?1),
+                count(*) FILTER(WHERE confirmed),
+                count(*) FILTER(WHERE confirmed AND project_id=?1)
+         FROM occupied",
+    )
+    .bind(&owner)
+    .fetch_one(&mut *db)
+    .await
+    .map_err(storage)?;
+    let (scheduled, project_slots, provider): (i64, i64, Option<i64>) = sqlx::query_as(
+        "SELECT coalesce(sum(slots), 0), coalesce(sum(slots) FILTER(WHERE project_id=?), 0),
+                min(provider_capacity) FROM active_leases",
     )
     .bind(owner)
     .fetch_one(db)
     .await
     .map_err(storage)?;
-    for (limit, used) in [(Limit::GlobalAgents, global), (Limit::ProjectAgents, local)] {
-        let cap = frozen
-            .limits
-            .get(&limit)
-            .ok_or(Error::Storage)?
-            .value
-            .min(current.hard_ceiling(limit));
-        if used > i64::from(cap) {
-            return Ok(false);
+    let limit = |key| -> Result<u16, Error> {
+        let saved = frozen.limits.get(&key).ok_or(Error::Storage)?.value;
+        let mut cap = current.hard_ceiling(key);
+        if key == Limit::GlobalAgents
+            && let Some(&global) = current.user.limits.get(&key)
+        {
+            cap = cap.min(global);
         }
-    }
-    Ok(true)
+        // The global limit is enforced separately. Applying it to both
+        // project preferences here can hide a later project tightening.
+        let now = current.inherited_limit(key);
+        if now < inherited.inherited_limit(key) {
+            cap = cap.min(now);
+        }
+        Ok(saved.min(cap))
+    };
+    Ok(Budget {
+        global: global + scheduled,
+        running_turns,
+        running_project_turns,
+        project: local + project_slots,
+        global_limit: limit(Limit::GlobalAgents)?,
+        provider_limit: provider
+            .map(u16::try_from)
+            .transpose()
+            .map_err(storage)?
+            .unwrap_or(u16::MAX),
+        project_limit: limit(Limit::ProjectAgents)?,
+        attempts: limit(Limit::Attempts)?,
+        depth: limit(Limit::Depth)?,
+    })
 }
 
 pub(super) async fn upgrade(db: &mut SqliteConnection) -> Result<(), Error> {
@@ -262,11 +403,12 @@ type Row = (
     String,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 impl SqliteJournal {
     pub async fn history(&self, project: ProjectId) -> Result<History, Error> {
-        let mut tx = self.0.begin().await.map_err(storage)?;
+        let mut tx = self.pool.begin().await.map_err(storage)?;
         let filter: Option<String> =
             sqlx::query_scalar("SELECT selection FROM history_filters WHERE project_id=?")
                 .bind(project.to_string())
@@ -274,10 +416,15 @@ impl SqliteJournal {
                 .await
                 .map_err(storage)?;
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT intent, run_id, created, revision, status, settings, summary
+            "SELECT intent, runs.run_id, created, coalesce(s.plan_sequence+s.sequence,progress.revision),
+                    coalesce(s.status,progress.status), settings, summary,
+                    (SELECT w.state FROM worker_steps w WHERE json_array_length(s.state,'$.tasks')=1
+                     AND w.operation=json_extract(s.state,'$.tasks[0].operation')
+                     ORDER BY w.revision DESC LIMIT 1)
              FROM requests JOIN runs USING(request_id) JOIN progress USING(run_id)
              LEFT JOIN evidence USING(run_id,revision)
-             WHERE project_id=? AND revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
+             LEFT JOIN current_schedules s USING(run_id)
+             WHERE requests.project_id=? AND revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
              ORDER BY created DESC, runs.rowid DESC"
         ).bind(project.to_string()).fetch_all(&mut *tx).await.map_err(storage)?;
         tx.commit().await.map_err(storage)?;
@@ -285,16 +432,26 @@ impl SqliteJournal {
             let entries = rows
                 .into_iter()
                 .map(
-                    |(intent, run, created, revision, status, settings, evidence)| {
+                    |(intent, run, created, revision, status, settings, evidence, worker)| {
+                        let status = decode(&status)?;
+                        let evidence = if let Some(worker) = worker {
+                            let mut result = Event::feature(&decode(&worker)?)?.evidence;
+                            if let Some(ref mut check) = result {
+                                check.passed &= status == axiom_engine::history::Status::Finished;
+                            }
+                            result
+                        } else {
+                            evidence.as_deref().map(decode).transpose()?
+                        };
                         Ok(Entry {
                             request: decode(&intent)?,
                             run: RunId::parse(run.rsplit('/').next().ok_or(Error::Storage)?)
                                 .map_err(storage)?,
                             created,
                             revision,
-                            status: decode(&status)?,
+                            status,
                             settings: settings.as_deref().map(decode).transpose()?,
-                            evidence: evidence.as_deref().map(decode).transpose()?,
+                            evidence,
                         })
                     },
                 )
@@ -320,7 +477,7 @@ impl SqliteJournal {
         )
         .bind(encode(&filter)?)
         .bind(project.to_string())
-        .execute(&self.0)
+        .execute(&self.pool)
         .await
         .map_err(storage)?;
         if result.rows_affected() != 1 {

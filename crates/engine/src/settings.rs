@@ -145,6 +145,17 @@ impl Settings {
         })
     }
 
+    /// Compare a single inherited preference across revisions. Run overrides,
+    /// ceilings and other limits must not mask a change to this value.
+    pub fn inherited_limit(&self, key: Limit) -> u16 {
+        self.project
+            .limits
+            .get(&key)
+            .or_else(|| self.user.limits.get(&key))
+            .copied()
+            .unwrap_or_else(|| key.builtin())
+    }
+
     /// A newer hard ceiling can restrict a frozen run before its next effect.
     pub fn hard_ceiling(&self, key: Limit) -> u16 {
         self.ceilings.limits.get(&key).copied().unwrap_or_else(|| {
@@ -172,6 +183,17 @@ impl Settings {
         let mut limits = BTreeMap::new();
         for key in Limit::ALL {
             let mut selected = self.resolve(key.builtin(), |p| p.limits.get(&key).copied());
+            // The profile owner's global budget applies to every project.
+            // A narrower project or next-run request can still tighten it.
+            if key == GlobalAgents
+                && let Some(&global) = self.user.limits.get(&key)
+                && selected.value > global
+            {
+                selected = Resolved {
+                    value: global,
+                    source: Source::User,
+                };
+            }
             let cap = self.hard_ceiling(key);
             if selected.value > cap {
                 selected = Resolved {
@@ -258,6 +280,23 @@ mod tests {
         assert_eq!(stricter.limits[&Attempts].value, 0);
         s.user.limits.insert(GlobalAgents, 0);
         assert_eq!(s.effective(), Err(Invalid::ZeroConcurrency));
+    }
+
+    #[test]
+    fn global_preference_caps_both_project_and_next_run() {
+        let mut settings = Settings::default();
+        settings.user.limits.insert(GlobalAgents, 2);
+        settings.project.limits.insert(GlobalAgents, 4);
+        settings.next_run.limits.insert(GlobalAgents, 5);
+        let limits = settings.effective().unwrap().limits;
+        assert_eq!(
+            limits[&GlobalAgents],
+            Resolved {
+                value: 2,
+                source: Source::User
+            }
+        );
+        assert_eq!(limits[&ProjectAgents].value, 2);
     }
 
     #[test]

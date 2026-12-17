@@ -124,6 +124,57 @@ impl Drop for ProbeChild {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum InvocationError {
+    NotStarted(DiscoveryError),
+    PossiblyStarted(DiscoveryError),
+}
+
+impl InvocationError {
+    pub(super) fn cause(self) -> DiscoveryError {
+        match self {
+            Self::NotStarted(error) | Self::PossiblyStarted(error) => error,
+        }
+    }
+}
+
+fn spawn(mut command: CommandWrap) -> Result<ProbeChild, InvocationError> {
+    use std::io::ErrorKind;
+    // The wrapper can fail while attaching an already-created child to a job.
+    // Tokio can also fail setting up async I/O inside spawn. Only attribute
+    // definite launcher/path errors to the command before we get a child.
+    let mut unsent = true;
+    command
+        .spawn_with(|native| {
+            unsent = false;
+            native.spawn().inspect_err(|error| {
+                unsent = matches!(
+                    error.kind(),
+                    ErrorKind::NotFound
+                        | ErrorKind::PermissionDenied
+                        | ErrorKind::InvalidInput
+                        | ErrorKind::NotADirectory
+                        | ErrorKind::IsADirectory
+                        | ErrorKind::InvalidFilename
+                        | ErrorKind::ArgumentListTooLong
+                        | ErrorKind::ExecutableFileBusy
+                );
+            })
+        })
+        .map(ProbeChild)
+        .map_err(|error| {
+            let cause = match error.kind() {
+                ErrorKind::PermissionDenied => DiscoveryError::Denied,
+                _ => DiscoveryError::Launch,
+            };
+            if unsent {
+                InvocationError::NotStarted(cause)
+            } else {
+                InvocationError::PossiblyStarted(cause)
+            }
+        })
+}
+
 impl Probe for PathBuf {
     async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {
         execute(self, args, None).await
@@ -137,7 +188,17 @@ pub(super) async fn execute(
 ) -> Result<Reply, DiscoveryError> {
     let list = matches!(args, ["thread","list","--project",id,"--json"] if *id != super::NIL_PROJECT && !id.starts_with("./"));
     let limit = if list { MAX_LIST_BYTES } else { MAX_BYTES };
-    execute_bounded(path, args, input, limit).await
+    execute_bounded(path, args, input, limit)
+        .await
+        .map_err(InvocationError::cause)
+}
+
+pub(super) async fn execute_start(
+    path: &Path,
+    args: &[&str],
+    input: Input<'_>,
+) -> Result<Reply, InvocationError> {
+    execute_bounded(path, args, Some(input), MAX_BYTES).await
 }
 
 pub(super) async fn inspect_plan(path: &Path, thread: &str) -> Result<Reply, DiscoveryError> {
@@ -148,6 +209,7 @@ pub(super) async fn inspect_plan(path: &Path, thread: &str) -> Result<Reply, Dis
         MAX_PLAN_REPORT,
     )
     .await
+    .map_err(InvocationError::cause)
 }
 
 async fn execute_bounded(
@@ -155,13 +217,19 @@ async fn execute_bounded(
     args: &[&str],
     input: Option<Input<'_>>,
     limit: u64,
-) -> Result<Reply, DiscoveryError> {
-    let input = input.map(Input::bounded).transpose()?;
-
+) -> Result<Reply, InvocationError> {
+    let input = input
+        .map(Input::bounded)
+        .transpose()
+        .map_err(InvocationError::NotStarted)?;
+    let dir = path
+        .parent()
+        .filter(|dir| dir.is_absolute())
+        .ok_or(InvocationError::NotStarted(DiscoveryError::InvalidPath))?;
     let mut command = Command::new(path);
     command
         .args(args)
-        .current_dir(path.parent().ok_or(DiscoveryError::InvalidPath)?)
+        .current_dir(dir)
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -180,12 +248,7 @@ async fn execute_bounded(
         .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
         .wrap(process_wrap::tokio::JobObject);
 
-    let mut child = ProbeChild(command.spawn().map_err(|error| match error.kind() {
-        std::io::ErrorKind::PermissionDenied => DiscoveryError::Denied,
-        _ => DiscoveryError::Launch,
-    })?);
-    let stdout = child.0.stdout().take().ok_or(DiscoveryError::Launch)?;
-    let stderr = child.0.stderr().take().ok_or(DiscoveryError::Launch)?;
+    let child = spawn(command)?;
     // The first invocation of the npm launcher can be substantially slower.
     let deadline = if input.is_some() {
         Duration::from_secs(30)
@@ -194,6 +257,18 @@ async fn execute_bounded(
     } else {
         PROBE_TIMEOUT
     };
+    collect(child, input, limit, deadline).await
+}
+
+async fn collect(
+    mut child: ProbeChild,
+    input: Option<&str>,
+    limit: u64,
+    deadline: Duration,
+) -> Result<Reply, InvocationError> {
+    let missing_pipe = || InvocationError::PossiblyStarted(DiscoveryError::Launch);
+    let stdout = child.0.stdout().take().ok_or_else(missing_pipe)?;
+    let stderr = child.0.stderr().take().ok_or_else(missing_pipe)?;
     let result = timeout(deadline, async {
         let stdin = child.0.stdin().take();
         let write = async move {
@@ -228,13 +303,52 @@ async fn execute_bounded(
         let _ = child.0.start_kill();
         let _ = timeout(Duration::from_secs(1), child.0.wait()).await;
     }
-    result
+    result.map_err(InvocationError::PossiblyStarted)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[tokio::test]
+    async fn a_wrapper_failure_after_process_creation_never_proves_non_dispatch() {
+        #[derive(Debug)]
+        struct FailAfterSpawn;
+        impl process_wrap::tokio::CommandWrapper for FailAfterSpawn {
+            fn post_spawn(
+                &mut self,
+                _: &mut Command,
+                _: &mut tokio::process::Child,
+                _: &CommandWrap,
+            ) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::NotFound.into())
+            }
+        }
+        let mut native = Command::new(env::current_exe().unwrap());
+        native.arg("--help").stdout(Stdio::null());
+        let mut command = CommandWrap::from(native);
+        command.wrap(KillOnDrop).wrap(FailAfterSpawn);
+        assert!(matches!(
+            spawn(command),
+            Err(InvocationError::PossiblyStarted(DiscoveryError::Launch))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timeout_after_process_creation_is_uncertain() {
+        let mut command = Command::new("sleep");
+        command
+            .arg("3")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = spawn(CommandWrap::from(command)).unwrap();
+        assert!(matches!(
+            collect(child, None, MAX_BYTES, Duration::from_millis(10)).await,
+            Err(InvocationError::PossiblyStarted(DiscoveryError::Timeout))
+        ));
+    }
 
     #[tokio::test]
     async fn native_launcher_in_a_path_with_spaces_and_unicode() {

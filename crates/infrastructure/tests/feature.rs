@@ -127,7 +127,7 @@ impl FeatureThreads for &Fake {
         Ok(())
     }
 
-    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, ProviderError> {
+    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, LaunchError> {
         if let Some(task) = &run.implementation {
             assert!(brief.contains(&task.request.brief));
             assert!(brief.contains(&task.request.criteria));
@@ -142,12 +142,16 @@ impl FeatureThreads for &Fake {
         assert_eq!(git(&run.path, &["branch", "--show-current"]), run.branch);
         self.launches.set(self.launches.get() + 1);
         if self.reject.get() {
-            return Err(ProviderError::ModelUnavailable);
+            return Err(LaunchError::PossiblySent(ProviderError::ModelUnavailable));
         }
         if self.lose_launch.get() {
-            return Err(ProviderError::Timeout);
+            return Err(LaunchError::PossiblySent(ProviderError::Timeout));
         }
-        Ok(self.find(run).await?.unwrap())
+        Ok(self
+            .find(run)
+            .await
+            .map_err(LaunchError::PossiblySent)?
+            .unwrap())
     }
 
     async fn find(&self, run: &Run) -> Result<Option<Binding>, ProviderError> {
@@ -996,5 +1000,97 @@ mod publication {
             Err(Error::Stale)
         );
         assert_eq!(host.counts(), (1, 0));
+    }
+}
+
+#[tokio::test]
+async fn unconfirmed_implementation_survives_cancellation_until_the_original_binding_returns() {
+    use sqlx::Connection;
+    let repo = Repo::new();
+    let fake = Fake::default();
+    fake.running.set(true);
+    let engine = repo.feature(&fake).await;
+    let started = engine
+        .start(0, &repo.main, &repo.root, "synthetic request")
+        .await
+        .unwrap();
+    fake.empty.set(true);
+    assert_eq!(engine.reconcile().await, Err(Error::Uncertain));
+    let cancelled = engine.cancel(started.revision).await.unwrap();
+    engine.journal.close().await;
+    let engine = repo.feature(&fake).await;
+    fake.empty.set(false);
+    fake.shifted.set(true);
+    assert_eq!(engine.reconcile().await, Err(Error::Stale));
+    fake.shifted.set(false);
+    assert_eq!(engine.reconcile().await.unwrap(), cancelled);
+    // A reply to a superseded revision cannot undo the fresh observation.
+    engine
+        .journal
+        .record_inspection(&started, false)
+        .await
+        .unwrap();
+    let mut db = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(repo.dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    let events: Vec<(i64, bool)> =
+        sqlx::query_as("SELECT revision,confirmed FROM turn_observations ORDER BY id")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(
+        events,
+        [(started.revision, false), (cancelled.revision, true)]
+    );
+    assert_eq!(fake.launches.get(), 1);
+}
+
+#[tokio::test]
+async fn a_cancel_during_a_failed_read_keeps_the_bound_turn_unconfirmed() {
+    use sqlx::Connection;
+    for fresh_before_failure in [false, true] {
+        let repo = Repo::new();
+        let fake = Fake::default();
+        fake.running.set(true);
+        let engine = repo.feature(&fake).await;
+        let started = engine
+            .start(0, &repo.main, &repo.root, "synthetic request")
+            .await
+            .unwrap();
+        let other = repo.feature(&fake).await;
+        if fresh_before_failure {
+            other.cancel(started.revision).await.unwrap();
+            other.reconcile().await.unwrap();
+            // The original failed read arrives after a newer confirmation.
+            engine
+                .journal
+                .record_inspection(&started, false)
+                .await
+                .unwrap();
+        } else {
+            fake.cancel_during_lookup.set(Some(other.journal));
+            fake.empty.set(true);
+            assert_eq!(engine.reconcile().await, Err(Error::Uncertain));
+        }
+        let current = engine.journal.current().await.unwrap().unwrap();
+        assert!(current.cancelled);
+        assert_eq!(current.binding, started.binding);
+        assert!(!current.permits_replacement());
+        let mut db = sqlx::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(repo.dir.path().join("clarifications.sqlite3")),
+        )
+        .await
+        .unwrap();
+        let observed: bool =
+            sqlx::query_scalar("SELECT confirmed FROM turn_observations ORDER BY id DESC LIMIT 1")
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
+        assert_eq!(observed, fresh_before_failure);
+        assert_eq!(fake.launches.get(), 1);
     }
 }

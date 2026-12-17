@@ -1,7 +1,7 @@
 //! T3 0.1.16 may resolve an external Git worktree to its sibling project.
 //! Register the exact checkout, then use only that fresh project's UUID.
 use super::{Error, LocalCli, Profile, ProjectId, Reply, Report, ThreadId, cli};
-use axiom_engine::feature::{AgentStatus, Binding, FeatureThreads, Run};
+use axiom_engine::feature::{AgentStatus, Binding, FeatureThreads, LaunchError, Run};
 use serde::Deserialize;
 
 fn project_receipt(text: &str, title: &str, path: &str) -> Result<ProjectId, Error> {
@@ -25,7 +25,8 @@ async fn require_absent(path: &std::path::Path) -> Result<(), Error> {
 }
 
 // The host CLI has no force-root flag. Qualify only an explicit, uncustomized
-// profile. Do not read the user's settings, project database or credentials.
+// profile. Ordinary profiles never open a settings file. A dedicated worker
+// server can create one migration-only file on restart (T3 0.1.16).
 async fn local_defaults(home: &std::path::Path, policy: &str) -> Result<(), Error> {
     let data = home.join("userdata");
     if !home.is_absolute()
@@ -38,7 +39,25 @@ async fn local_defaults(home: &std::path::Path, policy: &str) -> Result<(), Erro
     {
         return Err(Error::ProjectAmbiguous);
     }
-    require_absent(&data.join("settings.json")).await
+    let file = data.join("settings.json");
+    if require_absent(&file).await.is_ok() {
+        return Ok(());
+    }
+    // Only the explicit, process-bound test profile may have this exact
+    // generated default. Never persist or log the contents.
+    const MIGRATION: &str = include_str!("../../tests/fixtures/t3-worker-0.1.16.json");
+    if cfg!(target_os = "linux")
+        && worker_receipt(home, policy).await.is_ok()
+        && tokio::fs::symlink_metadata(&file)
+            .await
+            .is_ok_and(|m| m.is_file() && m.len() == MIGRATION.len() as u64)
+        && tokio::fs::read(&file)
+            .await
+            .is_ok_and(|b| b == MIGRATION.as_bytes())
+    {
+        return Ok(());
+    }
+    Err(Error::ProjectAmbiguous)
 }
 
 async fn checkout(run: &Run) -> Result<&str, Error> {
@@ -151,10 +170,10 @@ impl FeatureThreads for LocalCli {
         self.check_defaults().await
     }
 
-    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, Error> {
-        let project = run.project.ok_or(Error::Stale)?;
+    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, LaunchError> {
+        let project = run.project.ok_or(LaunchError::Unsent(Error::Stale))?;
         let (thread, turn) = self
-            .start_turn(
+            .start_turn_tracked(
                 project,
                 &title(run),
                 cli::Input::Standard(&prompt(run, brief)),
@@ -200,9 +219,247 @@ impl FeatureThreads for LocalCli {
     }
 }
 
+use axiom_engine::{
+    execution::WorkerThreads,
+    scheduler::{Launch, PoolIdentity},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorkerPool {
+    instance: PoolIdentity,
+    capacity: u16,
+}
+
+/// Only the dedicated, process-bound worker profile may start scheduled turns.
+/// Ordinary T3 profiles retain the M2 controls and can still be inspected.
+#[derive(Clone)]
+pub struct WorkerCli {
+    cli: LocalCli,
+    admitted: Option<WorkerPool>,
+}
+
+impl LocalCli {
+    pub fn worker(&self) -> WorkerCli {
+        WorkerCli {
+            cli: self.clone(),
+            admitted: None,
+        }
+    }
+}
+
+impl WorkerThreads for WorkerCli {
+    fn for_grant(mut self, launch: &Launch) -> Self {
+        self.admitted = launch
+            .instance()
+            .filter(|_| launch.may_start())
+            .map(|instance| WorkerPool {
+                capacity: launch.lease.provider_capacity,
+                instance: instance.clone(),
+            });
+        self
+    }
+}
+
+fn receipt_fields(receipt: &str) -> Option<(u16, &str)> {
+    let (slots, body) = receipt
+        .strip_prefix("axiom-single-worker-v2\n")?
+        .split_once('\n')?;
+    if !body.contains("The running server (pid ") || !body.contains(", started ") {
+        return None;
+    }
+    let slots = slots.parse::<u16>().ok().filter(|n| *n > 0)?;
+    Some((slots, body.trim_end()))
+}
+
+fn worker_slots(receipt: &str, policy: &str) -> Option<u16> {
+    let (slots, saved) = receipt_fields(receipt)?;
+    (saved == policy.trim_end()).then_some(slots)
+}
+
+async fn read_receipt(home: &std::path::Path) -> Result<Option<String>, Error> {
+    let path = home.join("axiom-worker-policy");
+    match tokio::fs::symlink_metadata(&path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(meta) if meta.is_file() && meta.len() <= 1024 => tokio::fs::read_to_string(path)
+            .await
+            .map(Some)
+            .map_err(|_| Error::ProjectAmbiguous),
+        _ => Err(Error::ProjectAmbiguous),
+    }
+}
+
+async fn worker_receipt(home: &std::path::Path, policy: &str) -> Result<u16, Error> {
+    let saved = read_receipt(home).await?.ok_or(Error::ProjectAmbiguous)?;
+    worker_slots(&saved, policy).ok_or(Error::ProjectAmbiguous)
+}
+
+impl WorkerCli {
+    /// A receipt restricts standalone starts even while no worker is active.
+    /// Only a live, qualified server can give the worker queue priority.
+    /// A missing receipt is an ordinary profile. A malformed one fails closed.
+    pub async fn start_profile() -> axiom_engine::scheduler::Provider {
+        use axiom_engine::scheduler::Provider;
+        let ordinary = Provider {
+            capacity: u16::MAX,
+            ..Provider::default()
+        };
+        let Some(home) = std::env::var_os("T3CODE_HOME") else {
+            return ordinary;
+        };
+        let saved = match read_receipt(std::path::Path::new(&home)).await {
+            Ok(None) => return ordinary,
+            Ok(Some(saved)) => saved,
+            Err(_) => return Provider::default(),
+        };
+        let Some((capacity, _)) = receipt_fields(&saved) else {
+            return Provider::default();
+        };
+        if let Ok((_, Some(cli))) = super::T3.local().await
+            && let Ok(mut pool) = cli.worker().pool().await
+        {
+            pool.capacity = pool.capacity.min(capacity);
+            return pool;
+        }
+        Provider {
+            capacity,
+            ..Provider::default()
+        }
+    }
+
+    async fn qualified(&self) -> Result<WorkerPool, Error> {
+        if !cfg!(target_os = "linux") {
+            return Err(Error::Unavailable);
+        }
+        let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
+        let home = std::path::Path::new(&home);
+        let Ok(Reply::Success(policy)) = cli::execute(&self.cli.0, &["policy", "show"], None).await
+        else {
+            return Err(Error::Unavailable);
+        };
+        if !policy.contains("The running server (pid ") {
+            return Err(Error::Unavailable);
+        }
+        local_defaults(home, &policy).await?;
+        let capacity = worker_receipt(home, &policy).await?;
+        // The verified policy includes the running server PID and start time.
+        // Keep this opaque marker in the one-shot grant, never in SQLite.
+        Ok(WorkerPool {
+            instance: PoolIdentity(policy.trim_end().to_owned()),
+            capacity,
+        })
+    }
+
+    fn check_grant(&self, current: &WorkerPool) -> Result<(), Error> {
+        let expected = self.admitted.as_ref().ok_or(Error::ProjectAmbiguous)?;
+        if current.capacity != expected.capacity {
+            return Err(Error::Limit);
+        }
+        if current.instance != expected.instance {
+            return Err(Error::ProjectAmbiguous);
+        }
+        Ok(())
+    }
+
+    async fn require_grant(&self) -> Result<(), Error> {
+        self.check_grant(&self.qualified().await?)
+    }
+
+    /// The caller has separately authorized the approved plan, its commands
+    /// and subscription route. No additional paid route can be selected here.
+    pub async fn pool(
+        &self,
+    ) -> Result<axiom_engine::scheduler::Provider, axiom_engine::scheduler::Error> {
+        use axiom_engine::scheduler::{Error as Admission, Provider};
+        self.qualified()
+            .await
+            .map(|pool| Provider {
+                instance: Some(pool.instance),
+                ..Provider::local(pool.capacity)
+            })
+            .map_err(|e| match e {
+                Error::Unavailable if cfg!(target_os = "linux") => Admission::Offline,
+                _ => Admission::Profile,
+            })
+    }
+}
+
+impl FeatureThreads for WorkerCli {
+    async fn preflight(&self, run: &Run) -> Result<(), Error> {
+        self.require_grant().await?;
+        self.cli.preflight(run).await
+    }
+    async fn register(&self, run: &Run) -> Result<ProjectId, Error> {
+        self.cli.register(run).await
+    }
+    async fn before_launch(&self, run: &Run) -> Result<(), Error> {
+        self.cli.before_launch(run).await?;
+        self.require_grant().await
+    }
+    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, LaunchError> {
+        self.require_grant().await.map_err(LaunchError::Unsent)?;
+        self.cli.launch(run, brief).await
+    }
+    async fn find(&self, run: &Run) -> Result<Option<Binding>, Error> {
+        self.cli.find(run).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_worker_pool_cannot_spend_an_earlier_reservation() {
+        let first = WorkerPool {
+            instance: PoolIdentity("pid 4, started now".into()),
+            capacity: 2,
+        };
+        let mut cli = LocalCli("unused".into()).worker();
+        assert_eq!(cli.check_grant(&first), Err(Error::ProjectAmbiguous));
+        cli.admitted = Some(first.clone());
+        assert_eq!(cli.check_grant(&first), Ok(()));
+        let restarted = WorkerPool {
+            instance: PoolIdentity("pid 4, started later".into()),
+            capacity: 1,
+        };
+        assert_eq!(cli.check_grant(&restarted), Err(Error::Limit));
+        assert_eq!(
+            cli.check_grant(&WorkerPool {
+                capacity: 2,
+                ..restarted
+            }),
+            Err(Error::ProjectAmbiguous)
+        );
+        assert_eq!(
+            cli.check_grant(&WorkerPool {
+                capacity: 1,
+                ..first
+            }),
+            Err(Error::Limit)
+        );
+    }
+
+    #[test]
+    fn worker_receipt_expires_when_t3_restarts() {
+        let session =
+            "The running server (pid 4, started now) runs without a policy, as installed.";
+        let receipt = format!("axiom-single-worker-v2\n2\n{session}\n");
+        assert_eq!(worker_slots(&receipt, session), Some(2));
+        for other in [
+            session.replace("now", "later"),
+            session.replace("pid 4", "pid 5"),
+        ] {
+            assert_eq!(worker_slots(&receipt, &other), None);
+        }
+        for bad in ["0", "65536", "", "-1"] {
+            assert_eq!(
+                worker_slots(&receipt.replace("\n2\n", &format!("\n{bad}\n")), session),
+                None
+            );
+        }
+        assert_eq!(worker_slots(session, session), None);
+    }
+
     use axiom_engine::feature::Phase;
     use serde_json::{Value, json};
 
@@ -220,6 +477,25 @@ mod tests {
         )
         .unwrap();
         assert!(local_defaults(root.path(), policy).await.is_err());
+        std::fs::write(
+            root.path().join("axiom-worker-policy"),
+            format!("axiom-single-worker-v2\n2\n{policy}\n"),
+        )
+        .unwrap();
+        assert!(local_defaults(root.path(), policy).await.is_err());
+        #[cfg(target_os = "linux")]
+        {
+            let defaults = serde_json::json!({"projectSettingsFolded":true, "providerDisplayNamesMigrated":true, "idleCompaction":"onReturn"});
+            let text = include_str!("../../tests/fixtures/t3-worker-0.1.16.json");
+            assert_eq!(serde_json::from_str::<Value>(text).unwrap(), defaults);
+            std::fs::write(data.join("settings.json"), text).unwrap();
+            assert_eq!(local_defaults(root.path(), policy).await, Ok(()));
+            assert!(
+                local_defaults(root.path(), &policy.replace("now", "later"))
+                    .await
+                    .is_err()
+            );
+        }
     }
 
     #[test]
@@ -241,13 +517,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_a_single_matching_turn_in_the_registered_checkout_can_finish() {
-        let mut report: Value = serde_json::from_str(include_str!(
+    fn launch_fixture() -> (Run, Value) {
+        let report: Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/clarification-0.1.16.json"
         ))
         .unwrap();
-        let thread = serde_json::from_value(report["thread"]["threadId"].clone()).unwrap();
         let run = Run {
             profile: Profile::LocalCodex,
             id: "e286e9b4-9a65-448c-ad64-49564c133c76".parse().unwrap(),
@@ -263,6 +537,30 @@ mod tests {
             implementation: None,
             delivery: None,
         };
+        (run, report)
+    }
+
+    #[tokio::test]
+    async fn final_worker_qualification_failure_is_unsent_even_after_launch_intent() {
+        let (run, _) = launch_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = LocalCli(dir.path().join("missing-t3"));
+        assert!(matches!(
+            cli.worker().launch(&run, "brief").await,
+            Err(LaunchError::Unsent(
+                Error::Unavailable | Error::ProjectAmbiguous
+            ))
+        ));
+        assert_eq!(
+            cli.launch(&run, "brief").await,
+            Err(LaunchError::Unsent(Error::Unavailable))
+        );
+    }
+
+    #[test]
+    fn only_a_single_matching_turn_in_the_registered_checkout_can_finish() {
+        let (run, mut report) = launch_fixture();
+        let thread = serde_json::from_value(report["thread"]["threadId"].clone()).unwrap();
         report["thread"]["branch"] = json!(run.branch);
         report["thread"]["title"] = json!(title(&run));
         report["thread"]["worktreePath"] = Value::Null;

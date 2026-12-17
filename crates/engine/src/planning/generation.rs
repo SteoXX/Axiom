@@ -128,6 +128,17 @@ impl From<ProviderError> for Error {
 pub trait Journal {
     fn generation(&self, run: RunId) -> impl Future<Output = Result<Option<Generation>, Error>>;
     fn append(&self, next: &Generation) -> impl Future<Output = Result<(), Error>>;
+
+    /// A failed read does not end a turn or advance its workflow revision.
+    /// The shared capacity journal tracks whether its release can be expected.
+    /// Scheduled attempts record uncertainty on their own lease instead.
+    fn record_inspection(
+        &self,
+        _current: &Generation,
+        _confirmed: bool,
+    ) -> impl Future<Output = Result<(), Error>> {
+        std::future::ready(Ok(()))
+    }
 }
 
 pub trait PlanningThreads {
@@ -274,10 +285,24 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
         if !generation.state.pending() {
             return Ok(generation);
         }
-        let (binding, observed) = self.threads.inspect(&generation).await?;
-        if generation.binding.as_ref().is_some_and(|b| b != &binding) {
-            return Err(Error::Stale);
+        let result = self
+            .threads
+            .inspect(&generation)
+            .await
+            .map_err(Error::from)
+            .and_then(|(binding, observed)| {
+                if generation.binding.as_ref().is_some_and(|b| b != &binding) {
+                    Err(Error::Stale)
+                } else {
+                    Ok((binding, observed))
+                }
+            });
+        if generation.state == State::Running {
+            self.journal
+                .record_inspection(&generation, result.is_ok())
+                .await?;
         }
+        let (binding, observed) = result?;
         let state = match observed {
             Response::Running => State::Running,
             Response::NativePending => State::NativePending,

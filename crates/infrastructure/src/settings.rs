@@ -77,7 +77,7 @@ pub(super) async fn freeze(
 
 impl SqliteJournal {
     pub async fn settings(&self, project: ProjectId) -> Result<Settings, Error> {
-        let mut tx = self.0.begin().await.map_err(storage)?;
+        let mut tx = self.pool.begin().await.map_err(storage)?;
         let settings = read(&mut tx, Some(project)).await?;
         tx.commit().await.map_err(storage)?;
         Ok(settings)
@@ -91,7 +91,7 @@ impl SqliteJournal {
         patch: Overrides,
     ) -> Result<Settings, Error> {
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
@@ -120,7 +120,7 @@ impl SqliteJournal {
     pub async fn run_settings(&self, run: RunId) -> Result<Option<EffectiveSettings>, Error> {
         let saved: Option<String> = sqlx::query_scalar("SELECT settings FROM runs WHERE run_id=?")
             .bind(run.to_string())
-            .fetch_optional(&self.0)
+            .fetch_optional(&self.pool)
             .await
             .map_err(storage)?
             .ok_or(Error::Missing)?;

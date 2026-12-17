@@ -213,4 +213,4 @@ async fn server_readiness(cli: &impl Probe) -> Result<Readiness, DiscoveryError>
 mod tests;
 
 mod threads;
-pub use threads::LocalCli;
+pub use threads::{LocalCli, WorkerCli};

@@ -48,7 +48,7 @@ impl SqliteJournal {
              ) ORDER BY run_id",
         )
         .bind(project.map(|id| id.to_string()))
-        .fetch_all(&self.0)
+        .fetch_all(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
         tokio::task::spawn_blocking(move || rows.into_iter().map(decode).collect())
@@ -59,7 +59,7 @@ impl SqliteJournal {
 
 // Revalidate the exact selected catalog rows inside the same write lock as
 // the intent and settings freeze. A changed path with a reused ID is stale.
-async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) -> Result<(), Error> {
+pub(super) async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) -> Result<(), Error> {
     let Some(w) = &next.workspace else {
         return Ok(());
     };
@@ -90,13 +90,25 @@ async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) -> Result<(),
 }
 
 impl Journal for SqliteJournal {
+    async fn record_inspection(&self, run: &Generation, confirmed: bool) -> Result<(), Error> {
+        crate::history::inspection(
+            &self.pool,
+            axiom_engine::history::Workflow::Planning,
+            run.input.run,
+            run.sequence,
+            confirmed,
+        )
+        .await
+        .map_err(|_| Error::Storage)
+    }
+
     async fn generation(&self, run: RunId) -> Result<Option<Generation>, Error> {
         let row: Option<Row> = sqlx::query_as(
             "SELECT project_id, run_id, sequence, plan_id, state FROM planning
              WHERE run_id = ?1 ORDER BY sequence DESC LIMIT 1",
         )
         .bind(run.to_string())
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
         row.map(decode).transpose()
@@ -114,8 +126,9 @@ impl Journal for SqliteJournal {
                     })?;
             }
         }
+        let profile = self.starting(next.state == State::Launching).await;
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
@@ -123,6 +136,7 @@ impl Journal for SqliteJournal {
             "INSERT INTO planning (run_id, sequence, plan_id, state, project_id)
              SELECT ?1, ?2, ?3, ?4, ?5
              WHERE ?2 = 1 + (SELECT coalesce(max(sequence), 0) FROM planning WHERE run_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM schedules WHERE run_id = ?1)
              AND (?2 = 1 OR EXISTS (
                  SELECT 1 FROM planning WHERE run_id = ?1 AND sequence = ?2 - 1 AND plan_id = ?3 AND project_id = ?5
              ))",
@@ -142,8 +156,8 @@ impl Journal for SqliteJournal {
             .await
             .map_err(|_| Error::Storage)?;
         guard(&mut tx, next).await?;
-        if next.state == State::Launching
-            && !crate::history::within_capacity(&mut tx, next.input.run)
+        if let Some(profile) = profile
+            && !crate::history::within_capacity(&mut tx, next.input.run, &profile)
                 .await
                 .map_err(|_| Error::Storage)?
         {
@@ -162,20 +176,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
-            .execute(&db.0)
+            .execute(&db.pool)
             .await
             .unwrap();
         sqlx::raw_sql(
             "DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 4;
              INSERT INTO features (revision, state) VALUES (1, 'existing')",
         )
-        .execute(&db.0)
+        .execute(&db.pool)
         .await
         .unwrap();
         db.close().await;
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         let state: String = sqlx::query_scalar("SELECT state FROM features")
-            .fetch_one(&db.0)
+            .fetch_one(&db.pool)
             .await
             .unwrap();
         assert_eq!(state, "existing");

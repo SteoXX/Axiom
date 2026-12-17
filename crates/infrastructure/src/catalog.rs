@@ -9,9 +9,14 @@ use std::path::{Path, PathBuf};
 
 struct Snapshot {
     catalog: Catalog,
+    revisions: WorkRevisions,
+}
+
+struct WorkRevisions {
     clarification: i64,
     feature: i64,
     planning: i64,
+    scheduling: i64,
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -22,7 +27,7 @@ impl SqliteJournal {
     async fn snapshot(&self) -> Result<Snapshot, Error> {
         let row: Option<(i64, String)> =
             sqlx::query_as("SELECT revision, state FROM catalog ORDER BY revision DESC LIMIT 1")
-                .fetch_optional(&self.0)
+                .fetch_optional(&self.pool)
                 .await
                 .map_err(|_| Error::Storage)?;
         let clarification = clarification::Journal::current(self)
@@ -34,7 +39,11 @@ impl SqliteJournal {
         // Planning sequences are per run. Capture the append-only table's
         // global high-water mark before reading any project-specific rows.
         let planning: i64 = sqlx::query_scalar("SELECT coalesce(max(rowid), 0) FROM planning")
-            .fetch_one(&self.0)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| Error::Storage)?;
+        let scheduling: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM schedules")
+            .fetch_one(&self.pool)
             .await
             .map_err(|_| Error::Storage)?;
         let mut snapshot = tokio::task::spawn_blocking(move || {
@@ -75,10 +84,13 @@ impl SqliteJournal {
                 }
             }
             Ok::<_, Error>(Snapshot {
-                planning,
                 catalog,
-                clarification: clarification.map_or(0, |r| r.revision),
-                feature: feature.map_or(0, |r| r.revision),
+                revisions: WorkRevisions {
+                    scheduling,
+                    planning,
+                    clarification: clarification.map_or(0, |r| r.revision),
+                    feature: feature.map_or(0, |r| r.revision),
+                },
             })
         })
         .await
@@ -100,6 +112,17 @@ impl SqliteJournal {
                     } else {
                         snapshot.catalog.unassigned.push(active);
                     }
+                }
+            }
+        }
+        if scheduling > 0 {
+            for launch in self.active().await.map_err(|_| Error::Storage)? {
+                for scope in launch.task.scopes {
+                    snapshot.catalog.active.push(Active {
+                        project: launch.task.project,
+                        run: launch.generation.input.run,
+                        work: Work::Implementation(scope.repository),
+                    });
                 }
             }
         }
@@ -151,14 +174,8 @@ impl SqliteJournal {
         })
         .await
         .map_err(|_| Error::Storage)??;
-        self.append_catalog(
-            expected,
-            snapshot.clarification,
-            snapshot.feature,
-            snapshot.planning,
-            &state,
-        )
-        .await?;
+        self.append_catalog(expected, snapshot.revisions, &state)
+            .await?;
         // An attachment or a new T3 binding can reveal pre-existing work.
         self.catalog().await.map_err(|_| Error::SavedNeedsRefresh)
     }
@@ -166,9 +183,7 @@ impl SqliteJournal {
     async fn append_catalog(
         &self,
         expected: i64,
-        clarification: i64,
-        feature: i64,
-        planning: i64,
+        revisions: WorkRevisions,
         state: &str,
     ) -> Result<(), Error> {
         let result = sqlx::query(
@@ -176,14 +191,16 @@ impl SqliteJournal {
              SELECT ?1 + 1, ?2 WHERE ?1 = (SELECT coalesce(max(revision), 0) FROM catalog)
              AND ?3 = (SELECT coalesce(max(revision), 0) FROM clarifications)
              AND ?4 = (SELECT coalesce(max(revision), 0) FROM features)
-             AND ?5 = (SELECT coalesce(max(rowid), 0) FROM planning)",
+             AND ?5 = (SELECT coalesce(max(rowid), 0) FROM planning)
+             AND ?6 = (SELECT coalesce(max(id), 0) FROM schedules)",
         )
         .bind(expected)
         .bind(state)
-        .bind(clarification)
-        .bind(feature)
-        .bind(planning)
-        .execute(&self.0)
+        .bind(revisions.clarification)
+        .bind(revisions.feature)
+        .bind(revisions.planning)
+        .bind(revisions.scheduling)
+        .execute(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
         if result.rows_affected() != 1 {
@@ -356,7 +373,7 @@ mod tests {
                INSERT INTO features(revision,state) VALUES(1,'unreadable');
              END;",
         )
-        .execute(&db.0)
+        .execute(&db.pool)
         .await
         .unwrap();
         assert_eq!(
@@ -365,7 +382,7 @@ mod tests {
             Err(Error::SavedNeedsRefresh)
         );
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM catalog")
-            .fetch_one(&db.0)
+            .fetch_one(&db.pool)
             .await
             .unwrap();
         assert_eq!(count, 1);
@@ -418,10 +435,19 @@ mod tests {
                 1,
             ),
         ] {
-            sqlx::query(intent).execute(&db.0).await.unwrap();
+            sqlx::query(intent).execute(&db.pool).await.unwrap();
             assert_eq!(
-                db.append_catalog(0, clarification, feature, 0, "stale")
-                    .await,
+                db.append_catalog(
+                    0,
+                    WorkRevisions {
+                        clarification,
+                        feature,
+                        planning: 0,
+                        scheduling: 0
+                    },
+                    "stale"
+                )
+                .await,
                 Err(Error::Stale)
             );
         }

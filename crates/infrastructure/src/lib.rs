@@ -6,11 +6,13 @@ pub use delivery::Github;
 mod git;
 mod history;
 mod planning;
+mod scheduler;
 mod settings;
+pub mod worker;
 pub use git::Git;
 
 use axiom_engine::clarification::{Error, Journal, Run};
-use axiom_engine::feature;
+use axiom_engine::{feature, scheduler::Provider};
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -79,12 +81,34 @@ pub async fn worktree_root(profile: &Path) -> Result<std::path::PathBuf, feature
     Ok(root)
 }
 
+// Only standalone starts need a profile lookup. Scheduled launches supply
+// their own current provider to reserve. Never call this hook under SQLite.
+type StartProfile = fn() -> std::pin::Pin<Box<dyn Future<Output = Provider> + Send>>;
+
 #[derive(Clone)]
-pub struct SqliteJournal(SqlitePool);
+pub struct SqliteJournal {
+    pool: SqlitePool,
+    start_profile: StartProfile,
+}
 
 impl SqliteJournal {
+    /// Read the live worker eligibility and the shared ceiling immediately
+    /// before a standalone clarification, implementation or planning intent.
+    pub fn with_start_profile(mut self, probe: StartProfile) -> Self {
+        self.start_profile = probe;
+        self
+    }
+
+    async fn starting(&self, starts: bool) -> Option<Provider> {
+        if starts {
+            Some((self.start_profile)().await)
+        } else {
+            None
+        }
+    }
+
     pub async fn close(self) {
-        self.0.close().await;
+        self.pool.close().await;
     }
 
     pub async fn open(directory: &Path) -> Result<Self, Error> {
@@ -115,7 +139,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 9 {
+        if version > 11 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -172,17 +196,51 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
+        if version < 10 {
+            sqlx::raw_sql(include_str!("../migrations/0010_scheduler.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 11 {
+            sqlx::raw_sql(include_str!("../migrations/0011_turn_observations.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
         tx.commit().await.map_err(|_| Error::Storage)?;
-        Ok(Self(pool))
+        Ok(Self {
+            pool,
+            start_profile: || {
+                Box::pin(async {
+                    Provider {
+                        capacity: u16::MAX,
+                        ..Provider::default()
+                    }
+                })
+            },
+        })
     }
 }
 
 impl Journal for SqliteJournal {
+    async fn record_inspection(&self, run: &Run, confirmed: bool) -> Result<(), Error> {
+        crate::history::inspection(
+            &self.pool,
+            axiom_engine::history::Workflow::Clarification,
+            run.id.try_into().map_err(|_| Error::Storage)?,
+            run.revision,
+            confirmed,
+        )
+        .await
+        .map_err(|_| Error::Storage)
+    }
+
     async fn current(&self) -> Result<Option<Run>, Error> {
         let row: Option<(i64, String)> = sqlx::query_as(
             "SELECT revision, state FROM clarifications ORDER BY revision DESC LIMIT 1",
         )
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
         row.map(|(revision, state)| {
@@ -196,10 +254,14 @@ impl Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &Run) -> Result<(), Error> {
+        use axiom_engine::clarification::Phase;
+        let profile = self
+            .starting(matches!(next.phase, Phase::Launching | Phase::Sending))
+            .await;
         let event =
             axiom_engine::history::Event::clarification(next).map_err(|_| Error::Storage)?;
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
@@ -219,9 +281,8 @@ impl Journal for SqliteJournal {
         history::record(&mut tx, event, None)
             .await
             .map_err(|_| Error::Storage)?;
-        use axiom_engine::clarification::Phase;
-        if matches!(next.phase, Phase::Launching | Phase::Sending)
-            && !history::within_capacity(&mut tx, run)
+        if let Some(profile) = profile
+            && !history::within_capacity(&mut tx, run, &profile)
                 .await
                 .map_err(|_| Error::Storage)?
         {
@@ -232,10 +293,26 @@ impl Journal for SqliteJournal {
 }
 
 impl feature::Journal for SqliteJournal {
+    async fn record_inspection(
+        &self,
+        run: &feature::Run,
+        confirmed: bool,
+    ) -> Result<(), feature::Error> {
+        crate::history::inspection(
+            &self.pool,
+            axiom_engine::history::Workflow::Implementation,
+            run.id.try_into().map_err(|_| feature::Error::Storage)?,
+            run.revision,
+            confirmed,
+        )
+        .await
+        .map_err(|_| feature::Error::Storage)
+    }
+
     async fn current(&self) -> Result<Option<feature::Run>, feature::Error> {
         let row: Option<(i64, String)> =
             sqlx::query_as("SELECT revision, state FROM features ORDER BY revision DESC LIMIT 1")
-                .fetch_optional(&self.0)
+                .fetch_optional(&self.pool)
                 .await
                 .map_err(|_| feature::Error::Storage)?;
         tokio::task::spawn_blocking(move || {
@@ -254,6 +331,12 @@ impl feature::Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &feature::Run) -> Result<(), feature::Error> {
+        let profile = self
+            .starting(matches!(
+                next.phase,
+                feature::Phase::Preparing | feature::Phase::Launching
+            ))
+            .await;
         let event =
             axiom_engine::history::Event::feature(next).map_err(|_| feature::Error::Storage)?;
         let snapshot = next.clone();
@@ -262,7 +345,7 @@ impl feature::Journal for SqliteJournal {
             .map_err(|_| feature::Error::Storage)?
             .map_err(|_| feature::Error::Storage)?;
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| feature::Error::Storage)?;
@@ -282,12 +365,10 @@ impl feature::Journal for SqliteJournal {
         history::record(&mut tx, event, None)
             .await
             .map_err(|_| feature::Error::Storage)?;
-        if matches!(
-            next.phase,
-            feature::Phase::Preparing | feature::Phase::Launching
-        ) && !history::within_capacity(&mut tx, run)
-            .await
-            .map_err(|_| feature::Error::Storage)?
+        if let Some(profile) = profile
+            && !history::within_capacity(&mut tx, run, &profile)
+                .await
+                .map_err(|_| feature::Error::Storage)?
         {
             return Err(feature::Error::Provider(Error::Limit));
         }
@@ -304,20 +385,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
-            .execute(&db.0)
+            .execute(&db.pool)
             .await
             .unwrap();
         sqlx::raw_sql(
             "DROP TABLE features; DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 1;
              INSERT INTO clarifications (revision, state) VALUES (1, 'fixture')",
         )
-        .execute(&db.0)
+        .execute(&db.pool)
         .await
         .unwrap();
         db.close().await;
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         let state: String = sqlx::query_scalar("SELECT state FROM clarifications")
-            .fetch_one(&db.0)
+            .fetch_one(&db.pool)
             .await
             .unwrap();
         assert_eq!(state, "fixture");
@@ -366,7 +447,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
-            .execute(&db.0)
+            .execute(&db.pool)
             .await
             .unwrap();
         sqlx::raw_sql(r#"DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 2;
@@ -374,17 +455,17 @@ mod tests {
               '{"id":"e286e9b4-9a65-448c-ad64-49564c133c76","profile":"local/t3@0.1.16/codex/gpt-6.2-sol/medium",
                 "revision":1,"repository":"source","base":"abc","branch":"fixture","path":"checkout",
                 "phase":"Preparing","cancelled":false,"project":null,"binding":null}')"#)
-            .execute(&db.0).await.unwrap();
+            .execute(&db.pool).await.unwrap();
         db.close().await;
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         let run = feature::Journal::current(&db).await.unwrap().unwrap();
         assert_eq!(run.phase, feature::Phase::Preparing);
         assert!(run.implementation.is_none());
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&db.0)
+            .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 11);
     }
 
     #[tokio::test]
@@ -392,7 +473,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
-            .execute(&db.0)
+            .execute(&db.pool)
             .await
             .unwrap();
         sqlx::raw_sql(r#"DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 3;
@@ -402,7 +483,7 @@ mod tests {
                 "phase":"Preparing","cancelled":false,"project":null,"binding":null,
                 "implementation":{"request":{"brief":"add reports","criteria":"keep order","command":"test"},
                 "stage":"Worker","candidate":null,"evidence":null}}')"#)
-            .execute(&db.0).await.unwrap();
+            .execute(&db.pool).await.unwrap();
         db.close().await;
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         let run = feature::Journal::current(&db).await.unwrap().unwrap();
@@ -414,8 +495,8 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 10")
-            .execute(&db.0)
+        sqlx::query("PRAGMA user_version = 12")
+            .execute(&db.pool)
             .await
             .unwrap();
         assert!(matches!(
@@ -423,9 +504,9 @@ mod tests {
             Err(Error::NewerSchema)
         ));
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&db.0)
+            .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 12);
     }
 }

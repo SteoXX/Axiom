@@ -167,6 +167,17 @@ pub struct Observation {
 pub trait Journal {
     fn current(&self) -> impl Future<Output = Result<Option<Run>, Error>>;
     fn append(&self, next: &Run) -> impl Future<Output = Result<(), Error>>;
+
+    /// A failed read does not end a turn or advance its workflow revision.
+    /// The shared capacity journal tracks whether its release can be expected.
+    /// Scheduled attempts record uncertainty on their own lease instead.
+    fn record_inspection(
+        &self,
+        _current: &Run,
+        _confirmed: bool,
+    ) -> impl Future<Output = Result<(), Error>> {
+        std::future::ready(Ok(()))
+    }
 }
 
 pub trait LocalThreads {
@@ -261,6 +272,18 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
         if previous.phase == Phase::Rejected {
             return Ok(Some((previous, None)));
         }
+        let result = self.inspect_turn(&previous).await;
+        if matches!(previous.phase, Phase::Asking | Phase::Finishing)
+            && !matches!(&result, Ok(Some((next,_))) if next.revision != previous.revision)
+        {
+            self.journal
+                .record_inspection(&previous, result.is_ok())
+                .await?;
+        }
+        result
+    }
+
+    async fn inspect_turn(&self, previous: &Run) -> Result<Option<(Run, Option<String>)>, Error> {
         let mut run = previous.clone();
         let thread = match run.thread {
             Some(id) => id,
@@ -293,7 +316,7 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
             return Err(Error::Stale);
         }
         run.phase = phase;
-        if previous != run {
+        if *previous != run {
             run.revision += 1;
             self.journal.append(&run).await?;
         }

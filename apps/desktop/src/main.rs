@@ -8,6 +8,7 @@ mod implementation;
 mod inbox;
 mod linked;
 mod messages;
+mod pipeline;
 mod plan_graph;
 mod planning;
 mod workspace;
@@ -53,6 +54,14 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
             Canvas { language: language(), count, switch_language: move |_| language.set(other) }
         }
     }
+}
+
+async fn open_journal(
+    dir: &std::path::Path,
+) -> Result<axiom_infrastructure::SqliteJournal, axiom_engine::clarification::Error> {
+    Ok(axiom_infrastructure::SqliteJournal::open(dir)
+        .await?
+        .with_start_profile(|| Box::pin(axiom_providers::WorkerCli::start_profile())))
 }
 
 fn profile_path() -> Option<PathBuf> {
