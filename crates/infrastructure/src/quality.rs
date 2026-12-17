@@ -81,7 +81,6 @@ async fn record_stop(
 
 // These writes are only available inside the reviewer's transaction. The
 // scheduler cannot manufacture verification or individually reset attempts.
-#[cfg_attr(not(test), allow(dead_code, reason = "review transaction entry point"))]
 pub(super) async fn reserve_repair(
     tx: &mut Transaction<'_, Sqlite>,
     run: RunId,
@@ -147,7 +146,6 @@ pub(super) async fn reserve_repair(
 
 /// The review boundary has verified these exact keys on this vector. Never
 /// infer resolution from an absent finding, a task change or an Inbox answer.
-#[cfg_attr(not(test), allow(dead_code, reason = "review transaction entry point"))]
 pub(super) async fn record_verification(
     tx: &mut Transaction<'_, Sqlite>,
     run: RunId,
@@ -173,7 +171,6 @@ pub(super) async fn record_verification(
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "review transaction entry point"))]
 pub(super) async fn resolve(
     tx: &mut Transaction<'_, Sqlite>,
     run: RunId,

@@ -2,9 +2,10 @@ use crate::{canvas::launcher, discovery::Report, messages::Language, profile_pat
 use axiom_engine::{
     clarification::ProjectId,
     decisions::{self, Answer, Context, Decision, DecisionId, Error, Layout, Owner, Question},
-    ids::RequestId,
+    ids::{RequestId, RunId},
+    inspection::Disposition,
     planning::{Journal, Planner},
-    quality::{BudgetDecision, Exhaustion, Resolution},
+    quality::{BudgetDecision, Exhaustion, ProblemId, Resolution},
 };
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::T3;
@@ -70,10 +71,20 @@ fn Queue(
             .await
             .map_err(|_| Error::Storage)
     });
+    let mut disputes = use_resource(move || async move {
+        journal()
+            .await?
+            .disputed_reviews(project)
+            .await
+            .map_err(|_| Error::Storage)
+    });
+    let review_labels = language.inspection();
     let mut selected = use_signal(|| initial);
     let mut feedback = use_signal(|| None);
     let mut busy = use_signal(|| false);
     let mut refresh = move || {
+        disputes.clear();
+        disputes.restart();
         stops.clear();
         stops.restart();
         items.clear();
@@ -135,10 +146,38 @@ fn Queue(
             feedback.set(Some(result.map(|_| false)));
         });
     };
+    let mut decide = move |(run, revision, key, confirm): (RunId, i64, ProblemId, bool)| {
+        if *busy.peek() {
+            return;
+        }
+        busy.set(true);
+        feedback.set(None);
+        spawn(async move {
+            let result = async {
+                journal()
+                    .await?
+                    .decide_finding(run, revision, &key, confirm)
+                    .await
+                    .map_err(|error| match error {
+                        axiom_engine::feature::Error::Stale => Error::CandidateChanged,
+                        _ => Error::Storage,
+                    })
+            }
+            .await;
+            busy.set(false);
+            refresh();
+            feedback.set(Some(result.map(|_| false)));
+        });
+    };
+    let disputed = disputes.read();
     let pending = stops.read();
     let source = items.read();
     let entries = source.as_ref().and_then(|r| r.as_ref().ok());
     let count = entries.map_or(0, Vec::len)
+        + disputed
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(0, Vec::len)
         + pending
             .as_ref()
             .and_then(|r| r.as_ref().ok())
@@ -159,6 +198,55 @@ fn Queue(
                 Some(Ok(true)) => rsx! { p { role: "status", class: "inbox-saved", "{labels.saved}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(error)}" } },
                 _ => rsx! {},
+            }
+            match disputed.as_ref() {
+                Some(Ok(rows)) => rsx! {
+                    for review in rows {
+                        {{
+                            let candidate=review.candidate();
+                            let run=candidate.run;
+                            let revision=review.revision;
+                            rsx! {
+                                section { class:"inbox-detail budget-decision", key:"{review.job.id}-{revision}",
+                                    div {class:"inbox-heading",
+                                        strong {class:"notice","{review_labels.title} · {language.finding_state(Disposition::Disputed)}"}
+                                        code {"{labels.run} · {run}"}
+                                    }
+                                    strong { "{candidate.input.brief}" }
+                                    code {"{labels.project} · {candidate.input.project}"}
+                                    p {"{review_labels.decision}"}
+                                    for f in review.findings.iter().filter(|f| f.disposition==Disposition::Disputed) {
+                                        {{
+                                            let accept=f.key.clone();
+                                            let dismiss=f.key.clone();
+                                            rsx! {
+                                                div { class:"inbox-finding", key:"{f.key}", role:"group", aria_label:"{f.path} · {f.description}",
+                                                    strong { "{language.severity(f.severity)} · {f.path} · {f.description}" }
+                                                    p { "{review_labels.impact} · {f.impact}" }
+                                                    code { "{f.evidence}" }
+                                                    code { "{f.repository} · SHA {f.sha}" }
+                                                    code { "{review_labels.owner} · {f.owner} · {f.key}" }
+                                                    if let Some(criterion)=f.criterion {
+                                                        p { "#{criterion}" if let Some(text)=candidate.input.criteria.get(usize::from(criterion.saturating_sub(1))) { " · {text}" } }
+                                                    }
+                                                    if f.unmet { strong {class:"notice","{review_labels.unmet}"} }
+                                                    div {class:"inbox-footer",
+                                                        button {class:"primary",disabled,onclick:move |_|decide((run,revision,accept.clone(),true)),"{review_labels.confirm}"}
+                                                        if !f.unmet {
+                                                            button {disabled,onclick:move |_|decide((run,revision,dismiss.clone(),false)),"{review_labels.dismiss}"}
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }}
+                                    }
+                                }
+                            }
+                        }}
+                    }
+                },
+                Some(Err(error)) => rsx! {p {role:"alert",class:"notice","{language.decision_error(*error)}"}},
+                None => rsx! {},
             }
             match pending.as_ref() {
                 Some(Ok(rows)) => rsx! {
@@ -206,7 +294,7 @@ fn Queue(
                 None => rsx! { p { role: "status", "{labels.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
                 Some(Ok(rows)) if rows.is_empty() => rsx! {
-                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) {
+                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) {
                         p { role: "status", "{labels.empty}" }
                     }
                 },

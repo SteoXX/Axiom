@@ -1,0 +1,339 @@
+use super::*;
+use crate::{
+    ids::RequestId,
+    linked::Target,
+    planning::{Capability, Repository},
+};
+use serde_json::json;
+
+const FILE: &str = "src/café au lait";
+const COMMAND: &str = "cargo test";
+const PATCH: &str = "diff --git a/src/café au lait b/src/café au lait
+--- a/src/café au lait
++++ b/src/café au lait
+@@ -1 +1,2 @@
+-old
++first
++second
+diff --git a/src/other b/src/other
+@@ -0,0 +1 @@
++other";
+
+fn commit(letter: &str) -> CommitId {
+    letter.repeat(40).try_into().unwrap()
+}
+
+fn packet() -> Packet {
+    let run = RunId::new();
+    let project = ProjectId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
+    let id = RepositoryId::new();
+    let writer = TaskId::try_from("writer".to_owned()).unwrap();
+    let check = Check {
+        criterion: 1.try_into().unwrap(),
+        repository: id,
+        command: COMMAND.into(),
+    };
+    let capabilities = vec![Capability::Read, Capability::Write, Capability::Check];
+    let input = Input {
+        project,
+        request: RequestId::new(),
+        run,
+        brief: "Merge lists".into(),
+        criteria: vec!["Preserve order".into()],
+        single_task: true,
+        repositories: vec![Repository {
+            id,
+            project,
+            target: Target::Local,
+            conventions: "Use stable sort".into(),
+            read: vec!["src".into()],
+            write: vec!["src".into()],
+            capabilities: capabilities.clone(),
+            commands: vec![COMMAND.into(), "/private/unused".into()],
+        }],
+    };
+    let plan = serde_json::from_value(json!({
+        "rationale":"One writer", "impacts":[], "disposition":"Approved",
+        "endorsements":{"writer":{"revision":1,"verified_head":null}},
+        "tasks":[{"id":writer,"title":"Merge","objective":"Preserve sorting","role":"Developer",
+            "dependencies":[],"project":project,"target":"Local","capabilities":capabilities,
+            "scopes":[{"repository":id,"read":["src"],"write":["src"]}],
+            "outputs":["Merged list"],"checks":[check]}]
+    }))
+    .unwrap();
+    let vector = Vector::from([(id, commit("b"))]);
+    let changes = [(
+        id,
+        Change {
+            base: commit("a"),
+            diff: PATCH.into(),
+            owners: [
+                (FILE.into(), writer.clone()),
+                ("src/other".into(), writer.clone()),
+            ]
+            .into(),
+            commits: vec![commit("b")],
+        },
+    )]
+    .into();
+    let checks = vec![CheckResult {
+        owner: writer.clone(),
+        check,
+        vector: vector.clone(),
+        exit: 0,
+        duration_ms: 10,
+    }];
+    Packet {
+        candidate: Candidate {
+            run,
+            sequence: 4,
+            input,
+            plan,
+            vector,
+            changes,
+            checks,
+            operations: [(writer, OperationId::new())].into(),
+        },
+        prior: vec![],
+    }
+}
+
+fn report(p: &Packet) -> Report {
+    Report {
+        vector: p.candidate.vector.clone(),
+        criteria: vec![Decision {
+            criterion: 1,
+            met: true,
+            evidence: COMMAND.into(),
+        }],
+        findings: vec![Observation {
+            severity: Severity::High,
+            kind: Kind::Behavior,
+            disputed: false,
+            path: FILE.into(),
+            repository: p.candidate.checks[0].check.repository,
+            description: "Second item drops out at line 2".into(),
+            impact: "Merging two items loses data".into(),
+            evidence: "+first".into(),
+            criterion: Some(1),
+        }],
+        resolutions: vec![],
+    }
+}
+
+fn advance(p: &mut Packet) {
+    let c = &mut p.candidate;
+    let id = c.checks[0].check.repository;
+    c.vector.insert(id, commit("c"));
+    c.checks[0].vector = c.vector.clone();
+    let change = c.changes.get_mut(&id).unwrap();
+    change.commits.push(commit("c"));
+    change.diff = PATCH
+        .replace("@@ -1 +1,2", "@@ -8 +8,2")
+        .replace("+second", "+fixed");
+}
+
+#[test]
+fn one_clean_review_needs_all_approved_current_checks_and_decisions() {
+    let p = packet();
+    let mut clean = report(&p);
+    clean.findings.clear();
+    assert_eq!(p.assess(clean.clone()), Ok(vec![]));
+    for mutate in [
+        |c: &mut Candidate| c.checks[0].exit = 1,
+        |c: &mut Candidate| c.checks.clear(),
+        |c: &mut Candidate| {
+            c.checks[0]
+                .vector
+                .values_mut()
+                .for_each(|v| *v = commit("a"))
+        },
+        |c: &mut Candidate| c.checks[0].check.command = "another".into(),
+        |c: &mut Candidate| c.changes.clear(),
+        |c: &mut Candidate| c.plan.endorsements.clear(),
+        |c: &mut Candidate| c.operations.clear(),
+    ] {
+        let mut bad = p.clone();
+        mutate(&mut bad.candidate);
+        assert_eq!(bad.assess(clean.clone()), Err(Error::InvalidCandidate));
+    }
+    for mutate in [
+        |r: &mut Report| r.criteria.clear(),
+        |r: &mut Report| r.criteria.push(r.criteria[0].clone()),
+        |r: &mut Report| r.criteria[0].evidence = "unapproved".into(),
+        |r: &mut Report| r.criteria[0].met = false,
+        |r: &mut Report| r.criteria[0].criterion = 0,
+    ] {
+        let mut bad = clean.clone();
+        mutate(&mut bad);
+        assert_eq!(p.assess(bad), Err(Error::InvalidInput));
+    }
+    clean.vector.clear();
+    assert_eq!(p.assess(clean), Err(Error::Stale));
+}
+
+#[test]
+fn reject_cross_file_or_invented_citations_and_reviewer_authority() {
+    let p = packet();
+    for citation in [
+        "+other",
+        "+invented",
+        "+++",
+        "+++ b/src/café au lait",
+        "first",
+        "",
+    ] {
+        let mut bad = report(&p);
+        bad.findings[0].evidence = citation.into();
+        assert_eq!(p.assess(bad), Err(Error::InvalidInput));
+    }
+    let mut malformed = json!(report(&p));
+    malformed["findings"][0]["owner"] = json!("foreign");
+    assert!(serde_json::from_value::<Report>(malformed).is_err());
+    let mut bad = report(&p);
+    bad.findings[0].path = "src/unmodified".into();
+    assert_eq!(p.assess(bad), Err(Error::InvalidInput));
+}
+
+#[test]
+fn one_stable_problem_across_order_wording_citations_revisions_and_reassignment() {
+    let mut p = packet();
+    let mut r = report(&p);
+    let mut duplicate = r.findings[0].clone();
+    duplicate.description = "Merge truncates the result at line 88".into();
+    duplicate.evidence = "+second".into();
+    duplicate.severity = Severity::Medium;
+    duplicate.disputed = true;
+    r.findings.push(duplicate);
+    let first = p.assess(r.clone()).unwrap();
+    r.findings.reverse();
+    assert_eq!(p.assess(r).unwrap(), first);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].severity, Severity::High);
+    assert_eq!(first[0].disposition, Disposition::Disputed);
+    assert!(first[0].blocking());
+    assert!(!first[0].actionable(true));
+    p.prior = first;
+    advance(&mut p);
+    let c = &mut p.candidate;
+    let new_owner = TaskId::try_from("successor".to_owned()).unwrap();
+    c.operations = [(new_owner.clone(), OperationId::new())].into();
+    let endorsement = c.plan.endorsements.pop_first().unwrap().1;
+    c.plan.endorsements.insert(new_owner.clone(), endorsement);
+    c.plan.tasks[0].id = new_owner.clone();
+    c.checks[0].owner = new_owner.clone();
+    for owner in c.changes.values_mut().next().unwrap().owners.values_mut() {
+        *owner = new_owner.clone();
+    }
+    let mut r = report(&p);
+    r.findings[0].description = "Only one entry survives".into();
+    r.findings[0].evidence = "+fixed".into();
+    let next = p.assess(r).unwrap();
+    assert_eq!(next[0].key, p.prior[0].key);
+    assert_eq!(next[0].owner, new_owner);
+    assert_eq!(next[0].sha, commit("c"));
+}
+
+#[test]
+fn every_unmet_criterion_blocks_even_if_cosmetic_or_dismissed() {
+    let p = packet();
+    for severity in [
+        Severity::Cosmetic,
+        Severity::Suggestion,
+        Severity::Low,
+        Severity::Medium,
+        Severity::High,
+        Severity::Critical,
+    ] {
+        let mut r = report(&p);
+        r.findings[0].severity = severity;
+        let f = &p.assess(r.clone()).unwrap()[0];
+        assert_eq!(f.blocking(), severity >= Severity::Medium);
+        assert_eq!(f.actionable(false), f.blocking());
+        assert_eq!(
+            f.actionable(true),
+            severity == Severity::Cosmetic || f.blocking()
+        );
+        r.criteria[0].met = false;
+        let mut f = p.assess(r).unwrap().remove(0);
+        assert!(f.blocking() && f.actionable(false));
+        f.disposition = Disposition::Dismissed;
+        assert!(f.blocking() && !f.actionable(false));
+    }
+}
+
+#[test]
+fn only_explicit_current_resolution_clears_a_blocker() {
+    let mut p = packet();
+    p.prior = p.assess(report(&p)).unwrap();
+    let mut r = report(&p);
+    r.findings.clear();
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: "+second".into(),
+    });
+    assert!(p.assess(r.clone()).is_err());
+    advance(&mut p);
+    r.vector = p.candidate.vector.clone();
+    for citation in ["+first", "+second", "+other"] {
+        r.resolutions[0].evidence = citation.into();
+        assert!(p.assess(r.clone()).is_err());
+    }
+    r.resolutions[0].evidence = "+fixed".into();
+    let resolved = p.assess(r.clone()).unwrap();
+    assert_eq!(resolved[0].disposition, Disposition::Resolved);
+    assert!(!resolved[0].blocking());
+    assert_eq!(resolved[0].sha, commit("c"));
+    r.resolutions.clear();
+    assert!(p.assess(r.clone()).is_err());
+    r.findings = report(&p).findings;
+    r.findings[0].severity = Severity::Suggestion;
+    assert!(p.assess(r).is_err());
+}
+
+#[test]
+fn bounded_prompt_only_exposes_review_context() {
+    let mut packet = packet();
+    packet.prior = packet.assess(report(&packet)).unwrap();
+    let mut job = Job {
+        id: OperationId::new(),
+        project: packet.candidate.input.project,
+        packet,
+    };
+    let prompt = job.prompt().unwrap();
+    assert!(prompt.starts_with(&job.title()));
+    for expected in [
+        "Merge lists",
+        "Preserve order",
+        "Use stable sort",
+        "One writer",
+        "+first",
+        "Second item drops out",
+        COMMAND,
+        &commit("b").to_string(),
+    ] {
+        assert!(prompt.contains(expected));
+    }
+    for private in [
+        job.project.to_string(),
+        job.packet.candidate.run.to_string(),
+        job.packet
+            .candidate
+            .operations
+            .values()
+            .next()
+            .unwrap()
+            .to_string(),
+        "/private/unused".into(),
+    ] {
+        assert!(!prompt.contains(&private));
+    }
+    job.packet
+        .candidate
+        .changes
+        .values_mut()
+        .next()
+        .unwrap()
+        .diff = "x".repeat(16 * 1024);
+    assert_eq!(job.prompt(), Err(Error::InvalidInput));
+}

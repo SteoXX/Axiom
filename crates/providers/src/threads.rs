@@ -395,7 +395,7 @@ async fn require_flags(
     Ok(())
 }
 
-// Both one-turn workflows must be able to inspect their original messages.
+// One-turn workflows must be able to inspect their original messages.
 async fn require_thread_flags(cli: &impl super::Probe) -> Result<(), Error> {
     require_flags(cli, "thread", "show", &["--json", "--messages"]).await?;
     require_flags(
@@ -480,6 +480,7 @@ impl LocalThreads for LocalCli {
 
 mod feature;
 pub use feature::WorkerCli;
+mod inspection;
 mod planning;
 
 #[cfg(test)]

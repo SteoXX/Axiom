@@ -40,7 +40,11 @@ pub(super) fn Icon(view: WorkspaceView) -> Element {
 fn Pending(project: Option<ProjectId>) -> Element {
     let count = use_resource(move || async move {
         let db = journal().await.ok()?;
-        Some(db.inbox(project).await.ok()?.len() + db.budget_inbox(project).await.ok()?.len())
+        Some(
+            db.inbox(project).await.ok()?.len()
+                + db.budget_inbox(project).await.ok()?.len()
+                + db.disputed_reviews(project).await.ok()?.len(),
+        )
     });
     rsx! {
         if let Some(Some(n)) = count.read().as_ref() && *n > 0 {

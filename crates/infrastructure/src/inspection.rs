@@ -1,0 +1,327 @@
+//! Review runs outside the worker tree. Its intent holds a profile slot until
+//! the original turn reaches an observable terminal state.
+pub(crate) mod candidate;
+mod journal;
+use crate::{SqliteJournal, history, quality, repair, scheduler};
+use axiom_engine::{
+    clarification::ProjectId,
+    feature::{Error, LaunchError},
+    ids::{OperationId, RunId},
+    inspection::{
+        Candidate, Disposition, Finding, Job, Packet, Report, ReviewResult, ReviewThreads,
+    },
+    planning::{Binding, Capability},
+    quality::{ProblemId, RepairOutcome},
+    settings::Flag,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::{Sqlite, Transaction};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Stage {
+    Launching,
+    Running,
+    Failed,
+    Stale,
+    Reviewed,
+    Repairing,
+    Exhausted,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Review {
+    pub revision: i64,
+    pub job: Job,
+    pub binding: Option<Binding>,
+    pub stage: Stage,
+    pub report: Option<Report>,
+    pub findings: Vec<Finding>,
+    pub cycle: u16,
+    capacity: u16,
+    cosmetics: bool,
+}
+
+impl Review {
+    pub fn pending(&self) -> bool {
+        matches!(self.stage, Stage::Launching | Stage::Running)
+    }
+
+    pub fn candidate(&self) -> &Candidate {
+        &self.job.packet.candidate
+    }
+
+    pub fn clear(&self) -> bool {
+        matches!(self.stage, Stage::Reviewed | Stage::Exhausted)
+            && self.report.is_some()
+            && !self.findings.iter().any(Finding::blocking)
+    }
+
+    pub fn disputed(&self) -> bool {
+        self.stage == Stage::Reviewed
+            && self
+                .findings
+                .iter()
+                .any(|f| f.disposition == Disposition::Disputed)
+    }
+
+    pub fn repairable(&self) -> bool {
+        self.stage == Stage::Reviewed
+            && !self.disputed()
+            && self.findings.iter().any(|f| f.actionable(self.cosmetics))
+    }
+}
+
+fn storage<T>(_: T) -> Error {
+    Error::Storage
+}
+
+impl SqliteJournal {
+    pub async fn review_limits(&self, run: RunId) -> Result<(u16, u16), Error> {
+        let limits = history::run_limits(&mut *self.pool.acquire().await.map_err(storage)?, run)
+            .await
+            .map_err(storage)?;
+        Ok((limits.cycles, limits.attempts))
+    }
+
+    pub async fn review(&self, run: RunId) -> Result<Option<Review>, Error> {
+        journal::latest(&mut *self.pool.acquire().await.map_err(storage)?, run).await
+    }
+
+    pub async fn disputed_reviews(&self, project: Option<ProjectId>) -> Result<Vec<Review>, Error> {
+        let rows: Vec<String>=sqlx::query_scalar("SELECT r.state FROM current_reviews r JOIN current_schedules s
+            USING(run_id) WHERE s.sequence=r.schedule_sequence AND (?1 IS NULL OR s.project_id=?1)
+            AND json_extract(r.state,'$.stage')='Reviewed' AND EXISTS(
+              SELECT 1 FROM json_each(r.state,'$.findings') f WHERE json_extract(f.value,'$.disposition')='Disputed') ORDER BY r.id")
+            .bind(project.map(|id|id.to_string())).fetch_all(&self.pool).await.map_err(storage)?;
+        rows.iter()
+            .map(|s| history::decode(s).map_err(storage))
+            .collect()
+    }
+
+    /// Explicit admission for a completed run. None means final-vector checks
+    /// were queued first. The ordinary driver can execute those without AI.
+    pub async fn start_review(
+        &self,
+        run: RunId,
+        cli: &impl ReviewThreads,
+    ) -> Result<Option<Review>, Error> {
+        let previous = self.review(run).await?;
+        if previous.as_ref().is_some_and(Review::pending) {
+            return Err(Error::Busy);
+        }
+        let (candidate, missing) = candidate::build(self, run).await?;
+        if previous.as_ref().is_some_and(|p| {
+            p.candidate().sequence >= candidate.sequence || p.stage == Stage::Exhausted
+        }) {
+            return Err(Error::Stale);
+        }
+        let revision = previous.as_ref().map_or(0, |p| p.revision);
+        let g = journal::guard(
+            &mut *self.pool.acquire().await.map_err(storage)?,
+            &candidate,
+        )
+        .await?;
+        if !missing.is_empty() {
+            let mut tx = self.review_tx(run, revision).await?;
+            journal::guard(&mut tx, &candidate).await?;
+            repair::verify(&mut tx, run, candidate.sequence, &missing).await?;
+            tx.commit().await.map_err(storage)?;
+            return Ok(None);
+        }
+        candidate.validate()?;
+        let job = Job {
+            id: OperationId::new(),
+            project: g.t3_project,
+            packet: Packet {
+                candidate,
+                prior: previous.map_or_else(Vec::new, |p| p.findings),
+            },
+        };
+        let provider = cli.preflight(&job).await?;
+        if !provider.controlled
+            || !provider.permitted
+            || !provider.paid_usage_allowed_or_unused
+            || !provider.capabilities.contains(&Capability::Read)
+        {
+            return Err(Error::Provider(axiom_engine::clarification::Error::Denied));
+        }
+        // Discovery may take seconds. Do not spend a turn if the original
+        // writer, detached copy or source changed during that interval.
+        if !self.matches_candidate(&job.packet.candidate).await {
+            return Err(Error::Stale);
+        }
+        let mut tx = self.review_tx(run, revision).await?;
+        let current = journal::guard(&mut tx, &job.packet.candidate).await?;
+        if current.t3_project != job.project {
+            return Err(Error::Stale);
+        }
+        let cosmetics = current
+            .workspace
+            .as_ref()
+            .ok_or(Error::Stale)?
+            .settings
+            .flags
+            .get(&Flag::CosmeticFixes)
+            .is_some_and(|v| v.value);
+        let mut review = Review {
+            revision,
+            stage: Stage::Launching,
+            binding: None,
+            report: None,
+            findings: job.packet.prior.clone(),
+            cycle: quality::budget(&mut tx, run).await.map_err(storage)?.cycles,
+            job,
+            capacity: provider.capacity,
+            cosmetics,
+        };
+        journal::append(&mut tx, &mut review).await?;
+        if !history::within_capacity(&mut tx, run, &provider)
+            .await
+            .map_err(storage)?
+        {
+            return Err(Error::Busy);
+        }
+        tx.commit().await.map_err(storage)?;
+        match cli.launch(&review.job, &provider).await {
+            Err(LaunchError::PossiblySent(e)) => return Err(e.into()),
+            Err(LaunchError::Unsent(e)) => {
+                review.stage = Stage::Failed;
+                self.save_review(&mut review).await?;
+                return Err(e.into());
+            }
+            Ok(binding) => {
+                review.binding = Some(binding);
+                review.stage = Stage::Running;
+                self.save_review(&mut review).await?;
+            }
+        }
+        Ok(Some(review))
+    }
+
+    /// Never issues a second start, including when a start receipt was lost.
+    pub async fn inspect_review(
+        &self,
+        run: RunId,
+        cli: &impl ReviewThreads,
+    ) -> Result<Review, Error> {
+        let mut review = self
+            .review(run)
+            .await?
+            .filter(Review::pending)
+            .ok_or(Error::Stale)?;
+        let (binding, result) = cli.inspect(&review.job, review.binding.as_ref()).await?;
+        if review
+            .binding
+            .as_ref()
+            .is_some_and(|saved| *saved != binding)
+        {
+            return Err(Error::Uncertain);
+        }
+        if result == ReviewResult::Running && review.binding.is_some() {
+            return Ok(review);
+        }
+        review.binding = Some(binding);
+        match result {
+            ReviewResult::Running => review.stage = Stage::Running,
+            ReviewResult::Failed => review.stage = Stage::Failed,
+            ReviewResult::Completed(report) => {
+                let assessed = review.job.packet.assess(report.clone());
+                let fresh = self.matches_candidate(review.candidate()).await;
+                let mut tx = self.review_tx(run, review.revision).await?;
+                if !fresh || journal::guard(&mut tx, review.candidate()).await.is_err() {
+                    review.stage = Stage::Stale;
+                } else if !journal::independent(&mut tx, &review).await? {
+                    review.stage = Stage::Failed;
+                } else if let Ok(findings) = assessed {
+                    review.report = Some(report);
+                    review.findings = findings;
+                    review.stage = Stage::Reviewed;
+                    journal::verified(&mut tx, &review).await?;
+                } else {
+                    review.stage = Stage::Failed;
+                }
+                journal::append(&mut tx, &mut review).await?;
+                tx.commit().await.map_err(storage)?;
+                return Ok(review);
+            }
+        }
+        self.save_review(&mut review).await?;
+        Ok(review)
+    }
+
+    async fn matches_candidate(&self, candidate: &Candidate) -> bool {
+        candidate::build(self, candidate.run)
+            .await
+            .is_ok_and(|(current, missing)| missing.is_empty() && &current == candidate)
+    }
+
+    async fn current_report(&self, run: RunId, revision: i64) -> Result<Review, Error> {
+        let review = self
+            .review(run)
+            .await?
+            .filter(|r| r.revision == revision && r.stage == Stage::Reviewed)
+            .ok_or(Error::Stale)?;
+        if !self.matches_candidate(review.candidate()).await {
+            return Err(Error::Stale);
+        }
+        Ok(review)
+    }
+
+    pub async fn decide_finding(
+        &self,
+        run: RunId,
+        revision: i64,
+        key: &ProblemId,
+        confirm: bool,
+    ) -> Result<Review, Error> {
+        let mut review = self.current_report(run, revision).await?;
+        let f = review
+            .findings
+            .iter_mut()
+            .find(|f| &f.key == key && f.disposition == Disposition::Disputed)
+            .ok_or(Error::Stale)?;
+        f.disposition = match (confirm, f.unmet) {
+            (true, _) => Disposition::Confirmed,
+            (false, false) => Disposition::Dismissed,
+            _ => return Err(Error::InvalidInput),
+        };
+        let mut tx = self.review_tx(run, revision).await?;
+        journal::guard(&mut tx, review.candidate()).await?;
+        journal::append(&mut tx, &mut review).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(review)
+    }
+
+    /// Charge the entire batch and append the scoped tasks under one lock.
+    pub async fn repair_review(&self, run: RunId, revision: i64) -> Result<Review, Error> {
+        let mut review = self.current_report(run, revision).await?;
+        if !review.repairable() {
+            return Err(Error::InvalidInput);
+        }
+        let fixes: Vec<_> = review
+            .findings
+            .iter()
+            .filter(|f| f.actionable(review.cosmetics))
+            .cloned()
+            .collect();
+        let mut tx = self.review_tx(run, revision).await?;
+        journal::guard(&mut tx, review.candidate()).await?;
+        let problems = fixes.iter().map(|f| f.key.clone()).collect();
+        match quality::reserve_repair(&mut tx, run, OperationId::new(), problems)
+            .await
+            .map_err(storage)?
+        {
+            RepairOutcome::Granted { cycle } => {
+                repair::append(&mut tx, run, review.candidate().sequence, &fixes).await?;
+                review.cycle = cycle;
+                review.stage = Stage::Repairing;
+            }
+            RepairOutcome::Decision(_) => review.stage = Stage::Exhausted,
+            RepairOutcome::AlreadyGranted { .. } => return Err(Error::Stale),
+        }
+        journal::append(&mut tx, &mut review).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(review)
+    }
+}

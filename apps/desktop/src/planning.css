@@ -35,3 +35,24 @@
 .worker-record small { display:block; margin-top:.3rem; }
 .worker-record code,.worker-record pre { overflow-wrap:anywhere; white-space:pre-wrap; }
 .worker-record pre { overflow:auto; max-height:15rem; }
+
+.review-panel {
+  display:grid;
+  min-width:0;
+  gap:.65rem;
+  margin-bottom:1.2rem;
+  padding:1rem;
+  border:1px solid var(--line);
+  border-radius:.6rem;
+  background:#191b1f;
+  overflow-wrap:anywhere;
+}
+.review-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:.3rem 1.25rem; }
+.review-heading > strong { font-size:1.05rem; }
+.review-budget { font-variant-numeric:tabular-nums; }
+.review-clear { color:#69d8b1; }
+.review-panel p,.review-panel .notice { margin:0; }
+.review-panel code { display:block; font-size:.84rem; white-space:pre-wrap; color:#bcd3f9; }
+.review-panel details > :not(summary) { margin-top:.5rem; }
+.review-panel summary { line-height:1.55; }
+.review-row { border-top:1px solid var(--line); padding-top:.55rem; }

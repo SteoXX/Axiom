@@ -1,5 +1,6 @@
 //! Approved M4 graph, production SQLite journal and disposable Git checkouts.
 //! The only simulated boundary is the T3 worker.
+mod inspection;
 use super::{
     scheduler::{provider, view},
     worker::git,

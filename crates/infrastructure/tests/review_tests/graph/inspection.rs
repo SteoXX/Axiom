@@ -1,0 +1,273 @@
+//! Real worktrees, process checks and SQLite. Only model replies are scripted.
+mod pinned;
+use super::*;
+use axiom_engine::{
+    inspection::{
+        Decision, Disposition, Job, Kind, Observation as Item, Report, Resolution, ReviewResult,
+        ReviewThreads, Severity,
+    },
+    scheduler::Provider,
+};
+use axiom_infrastructure::inspection::Stage;
+
+struct Reviewer {
+    value: &'static str,
+    dispute: bool,
+    lost: bool,
+    reused: bool,
+    starts: Cell<usize>,
+}
+
+impl Reviewer {
+    fn reporting(value: &'static str) -> Self {
+        Self {
+            value,
+            dispute: false,
+            lost: false,
+            reused: false,
+            starts: Cell::new(0),
+        }
+    }
+
+    fn binding(&self, job: &Job) -> Binding {
+        if self.reused {
+            return binding();
+        }
+        Binding {
+            thread: ThreadId::try_from(job.id.to_string()).unwrap(),
+            turn: TurnId("independent".into()),
+        }
+    }
+}
+
+impl ReviewThreads for Reviewer {
+    async fn preflight(&self, job: &Job) -> Result<Provider, ProviderError> {
+        assert!(job.prompt().unwrap().contains(CONTRACT_CHECK));
+        Ok(provider())
+    }
+    async fn launch(&self, job: &Job, _: &Provider) -> Result<Binding, feature::LaunchError> {
+        self.starts.set(self.starts.get() + 1);
+        if self.lost {
+            return Err(feature::LaunchError::PossiblySent(ProviderError::Timeout));
+        }
+        Ok(self.binding(job))
+    }
+    async fn inspect(
+        &self,
+        job: &Job,
+        saved: Option<&Binding>,
+    ) -> Result<(Binding, ReviewResult), ProviderError> {
+        let c = &job.packet.candidate;
+        assert_eq!(saved.is_none(), self.lost);
+        let mut report = Report {
+            vector: c.vector.clone(),
+            criteria: vec![Decision {
+                criterion: 1,
+                met: true,
+                evidence: CONTRACT_CHECK.into(),
+            }],
+            findings: vec![],
+            resolutions: vec![],
+        };
+        if self.value != "clean" {
+            report.findings.push(Item {
+                severity: Severity::High,
+                description: "Missing the date boundary in the filter".into(),
+                impact: "The first day of the selected period is omitted".into(),
+                evidence: format!("+{}", self.value),
+                repository: c.input.repositories[0].id,
+                path: CONTRACT.into(),
+                criterion: Some(1),
+                kind: Kind::Behavior,
+                disputed: self.dispute,
+            });
+        } else if let Some(first) = job.packet.prior.first() {
+            report.resolutions.push(Resolution {
+                key: first.key.clone(),
+                evidence: "+filter-v1 fixed".into(),
+            });
+        }
+        Ok((self.binding(job), ReviewResult::Completed(report)))
+    }
+}
+
+async fn writer(dir: &Path, db: &SqliteJournal, value: &'static str, success: bool) -> Run {
+    let launch = db.reserve(&provider()).await.unwrap().unwrap();
+    let mut threads = Threads::new(Some(CONTRACT), None);
+    threads.value = value;
+    let root = axiom_infrastructure::worktree_root(dir).await.unwrap();
+    assert_eq!(
+        drive(db, &launch, &threads, Step::Start(&root)).await,
+        Ok(Observation::Running)
+    );
+    if success {
+        return finish(db, &launch, &threads).await;
+    }
+    threads.completed.set(true);
+    let result = drive(db, &launch, &threads, Step::Inspect).await;
+    assert!(!matches!(result, Ok(Observation::Succeeded)));
+    db.worker_run(launch.lease.operation)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn ready(dir: &Path) -> (SqliteJournal, RunId, Run) {
+    let (planner, project, request) = setup(dir).await;
+    let db = &planner.journal;
+    let repo = &project.repositories[0];
+    let mut registration = repo.registration.clone();
+    let Target::Local(source) = &registration.target else {
+        unreachable!()
+    };
+    git(source, &["commit", "--allow-empty", "-m", "base"]);
+    registration.checks = vec![CONTRACT_CHECK.into()];
+    let project = db
+        .change_catalog(2, Change::Update(project.id, repo.id, registration))
+        .await
+        .unwrap()
+        .projects
+        .remove(0);
+    let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+    let g = planner
+        .request(&project, request, Model::SolHigh, settings)
+        .await
+        .unwrap();
+    let mut owner = task(&g, "contract", &[]);
+    owner.checks[0].command = CONTRACT_CHECK.into();
+    let approved = propose(&planner, &g, vec![owner], &[]).await;
+    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    let original = writer(dir, db, VERSION, true).await;
+    (planner.journal, approved.input.run, original)
+}
+
+#[tokio::test]
+async fn lost_review_receipt_recovers_without_relaunch_and_one_clean_verification_suffices() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, original) = ready(dir.path()).await;
+    let mut reviewer = Reviewer::reporting(VERSION);
+    reviewer.lost = true;
+    reviewer.dispute = true;
+    assert!(db.start_review(run, &reviewer).await.is_err());
+    assert_eq!(
+        db.review(run).await.unwrap().unwrap().stage,
+        Stage::Launching
+    );
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert_eq!(
+        db.start_review(run, &reviewer).await,
+        Err(feature::Error::Busy)
+    );
+    let disputed = db.inspect_review(run, &reviewer).await.unwrap();
+    assert!(disputed.disputed());
+    assert_eq!(
+        db.disputed_reviews(None).await.unwrap(),
+        vec![disputed.clone()]
+    );
+    assert_eq!(reviewer.starts.get(), 1);
+    assert!(db.repair_review(run, disputed.revision).await.is_err());
+    let key = &disputed.findings[0].key;
+    let review = db
+        .decide_finding(run, disputed.revision, key, true)
+        .await
+        .unwrap();
+    assert!(db.disputed_reviews(None).await.unwrap().is_empty());
+    assert!(
+        db.decide_finding(run, disputed.revision, key, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(review.cycle, 0);
+    assert_eq!(review.findings[0].owner.to_string(), "contract");
+    let grant = db.repair_review(run, review.revision).await.unwrap();
+    assert_eq!(grant.cycle, 1);
+    assert!(db.repair_review(run, review.revision).await.is_err());
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let fixed = writer(dir.path(), &db, "filter-v1 fixed", true).await;
+    assert_eq!(fixed.base, candidate(&original));
+    assert_ne!(candidate(&fixed), candidate(&original));
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let clean = Reviewer::reporting("clean");
+    db.start_review(run, &clean).await.unwrap().unwrap();
+    let reviewed = db.inspect_review(run, &clean).await.unwrap();
+    assert!(reviewed.clear());
+    assert_eq!(reviewed.findings[0].disposition, Disposition::Resolved);
+    assert!(db.repair_budget(run).await.unwrap().attempts.is_empty());
+    assert_eq!(db.repair_budget(run).await.unwrap().cycles, 1);
+    assert!(db.start_review(run, &clean).await.is_err());
+    assert_eq!(clean.starts.get(), 1);
+}
+
+#[tokio::test]
+async fn repeated_defect_stops_after_two_new_revisions_and_reopening_does_not_duplicate_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    let mut value = VERSION;
+    for next in ["filter-v1 first", "filter-v1 second", "unused"] {
+        let reviewer = Reviewer::reporting(value);
+        db.start_review(run, &reviewer).await.unwrap().unwrap();
+        let review = db.inspect_review(run, &reviewer).await.unwrap();
+        let grant = db.repair_review(run, review.revision).await.unwrap();
+        if next == "unused" {
+            assert_eq!(grant.stage, Stage::Exhausted);
+            assert!(!grant.clear());
+            break;
+        }
+        writer(dir.path(), &db, next, true).await;
+        value = next;
+    }
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let review = db.review(run).await.unwrap().unwrap();
+    assert_eq!(review.cycle, 2);
+    assert!(db.repair_review(run, review.revision).await.is_err());
+    assert_eq!(db.budget_inbox(None).await.unwrap().len(), 1);
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn moved_worker_head_during_review_cannot_create_clearance() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, original) = ready(dir.path()).await;
+    let clean = Reviewer::reporting("clean");
+    db.start_review(run, &clean).await.unwrap().unwrap();
+    git(&original.path, &["commit", "--allow-empty", "-m", "drift"]);
+    let review = db.inspect_review(run, &clean).await.unwrap();
+    assert_eq!(review.stage, Stage::Stale);
+    assert!(!review.clear());
+    assert_eq!(clean.starts.get(), 1);
+}
+
+#[tokio::test]
+async fn failed_repair_keeps_the_branch_and_cannot_start_a_new_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    let reviewer = Reviewer::reporting(VERSION);
+    db.start_review(run, &reviewer).await.unwrap();
+    let review = db.inspect_review(run, &reviewer).await.unwrap();
+    db.repair_review(run, review.revision).await.unwrap();
+    let failed = writer(dir.path(), &db, "broken", false).await;
+    assert!(failed.path.exists());
+    assert!(db.start_review(run, &reviewer).await.is_err());
+    assert_eq!(reviewer.starts.get(), 1);
+    assert_eq!(db.repair_budget(run).await.unwrap().cycles, 1);
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn reused_implementation_thread_cannot_attest_its_own_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    let mut reviewer = Reviewer::reporting("clean");
+    reviewer.reused = true;
+    db.start_review(run, &reviewer).await.unwrap();
+    let result = db.inspect_review(run, &reviewer).await.unwrap();
+    assert_eq!(result.stage, Stage::Failed);
+    assert!(!result.clear());
+    assert!(db.catalog().await.unwrap().active.is_empty());
+}

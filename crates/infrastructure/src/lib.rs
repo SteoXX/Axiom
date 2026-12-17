@@ -5,10 +5,12 @@ mod delivery;
 pub use delivery::Github;
 mod git;
 mod history;
+pub mod inspection;
 pub mod integration;
 pub mod parallel;
 mod planning;
 mod quality;
+mod repair;
 mod scheduler;
 mod settings;
 pub mod worker;
@@ -142,7 +144,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 14 {
+        if version > 15 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -232,6 +234,12 @@ impl SqliteJournal {
             // A legacy queue may already exceed the saved limits. Record its
             // stops before the first settings edit can relax those limits.
             scheduler::apply_attempt_limits(&mut tx, None)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 15 {
+            sqlx::raw_sql(include_str!("../migrations/0015_inspection.sql"))
+                .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
         }
@@ -492,7 +500,7 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
     }
 
     #[tokio::test]
@@ -522,7 +530,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 15")
+        sqlx::query("PRAGMA user_version = 16")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -534,6 +542,6 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 15);
+        assert_eq!(version, 16);
     }
 }

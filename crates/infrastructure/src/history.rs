@@ -353,7 +353,8 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
     .map_err(storage)?;
     let (scheduled, project_slots, provider): (i64, i64, Option<i64>) = sqlx::query_as(
         "SELECT coalesce(sum(slots), 0), coalesce(sum(slots) FILTER(WHERE project_id=?), 0),
-                min(provider_capacity) FROM active_leases",
+                min(provider_capacity) FROM (SELECT slots,project_id,provider_capacity FROM active_leases
+                UNION ALL SELECT slots,project_id,provider_capacity FROM active_reviews)",
     )
     .bind(owner)
     .fetch_one(db)

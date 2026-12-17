@@ -1,0 +1,296 @@
+use super::*;
+use std::collections::BTreeSet;
+
+impl Candidate {
+    /// Infrastructure also revalidates the live Git sources, checked copies
+    /// and schedule. This verifies the links inside the frozen packet.
+    pub fn validate(&self) -> Result<(), Error> {
+        use planning::review::Disposition::{Approved, Automatic};
+        self.plan
+            .validate(&self.input)
+            .map_err(|_| Error::InvalidCandidate)?;
+        if self.run != self.input.run
+            || self.sequence <= 0
+            || !matches!(self.plan.disposition, Approved | Automatic)
+            || self.changes.is_empty()
+            || self
+                .vector
+                .keys()
+                .any(|id| !self.input.repositories.iter().any(|r| r.id == *id))
+        {
+            return Err(Error::InvalidCandidate);
+        }
+        for task in &self.plan.tasks {
+            if !self.operations.contains_key(&task.id)
+                || !self.plan.endorsements.contains_key(&task.id)
+                || task.checks.iter().any(|check| {
+                    !self
+                        .checks
+                        .iter()
+                        .any(|c| c.owner == task.id && &c.check == check)
+                })
+            {
+                return Err(Error::InvalidCandidate);
+            }
+        }
+        for result in &self.checks {
+            let task = self.task(&result.owner)?;
+            if result.exit != 0
+                || !task.checks.contains(&result.check)
+                || result.vector.len() != task.scopes.len()
+                || task.scopes.iter().any(|s| {
+                    !result.vector.contains_key(&s.repository)
+                        || self.vector.get(&s.repository) != result.vector.get(&s.repository)
+                })
+            {
+                return Err(Error::InvalidCandidate);
+            }
+        }
+        for (repo, change) in &self.changes {
+            let tip = self.vector.get(repo).ok_or(Error::InvalidCandidate)?;
+            if &change.base == tip || !change.commits.contains(tip) || change.owners.is_empty() {
+                return Err(Error::InvalidCandidate);
+            }
+            let headers = change
+                .diff
+                .lines()
+                .filter(|line| line.starts_with("diff --git "))
+                .collect::<BTreeSet<_>>();
+            if headers.len() != change.owners.len() {
+                return Err(Error::InvalidCandidate);
+            }
+            for (path, owner) in &change.owners {
+                let allowed = self.task(owner)?.scopes.iter().any(|scope| {
+                    scope.repository == *repo
+                        && scope.write.iter().any(|r| planning::contains(r, path))
+                });
+                if !allowed
+                    || path.contains(char::is_control)
+                    || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+                    || !headers.contains(header(path).as_str())
+                {
+                    return Err(Error::InvalidCandidate);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn task(&self, id: &TaskId) -> Result<&planning::Task, Error> {
+        self.plan
+            .tasks
+            .iter()
+            .find(|t| t.id == *id)
+            .ok_or(Error::InvalidCandidate)
+    }
+
+    fn decisions(&self, report: &Report) -> Result<BTreeSet<u16>, Error> {
+        if report.vector != self.vector {
+            return Err(Error::Stale);
+        }
+        let count = self.input.criteria.len();
+        let mut seen = BTreeSet::new();
+        let mut unmet = BTreeSet::new();
+        for d in &report.criteria {
+            if !seen.insert(d.criterion)
+                || !self.checks.iter().any(|c| {
+                    c.check.criterion.get() == d.criterion && c.check.command == d.evidence
+                })
+            {
+                return Err(Error::InvalidInput);
+            }
+            if !d.met {
+                unmet.insert(d.criterion);
+            }
+        }
+        if seen.len() != count {
+            return Err(Error::InvalidInput);
+        }
+        Ok(unmet)
+    }
+
+    fn finding(&self, item: Observation, unmet: &BTreeSet<u16>) -> Result<Finding, Error> {
+        let change = self
+            .changes
+            .get(&item.repository)
+            .ok_or(Error::InvalidInput)?;
+        let owner = change.owners.get(&item.path).ok_or(Error::InvalidInput)?;
+        if !planning::valid_input(&item.description)
+            || !planning::valid_input(&item.impact)
+            || !change.cites(&item.path, &item.evidence)
+            || item
+                .criterion
+                .is_some_and(|n| n == 0 || usize::from(n) > self.input.criteria.len())
+        {
+            return Err(Error::InvalidInput);
+        }
+        let unmet = item.criterion.is_some_and(|n| unmet.contains(&n));
+        let disposition = if !unmet && item.severity < Severity::Medium {
+            Disposition::Informational
+        } else if item.disputed {
+            Disposition::Disputed
+        } else {
+            Disposition::Confirmed
+        };
+        // One repair unit per behavior class and acceptance scenario in a
+        // changed file. Only frozen input identifiers and enum values enter
+        // the key. Zero denotes a regression outside the numbered criteria.
+        let key = ProblemId::parse(&format!(
+            "{} · {} · {:?} · {}",
+            item.repository,
+            item.path,
+            item.kind,
+            item.criterion.unwrap_or(0)
+        ))
+        .map_err(|_| Error::InvalidInput)?;
+        Ok(Finding {
+            key,
+            severity: item.severity,
+            description: item.description,
+            impact: item.impact,
+            evidence: item.evidence,
+            repository: item.repository,
+            path: item.path,
+            owner: owner.clone(),
+            sha: self.vector[&item.repository].clone(),
+            criterion: item.criterion,
+            kind: item.kind,
+            unmet,
+            disposition,
+        })
+    }
+}
+
+fn header(path: &str) -> String {
+    format!("diff --git a/{path} b/{path}")
+}
+
+impl Change {
+    fn cites(&self, path: &str, evidence: &str) -> bool {
+        if !planning::valid_input(evidence) || !evidence.starts_with(['+', '-']) {
+            return false;
+        }
+        let expected = header(path);
+        let mut hunk = false;
+        for line in self
+            .diff
+            .lines()
+            .skip_while(|line| *line != expected)
+            .skip(1)
+        {
+            if line.starts_with("diff --git ") {
+                break;
+            }
+            if line.starts_with("@@ ") {
+                hunk = true;
+            }
+            if hunk && line == evidence {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl Finding {
+    fn merge(&mut self, other: Self) {
+        // Report order must not decide severity, supporting quote or dispute.
+        let disputed =
+            self.disposition == Disposition::Disputed || other.disposition == Disposition::Disputed;
+        if (
+            self.severity,
+            &self.description,
+            &self.impact,
+            &self.evidence,
+        ) < (
+            other.severity,
+            &other.description,
+            &other.impact,
+            &other.evidence,
+        ) {
+            *self = other;
+        }
+        if disputed {
+            self.disposition = Disposition::Disputed;
+        }
+    }
+
+    fn resolve(&self, candidate: &Candidate, evidence: String) -> Result<Self, Error> {
+        let sha = candidate
+            .vector
+            .get(&self.repository)
+            .ok_or(Error::InvalidCandidate)?;
+        let change = candidate
+            .changes
+            .get(&self.repository)
+            .filter(|c| c.owners.contains_key(&self.path));
+        let cited = match change {
+            Some(c) => c.cites(&self.path, &evidence) && self.evidence != evidence,
+            None => candidate.checks.iter().any(|c| {
+                c.check.command == evidence
+                    && c.vector.contains_key(&self.repository)
+                    && self.criterion.is_none_or(|n| c.check.criterion.get() == n)
+            }),
+        };
+        if !cited || sha == &self.sha {
+            return Err(Error::InvalidInput);
+        }
+        Ok(Self {
+            sha: sha.clone(),
+            disposition: Disposition::Resolved,
+            evidence,
+            unmet: false,
+            ..self.clone()
+        })
+    }
+}
+
+impl Packet {
+    pub fn assess(&self, report: Report) -> Result<Vec<Finding>, Error> {
+        self.candidate.validate()?;
+        let unmet = self.candidate.decisions(&report)?;
+        let mut findings = BTreeMap::<ProblemId, Finding>::new();
+        for item in report.findings {
+            let finding = self.candidate.finding(item, &unmet)?;
+            if let Some(first) = findings.get_mut(&finding.key) {
+                first.merge(finding);
+            } else {
+                findings.insert(finding.key.clone(), finding);
+            }
+        }
+        if unmet
+            .iter()
+            .any(|n| !findings.values().any(|f| f.criterion == Some(*n)))
+        {
+            return Err(Error::InvalidInput);
+        }
+        for resolution in report.resolutions {
+            let prior = self
+                .prior
+                .iter()
+                .find(|f| f.key == resolution.key)
+                .ok_or(Error::InvalidInput)?;
+            if matches!(
+                prior.disposition,
+                Disposition::Resolved | Disposition::Dismissed
+            ) || findings.contains_key(&resolution.key)
+                || prior.criterion.is_some_and(|n| unmet.contains(&n))
+            {
+                return Err(Error::InvalidInput);
+            }
+            findings.insert(
+                resolution.key,
+                prior.resolve(&self.candidate, resolution.evidence)?,
+            );
+        }
+        // Silence or a severity downgrade cannot establish verified resolution.
+        if self.prior.iter().filter(|f| f.blocking()).any(|f| {
+            !findings
+                .get(&f.key)
+                .is_some_and(|next| next.blocking() || next.disposition == Disposition::Resolved)
+        }) {
+            return Err(Error::InvalidInput);
+        }
+        Ok(findings.into_values().collect())
+    }
+}
