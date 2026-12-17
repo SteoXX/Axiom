@@ -106,6 +106,7 @@ pub struct Active {
 pub enum Work {
     Clarification,
     Implementation(RepositoryId),
+    UnresolvedSchedule,
     Planning,
 }
 

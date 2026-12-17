@@ -76,6 +76,7 @@ struct Threads {
     status: Cell<AgentStatus>,
     lose_receipt: bool,
     launches: Cell<usize>,
+    lookups: Cell<usize>,
     qualification_error: Option<ProviderError>,
     preflight_error: Option<ProviderError>,
     lookup_error: Cell<Option<ProviderError>>,
@@ -90,6 +91,7 @@ impl Default for Threads {
             status: Cell::new(AgentStatus::Running),
             lose_receipt: false,
             launches: Cell::new(0),
+            lookups: Cell::new(0),
             qualification_error: None,
             preflight_error: None,
             lookup_error: Cell::new(None),
@@ -147,6 +149,7 @@ impl FeatureThreads for &Threads {
     }
 
     async fn find(&self, run: &Run) -> Result<Option<feature::Binding>, ProviderError> {
+        self.lookups.set(self.lookups.get() + 1);
         assert_eq!(self.path.borrow().as_ref(), Some(&run.path));
         if let Some(error) = self.lookup_error.get() {
             return Err(error);
@@ -253,6 +256,246 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
         TaskState::Failed
     );
     assert_eq!(db.worker_run(operation).await.unwrap().unwrap(), saved);
+}
+
+async fn replace_stored_plan(dir: &Path, g: &Generation) {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    let result = sqlx::query("UPDATE planning SET state=? WHERE run_id=? AND sequence=?")
+        .bind(serde_json::to_string(g).unwrap())
+        .bind(g.input.run.to_string())
+        .bind(g.sequence)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(result.rows_affected(), 1);
+    conn.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn restored_linked_lease_stays_unknown_without_blocking_a_healthy_project() {
+    use super::scheduler::{graph, project, view};
+    use axiom_engine::planning::review::LocalBindingError;
+    use axiom_engine::scheduler::{Error as ScheduleError, Provider};
+    enum Damage {
+        WrongRegistration,
+        Linked,
+        WrongProject,
+        EmptyScopes,
+    }
+    use Damage::*;
+    for damage in [WrongRegistration, Linked, WrongProject, EmptyScopes] {
+        let started = matches!(damage, Linked | WrongProject | EmptyScopes);
+        let dir = tempfile::tempdir().unwrap();
+        let (p, a, request) = setup(dir.path()).await;
+        let db = &p.journal;
+        let b = project(dir.path(), db, "Other").await;
+        for pr in [&a, &b] {
+            let Target::Local(source) = &pr.repositories[0].registration.target else {
+                unreachable!()
+            };
+            git(source, &["commit", "--allow-empty", "-m", "base"]);
+            let g = graph(&p, pr, &request, &["src"]).await;
+            db.enqueue(RequestId::new(), &g, Default::default(), false)
+                .await
+                .unwrap();
+        }
+        let overlap = graph(&p, &a, &request, &["src"]).await;
+        db.enqueue(RequestId::new(), &overlap, Default::default(), false)
+            .await
+            .unwrap();
+        let root = axiom_infrastructure::worktree_root(dir.path())
+            .await
+            .unwrap();
+        let launch = db.reserve(&provider()).await.unwrap().unwrap();
+        assert_eq!(launch.task.project, a.id);
+        let op = launch.lease.operation;
+        let threads = Threads::default();
+        if started {
+            assert_eq!(
+                drive(db, &launch, &threads, Step::Start(&root)).await,
+                Ok(Observation::Running)
+            );
+            assert!(!db.active().await.unwrap()[0].lease.unknown);
+        }
+        let before = db.worker_run(op).await.unwrap();
+        let lookups = threads.lookups.get();
+        p.journal.close().await;
+
+        // A saved plan may be unreadable by the local worker even though
+        // the original reservation still owns its slots and resources.
+        let mut g = launch.generation.clone();
+        let workspace = g.workspace.as_mut().unwrap();
+        let task = &mut workspace.plan.as_mut().unwrap().tasks[0];
+        match damage {
+            WrongRegistration => {
+                workspace.registrations[0].id = axiom_engine::ids::RepositoryId::new()
+            }
+            Linked => {
+                g.input.repositories[0].project = b.id;
+                task.target = linked::Target::Linked(None);
+            }
+            WrongProject => task.project = b.id,
+            EmptyScopes => task.scopes.clear(),
+        }
+        replace_stored_plan(dir.path(), &g).await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let held = db.active().await.unwrap().pop().unwrap();
+        assert_eq!(held.lease.operation, op);
+        assert_eq!(
+            held.generation.check_local_bindings(),
+            Err(if matches!(damage, Linked) {
+                LocalBindingError::LinkedTarget
+            } else {
+                LocalBindingError::Mismatch
+            })
+        );
+        assert!(held.lease.unknown && !held.may_start());
+        assert_eq!(
+            view(&db, &g).await.tasks[0].state,
+            TaskState::Active(held.lease)
+        );
+        let catalog = db.catalog().await.unwrap();
+        assert!(catalog.busy(a.id));
+        assert!(!catalog.busy(b.id));
+        for change in [Change::Archive(a.id), Change::Remove(a.id)] {
+            assert_eq!(
+                db.change_catalog(catalog.revision, change).await,
+                Err(axiom_engine::catalog::Error::Busy)
+            );
+        }
+        assert!(!db.recover_prelaunch(RequestId::new(), op).await.unwrap());
+        assert_eq!(
+            db.observe(op, Observation::Succeeded).await,
+            Err(ScheduleError::Invalid)
+        );
+        assert_eq!(
+            drive(&db, &held, &threads, Step::Inspect).await,
+            Err(feature::Error::InvalidInput)
+        );
+        assert_eq!(
+            drive(&db, &launch, &threads, Step::Start(&root)).await,
+            Err(feature::Error::InvalidInput)
+        );
+        assert_eq!(db.worker_run(op).await.unwrap(), before);
+        assert_eq!(threads.lookups.get(), lookups);
+        assert_eq!(threads.launches.get(), usize::from(started));
+
+        // A second run still conflicts with the original worker even
+        // when its saved task no longer names any files.
+        let pending = view(&db, &overlap).await;
+        assert_eq!(
+            pending.tasks[0].state,
+            TaskState::Queued(Some(axiom_engine::scheduler::Blocked::Files))
+        );
+        assert_eq!(pending.tasks[0].attempts, 0);
+        assert!(pending.tasks[0].operation.is_none());
+        assert!(db.reserve(&Provider::local(1)).await.unwrap().is_none());
+        let next = db.reserve(&Provider::local(2)).await.unwrap().unwrap();
+        assert!(next.may_start());
+        assert_eq!(next.task.project, b.id);
+        let other = Threads::default();
+        assert_eq!(
+            drive(&db, &next, &other, Step::Start(&root)).await,
+            Ok(Observation::Running)
+        );
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let recovered = db
+            .active()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|l| l.lease.operation == next.lease.operation)
+            .unwrap();
+        assert!(!recovered.may_start());
+        assert_eq!(
+            drive(&db, &recovered, &other, Step::Inspect).await,
+            Ok(Observation::Running)
+        );
+        assert_eq!(other.launches.get(), 1);
+        assert_eq!(db.active().await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn missing_graph_or_original_task_blocks_scheduling_without_releasing_the_lease() {
+    use axiom_engine::scheduler::Error as ScheduleError;
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, _) = admitted(dir.path()).await;
+    let op = launch.lease.operation;
+    let mut missing_plan = launch.generation.clone();
+    missing_plan.workspace.as_mut().unwrap().plan = None;
+    let mut missing_task = launch.generation.clone();
+    missing_task
+        .workspace
+        .as_mut()
+        .unwrap()
+        .plan
+        .as_mut()
+        .unwrap()
+        .tasks[0]
+        .id = "replacement".to_owned().try_into().unwrap();
+    for g in [missing_plan, missing_task] {
+        replace_stored_plan(dir.path(), &g).await;
+        assert_eq!(db.active().await, Err(ScheduleError::Storage));
+        assert_eq!(db.reserve(&provider()).await, Err(ScheduleError::Storage));
+        assert_eq!(
+            db.recover_prelaunch(RequestId::new(), op).await,
+            Err(ScheduleError::Storage)
+        );
+        assert_eq!(
+            db.observe(op, Observation::Failed).await,
+            Err(ScheduleError::Storage)
+        );
+    }
+    replace_stored_plan(dir.path(), &launch.generation).await;
+    let held = db.active().await.unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].lease, launch.lease);
+    assert!(!held[0].may_start());
+}
+
+#[tokio::test]
+async fn linked_revalidation_refuses_the_route_without_revoking_existing_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    let run = launch.generation.input.run;
+    let op = launch.lease.operation;
+    drive(&db, &launch, &threads, Step::Start(&root))
+        .await
+        .unwrap();
+    threads.status.set(AgentStatus::Completed);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Ok(Observation::Succeeded)
+    );
+    let before = db.schedule(run, &provider()).await.unwrap().unwrap();
+    let saved = db.worker_run(op).await.unwrap().unwrap();
+    // A local evidence check would now fail with a Git error and revoke the pass.
+    git(&saved.repository, &["branch", "-m", "renamed"]);
+    let mut g = launch.generation.clone();
+    g.input.repositories[0].target = linked::Target::Linked(None);
+    replace_stored_plan(dir.path(), &g).await;
+    assert_eq!(
+        db.revalidate_worker(run, op).await,
+        Err(feature::Error::InvalidInput)
+    );
+    assert_eq!(
+        db.schedule(run, &provider()).await.unwrap().unwrap(),
+        before
+    );
+    assert_eq!(db.worker_run(op).await.unwrap().unwrap(), saved);
+    replace_stored_plan(dir.path(), &launch.generation).await;
+    assert_eq!(
+        db.revalidate_worker(run, op).await,
+        Err(feature::Error::Git)
+    );
 }
 
 #[tokio::test]

@@ -478,11 +478,17 @@ fn Content(
         .filter(|(r, _)| *r == run)
         .and_then(|(_, id)| plan?.tasks.iter().find(|t| t.id == *id))
         .or_else(|| plan?.tasks.first());
-    let execution = crate::pipeline::use_snapshot(run, selected.map(|t| t.id.clone()), discovery);
+    let route_error = plan.and_then(|_| g.check_local_bindings().err());
+    let execution = crate::pipeline::use_snapshot(
+        run,
+        selected.map(|t| t.id.clone()),
+        discovery,
+        route_error.is_some(),
+    );
     let data = execution.read();
     let snapshot = data.as_ref().and_then(|r| r.as_ref().ok());
     let schedule = snapshot.and_then(|s| s.schedule.as_ref());
-    let blocked = blocked || schedule.is_some();
+    let blocked = blocked || schedule.is_some() || route_error.is_some();
     rsx! {
         if stale {p {id:"plan-stale",role:"alert",class:"notice","{l.outdated}"}}
         div {class:"plan-overview",
@@ -542,7 +548,9 @@ fn Content(
         } else if matches!(g.state,State::Failed|State::Interrupted){
             p {role:"alert",class:"notice","{l.failed}"}
         } else if g.state==State::Review && let Some(p)=plan && let Some(task)=selected {
-            if matches!(p.disposition,Disposition::Automatic|Disposition::Approved) && !stale {
+            if let Some(problem) = route_error {
+                p { id:"unsupported-schedule", role:"alert", class:"notice", {language.route_error(problem)} }
+            } else if matches!(p.disposition,Disposition::Automatic|Disposition::Approved) && !stale {
                 if let Some(view)=snapshot {
                     crate::pipeline::Controls{g:g.clone(),snapshot:view.clone(),language,discovery,disabled:editing()||busy}
                 }else if let Some(Err(problem))=data.as_ref(){

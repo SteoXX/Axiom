@@ -274,7 +274,12 @@ fn Runs(
                         if plan.is_some_and(|plan| plan.state.pending()) { p { "{copy.pending}" } }
                         else { p { "{copy.no_tasks}" } }
                     } else {
-                        small { "{copy.proposed}" }
+                        if let Some(g)=plan && g.state==State::Review && let Err(problem)=g.check_local_bindings() {
+                            if entry.status==Status::Waiting {small { "{copy.proposed}" }}
+                            p { class:"notice", role:"status", {language.route_error(problem)} }
+                        } else {
+                            small { "{copy.proposed}" }
+                        }
                         div { class: "run-tasks",
                             for (i,node) in nodes.iter().enumerate() {
                                 {{

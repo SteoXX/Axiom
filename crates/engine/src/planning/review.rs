@@ -5,6 +5,7 @@ use crate::{
     catalog,
     decisions::{Action as Gate, Outcome, Policy, Question, Resolution},
     implementation::CommitId,
+    linked::EnvironmentId,
     settings::EffectiveSettings,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -211,7 +212,84 @@ impl Plan {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalBindingError {
+    LinkedTarget,
+    Mismatch,
+}
+
 impl Generation {
+    /// Display only. Never infer a destination from another task's grant
+    /// or from a catalog path.
+    pub fn saved_environments(&self, task: &Task) -> BTreeSet<EnvironmentId> {
+        if let Target::Linked(Some(id)) = task.target {
+            return BTreeSet::from([id]);
+        }
+        self.input
+            .repositories
+            .iter()
+            .filter_map(|grant| {
+                let Target::Linked(Some(id)) = grant.target else {
+                    return None;
+                };
+                (task.scopes.iter().any(|s| s.repository == grant.id)
+                    || task.checks.iter().any(|c| c.repository == grant.id))
+                .then_some(id)
+            })
+            .collect()
+    }
+
+    pub fn has_local_bindings(&self) -> bool {
+        self.check_local_bindings().is_ok()
+    }
+
+    /// Recheck the route after loading a reviewed plan. A local registration
+    /// alone cannot authorize a linked task, or vice versa.
+    pub fn check_local_bindings(&self) -> Result<(), LocalBindingError> {
+        use LocalBindingError::*;
+        let (Some(workspace), Some(plan)) = (&self.workspace, self.plan()) else {
+            return Err(Mismatch);
+        };
+        // An explicit linked destination takes priority over an identity
+        // mismatch, even when both occurred in the same saved graph.
+        if plan.tasks.iter().any(|t| t.target != Target::Local)
+            || self
+                .input
+                .repositories
+                .iter()
+                .any(|r| r.target != Target::Local)
+            || workspace
+                .registrations
+                .iter()
+                .any(|r| !matches!(r.registration.target, catalog::Target::Local(_)))
+        {
+            return Err(LinkedTarget);
+        }
+        let mut local = BTreeSet::new();
+        for r in &workspace.registrations {
+            if !local.insert(r.id) {
+                return Err(Mismatch);
+            }
+        }
+        let mut granted = BTreeSet::new();
+        for r in &self.input.repositories {
+            if r.project != self.input.project || !granted.insert(r.id) {
+                return Err(Mismatch);
+            }
+        }
+        if local != granted
+            || plan.tasks.iter().any(|task| {
+                task.project != self.input.project
+                    || task.scopes.is_empty()
+                    || task.scopes.iter().any(|s| !local.contains(&s.repository))
+                    || task.checks.iter().any(|c| !local.contains(&c.repository))
+            })
+        {
+            return Err(Mismatch);
+        }
+        Ok(())
+    }
+
     /// Read-side disclosure only. Appends also check these registrations
     /// inside the transaction that records the decision or launch.
     pub fn current_grants(&self, catalog: &catalog::Catalog) -> bool {

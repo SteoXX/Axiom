@@ -117,10 +117,25 @@ impl SqliteJournal {
         }
         if scheduling > 0 {
             for launch in self.active().await.map_err(|_| Error::Storage)? {
+                // load() checks this owner against the durable schedule. A
+                // mismatched task cannot transfer or erase the reservation.
+                let project = launch.generation.input.project;
+                let run = launch.generation.input.run;
+                if !launch.generation.has_local_bindings() {
+                    let unresolved = Active {
+                        project,
+                        run,
+                        work: Work::UnresolvedSchedule,
+                    };
+                    if !snapshot.catalog.active.contains(&unresolved) {
+                        snapshot.catalog.active.push(unresolved);
+                    }
+                    continue;
+                }
                 for scope in launch.task.scopes {
                     snapshot.catalog.active.push(Active {
-                        project: launch.task.project,
-                        run: launch.generation.input.run,
+                        project,
+                        run,
                         work: Work::Implementation(scope.repository),
                     });
                 }

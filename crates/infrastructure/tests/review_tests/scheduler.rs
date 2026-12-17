@@ -428,6 +428,109 @@ async fn race_has_one_intent_and_retries_only_known_failure_within_the_original_
 }
 
 #[tokio::test]
+async fn linked_routes_cannot_acquire_a_local_lease_even_after_reload() {
+    use axiom_engine::ids::RepositoryId;
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let approved = graph(&p, &project, &request, &["one"]).await;
+    let run = approved.input.run;
+    let id =
+        linked::EnvironmentId::try_from("11111111-1111-4111-8111-111111111111".to_owned()).unwrap();
+    let mut task = approved.clone();
+    task.workspace
+        .as_mut()
+        .unwrap()
+        .plan
+        .as_mut()
+        .unwrap()
+        .tasks[0]
+        .target = linked::Target::Linked(Some(id));
+    let mut input = approved.clone();
+    input.input.repositories[0].target = linked::Target::Linked(None);
+    let mut linked_grant = approved.clone();
+    linked_grant.input.repositories[0].target = linked::Target::Linked(Some(id));
+    let local_task = &approved.plan().unwrap().tasks[0];
+    assert!(input.saved_environments(local_task).is_empty());
+    assert_eq!(linked_grant.saved_environments(local_task), [id].into());
+    assert_eq!(
+        task.saved_environments(&task.plan().unwrap().tasks[0]),
+        [id].into()
+    );
+    let mut unrelated = linked_grant.clone();
+    unrelated.input.repositories[0].id = RepositoryId::new();
+    assert!(unrelated.saved_environments(local_task).is_empty());
+    let mut registration = approved.clone();
+    registration.workspace.as_mut().unwrap().registrations[0]
+        .registration
+        .target = Target::T3("fixture/remote".into());
+    let mut mismatch = approved.clone();
+    mismatch.workspace.as_mut().unwrap().registrations[0].id = RepositoryId::new();
+    let invalid = [task, input, linked_grant, registration, mismatch];
+    for g in &invalid {
+        assert_eq!(
+            p.journal
+                .enqueue(RequestId::new(), g, BTreeMap::new(), true)
+                .await,
+            Err(ScheduleError::Invalid)
+        );
+    }
+    assert!(
+        p.journal
+            .schedule(run, &provider())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let schedule = p
+        .journal
+        .enqueue(RequestId::new(), &approved, BTreeMap::new(), true)
+        .await
+        .unwrap();
+    drop(p);
+    // Simulate a saved snapshot from a client that did not enforce local routes.
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    for snapshot in invalid.iter().chain([&approved]) {
+        sqlx::query("UPDATE planning SET state=? WHERE run_id=? AND sequence=?")
+            .bind(serde_json::to_string(snapshot).unwrap())
+            .bind(run.to_string())
+            .bind(approved.sequence)
+            .execute(&mut db)
+            .await
+            .unwrap();
+        let reopened = SqliteJournal::open(dir.path()).await.unwrap();
+        if snapshot == &approved {
+            // The original local graph still gets its first and only grant.
+            let launch = reopened.reserve(&provider()).await.unwrap().unwrap();
+            for g in &invalid {
+                assert_eq!(
+                    schedule.launch(g, &schedule.tasks[0], launch.lease),
+                    Err(ScheduleError::Invalid)
+                );
+            }
+        } else {
+            assert!(reopened.reserve(&provider()).await.unwrap().is_none());
+            assert!(reopened.active().await.unwrap().is_empty());
+            assert!(!reopened.waiting_for_capacity(&provider()).await.unwrap());
+            let saved = view(&reopened, snapshot).await;
+            assert_eq!(saved.sequence, schedule.sequence);
+            assert_eq!(
+                saved.tasks[0].state,
+                TaskState::Queued(Some(Blocked::Capability))
+            );
+            assert_eq!(saved.tasks[0].attempts, 0);
+            assert_eq!(saved.tasks[0].operation, None);
+        }
+    }
+}
+
+#[tokio::test]
 async fn stage_approval_provider_and_catalog_are_independent_gates() {
     let dir = tempfile::tempdir().unwrap();
     let (p, a, request) = setup(dir.path()).await;

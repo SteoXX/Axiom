@@ -25,6 +25,7 @@ pub(super) fn Inspector(
         return rsx! {};
     };
 
+    let local = g.has_local_bindings();
     let mut draft = use_signal(|| task.clone());
     let mut question = use_signal(String::new);
     let mut reason = use_signal(String::new);
@@ -51,11 +52,21 @@ pub(super) fn Inspector(
             if let Some(view)=execution.as_ref() && let Some(s)=&view.schedule && let Some(t)=s.tasks.iter().find(|t|t.id==task.id) {
                 div {class:"worker-record",
                     strong {"{crate::pipeline::label(language,t.state)}"}
-                    if axiom_engine::execution::writer(&task).is_some() {
+                    for id in g.saved_environments(&task) {
+                        small {{language.pipeline().environment_id}}
+                        code {"{id}"}
+                    }
+                    if local && axiom_engine::execution::writer(&task).is_some() {
                         p {"{language.workspace().local} · T3 Code · Codex"}
                         p {"{language.model(Model::SolMedium)}"}
-                    } else {
+                    } else if local {
                         p {{language.pipeline().local_suite}}
+                    } else if let axiom_engine::scheduler::TaskState::Active(lease)=t.state {
+                        small {{language.pipeline().reserved} " · {lease.slots}"}
+                        small {{language.pipeline().operation_id}}
+                        code {"{lease.operation}"}
+                    } else if matches!(t.state, axiom_engine::scheduler::TaskState::Queued(_)) && t.attempts==0 {
+                        small {{language.workspace().proposed}}
                     }
                     if t.operation.is_some() && t.operation==view.operation && let Some(record)=&view.integration {
                         if let axiom_infrastructure::integration::Phase::Conflict{repository,left,right}=&record.phase {
@@ -111,7 +122,7 @@ pub(super) fn Inspector(
                         }
                     }
                 }
-            } else {
+            } else if local {
                 div {
                     strong {"{l.projected}"}
                     if task.scopes.iter().all(|scope|scope.write.is_empty()) {

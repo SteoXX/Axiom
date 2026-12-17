@@ -9,8 +9,8 @@ use axiom_engine::{
     feature::{Error, Feature, Journal, Phase, Run, Worktrees},
     ids::{RequestId, RunId},
     implementation::{CandidateOps, Stage, candidate_is_current},
-    planning::{Error as PlanError, Generation, Journal as PlanJournal, Task},
-    scheduler::{Error as ScheduleError, Launch, Observation, OperationId},
+    planning::{Error as PlanError, Generation, Task},
+    scheduler::{Error as ScheduleError, Launch, Observation, OperationId, TaskState},
 };
 use std::path::Path;
 
@@ -38,7 +38,26 @@ impl SqliteJournal {
     /// Refresh terminal evidence without contacting the provider. Preserve
     /// the original result, but never restore a stale grant automatically.
     pub async fn revalidate_worker(&self, id: RunId, op: OperationId) -> Result<bool, Error> {
-        let result = self.verify_worker_evidence(id, op).await;
+        let (schedule, g) = {
+            let mut db = self.pool.acquire().await.map_err(|_| Error::Storage)?;
+            crate::scheduler::load(&mut db, id)
+                .await
+                .map_err(journal_error)?
+                .ok_or(Error::Stale)?
+        };
+        // A route refusal says nothing about the evidence. Keep the saved
+        // outcome untouched and do not inspect a local checkout.
+        if !g.has_local_bindings() {
+            return Err(Error::InvalidInput);
+        }
+        if !schedule
+            .tasks
+            .iter()
+            .any(|t| t.operation == Some(op) && t.state == TaskState::Succeeded)
+        {
+            return Err(Error::Stale);
+        }
+        let result = self.verify_worker_evidence(&g, op).await;
         if !matches!(result, Ok(true)) {
             // A missing base or unreadable checkout is no longer evidence of a
             // pass. Keep the specific diagnostic once the revocation commits.
@@ -49,26 +68,16 @@ impl SqliteJournal {
         result
     }
 
-    async fn verify_worker_evidence(&self, id: RunId, op: OperationId) -> Result<bool, Error> {
-        let g = self
-            .generation(id)
-            .await
-            .map_err(|error| match error {
-                PlanError::Stale => Error::Stale,
-                PlanError::Storage => Error::Storage,
-                PlanError::Provider(e) => Error::Provider(e),
-                PlanError::Invalid(_) => Error::InvalidInput,
-                PlanError::Limit => Error::Provider(ProviderError::Limit),
-            })?
-            .ok_or(Error::Stale)?;
+    async fn verify_worker_evidence(&self, g: &Generation, op: OperationId) -> Result<bool, Error> {
+        let id = g.input.run;
         let valid = if let Some(record) = self.integration(op).await? {
-            graph::verify(self, &g, &record).await?
+            graph::verify(self, g, &record).await?
         } else {
-            let (task, _) = execution::local_writer(&g).ok_or(Error::Stale)?;
+            let (task, _) = execution::local_writer(g).ok_or(Error::Stale)?;
             let run = self.worker_run(op).await?.ok_or(Error::Stale)?;
             let work = run.implementation.as_ref().ok_or(Error::Stale)?;
             work.stage == Stage::Passed
-                && match check_base(&g, task, &run).await {
+                && match check_base(g, task, &run).await {
                     Ok(()) => candidate_is_current(&Git, &run).await,
                     Err(Error::InvalidCandidate) => false,
                     Err(error) => return Err(error),
@@ -82,7 +91,7 @@ impl SqliteJournal {
         // A catalog edit can retire a command without moving a Git ref.
         // Check the planning grants and operation in one read snapshot.
         let mut tx = self.pool.begin().await.map_err(|_| Error::Storage)?;
-        crate::planning::guard(&mut tx, &g)
+        crate::planning::guard(&mut tx, g)
             .await
             .map_err(|error| match error {
                 PlanError::Stale => Error::Stale,
@@ -244,6 +253,9 @@ pub async fn drive(
         .into_iter()
         .find(|l| l.lease.operation == launch.lease.operation)
         .ok_or(Error::Stale)?;
+    if !saved.generation.has_local_bindings() {
+        return Err(Error::InvalidInput);
+    }
     if saved.generation != launch.generation
         || saved.task != launch.task
         || saved.requirements != launch.requirements
