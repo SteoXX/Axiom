@@ -9,9 +9,20 @@ use axiom_engine::{
 };
 use axiom_infrastructure::{
     Git,
-    parallel::{WriterGit, check_next, compose, current, materialize, pin, test},
+    parallel::{WriterGit, check_next, compose, current, materialize, pin},
 };
 use std::{fs, path::Path, process::Command};
+
+async fn test(suite: &mut Suite, pins: &Pins, items: &[Contribution]) -> Result<(), Failure> {
+    if suite.commands.is_empty() {
+        return Err(Error::InvalidInput.into());
+    }
+    materialize(suite, pins, items).await?;
+    while suite.evidence.len() < suite.commands.len() {
+        check_next(suite, pins, items).await?;
+    }
+    Ok(())
+}
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")

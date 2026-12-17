@@ -53,14 +53,7 @@ impl OwnedChild {
             .ok_or(Error::Uncertain)?;
         let status = self.0.wait().await.map_err(|_| Error::Uncertain)?;
         #[cfg(unix)]
-        {
-            use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
-            // waitpid cannot reap a grandchild reparented elsewhere. Probe
-            // with signal 0 only: the group ID might already have been reused.
-            if killpg(Pid::from_raw(group), None) != Err(Errno::ESRCH) {
-                return Err(Error::Uncertain);
-            }
-        }
+        group_exit(group).await?;
         Ok(status)
     }
 
@@ -80,13 +73,33 @@ impl OwnedChild {
             return Err(Error::Uncertain);
         }
         let kill = self.0.start_kill();
-        confirm_stop(kill, self.0.wait()).await
+        confirm_stop(kill, self.wait_for_check()).await
+    }
+}
+
+/// waitpid does not own reparented helpers. Allow a short interval for
+/// reaping after shutdown. Signal zero never kills a reused process group.
+#[cfg(unix)]
+async fn group_exit(group: i32) -> Result<(), Error> {
+    use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
+    let probe = || killpg(Pid::from_raw(group), None);
+    for delay in [10, 25, 50, 100, 200] {
+        match probe() {
+            Err(Errno::ESRCH) => return Ok(()),
+            Ok(()) => tokio::time::sleep(Duration::from_millis(delay)).await,
+            Err(_) => return Err(Error::Uncertain),
+        }
+    }
+    if probe() == Err(Errno::ESRCH) {
+        Ok(())
+    } else {
+        Err(Error::Uncertain)
     }
 }
 
 async fn confirm_stop(
     kill: std::io::Result<()>,
-    wait: impl Future<Output = std::io::Result<ExitStatus>>,
+    wait: impl Future<Output = Result<ExitStatus, Error>>,
 ) -> Result<(), Error> {
     match (kill, timeout(Duration::from_secs(1), wait).await) {
         (Ok(()), Ok(Ok(_))) => Ok(()),
@@ -488,10 +501,23 @@ mod tests {
             Err(Error::Uncertain)
         );
         assert_eq!(
-            confirm_stop(Ok(()), ready(Err(std::io::Error::other("wait failed")))).await,
+            confirm_stop(Ok(()), ready(Err(Error::Uncertain))).await,
             Err(Error::Uncertain)
         );
         assert_eq!(confirm_stop(Ok(()), pending()).await, Err(Error::Uncertain));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_cannot_confirm_a_reaped_leader_with_a_remaining_group() {
+        // Simulate an acknowledged kill and a reaped leader. The test's own
+        // live group makes the signal-zero observation deterministic.
+        let group = nix::unistd::getpgrp().as_raw();
+        let reaped = async {
+            group_exit(group).await?;
+            Ok(ExitStatus::default())
+        };
+        assert_eq!(confirm_stop(Ok(()), reaped).await, Err(Error::Uncertain));
     }
 
     #[tokio::test]

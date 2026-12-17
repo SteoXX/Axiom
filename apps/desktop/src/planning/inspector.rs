@@ -114,9 +114,15 @@ pub(super) fn Inspector(
             } else {
                 div {
                     strong {"{l.projected}"}
-                    p {"{language.workspace().local} · T3 Code · Codex"}
-                    p {"{language.model(Model::SolMedium)}"}
-                    small {"{l.billing}"}
+                    if task.scopes.iter().all(|scope|scope.write.is_empty()) {
+                        p {{language.pipeline().local_suite}}
+                    } else if axiom_engine::execution::writer(&task).is_some(){
+                        p {"{language.workspace().local} · T3 Code · Codex"}
+                        p {"{language.model(Model::SolMedium)}"}
+                        small {"{l.billing}"}
+                    } else {
+                        small {{language.pipeline().adapter}}
+                    }
                 }
             }
             if editing(){

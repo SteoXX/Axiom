@@ -278,17 +278,6 @@ pub async fn check_next(
     Ok(())
 }
 
-pub async fn test(suite: &mut Suite, pins: &Pins, items: &[Contribution]) -> Result<(), Failure> {
-    if suite.commands.is_empty() {
-        return Err(Error::InvalidInput.into());
-    }
-    materialize(suite, pins, items).await?;
-    while suite.evidence.len() < suite.commands.len() {
-        check_next(suite, pins, items).await?;
-    }
-    Ok(())
-}
-
 /// Run the existing local feature protocol at its committed prerequisite tip.
 /// Its original registration is still pinned separately from this task base.
 pub struct WriterGit<'a>(pub &'a Suite, pub RepositoryId);
