@@ -171,6 +171,24 @@ async fn drive(
     Err(Error::Timeout)
 }
 
+// A discovery result received in another tab needs one local inspection
+// on return. Ordinary navigation must preserve unsent answers.
+#[derive(Default)]
+struct Hydration {
+    pending: bool,
+}
+
+impl Hydration {
+    fn on_discovery(&mut self, selected: WorkspaceView) -> bool {
+        self.pending = true;
+        self.on_entry(selected)
+    }
+
+    fn on_entry(&mut self, selected: WorkspaceView) -> bool {
+        selected == WorkspaceView::Clarification && std::mem::take(&mut self.pending)
+    }
+}
+
 #[component]
 pub fn Canvas(language: Language) -> Element {
     let discovery = use_resource(|| async { T3.local().await });
@@ -186,8 +204,9 @@ pub fn Canvas(language: Language) -> Element {
         answer.write().reset();
         begin(view, selected, targets, discovery, Action::Inspect);
     };
+    let mut hydration = use_signal(Hydration::default);
     use_effect(move || {
-        if discovery.read().is_some() && *selected.peek() == WorkspaceView::Clarification {
+        if discovery.read().is_some() && hydration.write().on_discovery(*selected.peek()) {
             inspect();
         }
     });
@@ -213,6 +232,9 @@ pub fn Canvas(language: Language) -> Element {
         }
         targets.write().show_linked(next == WorkspaceView::Linked);
         selected.set(next);
+        if hydration.write().on_entry(next) {
+            inspect();
+        }
     };
     let implement = language.implementation_messages().tab;
     let tabs = rsx! {
@@ -350,6 +372,19 @@ pub fn Canvas(language: Language) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_while_implementing_hydrates_local_once_on_return() {
+        use WorkspaceView::*;
+        let mut hydration = Hydration::default();
+        assert!(!hydration.on_discovery(Implementation));
+        assert!(!hydration.on_entry(Linked));
+        assert!(hydration.on_entry(Clarification));
+        assert!(!hydration.on_entry(Implementation));
+        assert!(!hydration.on_entry(Clarification));
+        assert!(hydration.on_discovery(Clarification));
+        assert!(!hydration.on_entry(Clarification));
+    }
 
     #[test]
     fn leaving_the_local_editor_preserves_only_the_current_revision() {
