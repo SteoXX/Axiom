@@ -10,7 +10,7 @@ axiom-engine = { path = "../engine" }
 process-wrap = { version = "11.1.0", features = ["tokio1"] }
 semver = "1.0.28"
 serde_json = "1.0.157"
-tokio = { version = "1.54.2", features = ["io-util", "macros", "process", "rt", "time"] }
+tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "process", "rt", "time"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
