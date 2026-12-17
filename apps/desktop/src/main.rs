@@ -33,6 +33,9 @@ fn main() {
         .with_window(window)
         .with_menu(None)
         .with_background_color((16, 17, 19, 255));
+    if smoke_enabled() {
+        eprintln!("AXIOM_SMOKE_STAGE launch");
+    }
     launch::launch_virtual_dom(dom, config);
 }
 
@@ -70,16 +73,29 @@ fn profile_path() -> Option<PathBuf> {
         .or_else(|| dirs::data_local_dir().map(|dir| dir.join("Axiom")))
 }
 
+fn smoke_enabled() -> bool {
+    env::var_os("AXIOM_DESKTOP_SMOKE").is_some_and(|value| value == "1")
+}
+
 // Query the real WebView for the workspace heading before closing its window.
 async fn smoke_test_heading(_: Event<MountedData>) {
-    if !env::var_os("AXIOM_DESKTOP_SMOKE").is_some_and(|value| value == "1") {
+    if !smoke_enabled() {
         return;
     }
-
-    match document::eval(include_str!("smoke.js"))
-        .join::<String>()
-        .await
-    {
+    eprintln!("AXIOM_SMOKE_STAGE mounted");
+    let mut smoke = document::eval(include_str!("smoke.js"));
+    let result = smoke.join::<String>();
+    tokio::pin!(result);
+    let outcome = loop {
+        tokio::select! {
+            done = &mut result => break done,
+            phase = smoke.recv::<String>() => match phase {
+                Ok(name) => eprintln!("AXIOM_SMOKE_STAGE {name}"),
+                Err(_) => break result.await,
+            }
+        }
+    };
+    match outcome {
         Ok(details) if details.starts_with("SMOKE_ERROR ") => eprintln!("{details}"),
         Ok(details) => {
             println!(

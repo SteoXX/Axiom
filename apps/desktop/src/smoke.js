@@ -7,29 +7,55 @@ if (!heading || !languageButton || !["en", "it"].includes(initialLanguage)) {
     throw new Error("Unlocalized empty workspace or missing language control");
 }
 
-async function verifyMetadata(language) {
-    // The Rust effect updates document metadata after the shell renders.
-    for (let attempt = 0; attempt < 40; attempt++) {
-        if (shell.lang === language && document.documentElement.lang === language && document.title === "Axiom") {
-            return;
-        }
-        await new Promise(resolve => setTimeout(resolve, 50));
+// A background WebView can coalesce each short timer into a long wait.
+// Subscribe only while a condition is pending and keep a fixed deadline.
+async function until(read, error, timeout = 3000) {
+    const current = read();
+    if (current) return current;
+    let observer, timer;
+    try {
+        return await new Promise((resolve, reject) => {
+            observer = new MutationObserver(() => {
+                try {
+                    const value = read();
+                    if (value) resolve(value);
+                } catch (cause) {
+                    reject(cause);
+                }
+            });
+            observer.observe(document.documentElement, {
+                attributes: true, childList: true, characterData: true, subtree: true
+            });
+            timer = setTimeout(() => reject(new Error(error())), timeout);
+        });
+    } finally {
+        observer?.disconnect();
+        clearTimeout(timer);
     }
-    throw new Error(`Expected Axiom in ${language}. Got ${document.title}, html=${document.documentElement.lang}, main=${shell.lang}`);
 }
 
-async function verifySetup(language) {
+function verifyMetadata(language) {
+    return until(
+        () => shell.lang === language && document.documentElement.lang === language && document.title === "Axiom",
+        () => `Expected Axiom in ${language}. Got ${document.title}, html=${document.documentElement.lang}, main=${shell.lang}`,
+        2000
+    );
+}
+
+function verifySetup(language) {
     const expected = language === "it" ? "riavvia Axiom" : "restart Axiom";
-    for (let attempt = 0; attempt < 60; attempt++) {
+    return until(() => {
         const setup = shell.querySelector("#t3-setup");
-        if (setup?.textContent.includes(expected) && setup.textContent.includes("AXIOM_T3_PATH") && setup.getBoundingClientRect().height > 0) {
-            return;
-        }
-        await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    throw new Error("Missing localized T3 setup guidance");
+        return setup?.textContent.includes(expected) && setup.textContent.includes("AXIOM_T3_PATH")
+            && setup.getBoundingClientRect().height > 0;
+    }, () => "Missing localized T3 setup guidance");
 }
 
+function waitFor(selector) {
+    return until(() => shell.querySelector(selector), () => `Missing desktop element ${selector}`);
+}
+
+dioxus.send("workspace " + document.visibilityState);
 await verifyMetadata(initialLanguage);
 await verifySetup(initialLanguage);
 const { width, height } = heading.getBoundingClientRect();
@@ -42,17 +68,10 @@ const nextLanguage = initialLanguage === "en" ? "it" : "en";
 languageButton.click();
 await verifyMetadata(nextLanguage);
 await verifySetup(nextLanguage);
-async function waitFor(selector) {
-    for (let attempt = 0; attempt < 60; attempt++) {
-        const element = shell.querySelector(selector);
-        if (element) return element;
-        await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    throw new Error(`Missing desktop element ${selector}`);
-}
 
 // Exercise the real implementation form after offline recovery. A complete
 // draft still cannot start a task when the CLI is missing.
+dioxus.send("implementation");
 (await waitFor("#implementation:enabled")).click();
 await waitFor("#implementation-heading");
 const repositoryPath = navigator.userAgent.includes("Windows") ? "C:\\Axiom Smoke\\fixture" : "/tmp/axiom-smoke-fixture";
@@ -87,6 +106,7 @@ for (const language of [nextLanguage, initialLanguage]) {
 
 // The project catalog is available without a provider. Preserve input and
 // localized actions across a language switch, including the confirmation step.
+dioxus.send("projects");
 (await waitFor("#projects:enabled")).click();
 const input = await waitFor("#catalog-name:enabled");
 input.value = "Città di prova";
@@ -159,6 +179,7 @@ await waitFor("#catalog-new[aria-pressed=true]:enabled");
 
 // Only the visible question owns the draft. Changing language keeps it,
 // while switching questions must detach both the text and the submit action.
+dioxus.send("inbox");
 (await waitFor("#inbox:enabled")).click();
 const answer = await waitFor("#decision-answer:enabled");
 answer.value = "Only for question one";
@@ -199,6 +220,7 @@ if (shell.querySelectorAll(".inbox-item").length !== 1 ||
 }
 
 // Linked mode stays selected on failure and exposes no local action.
+dioxus.send("linked");
 (await waitFor("#linked:enabled")).click();
 (await waitFor("#check-links")).click();
 await waitFor(".links .notice");
@@ -242,6 +264,7 @@ for (const index of [3, 4]) {
     (await waitFor("#catalog-save:enabled")).click();
     await waitFor("#catalog-name:enabled");
 }
+dioxus.send("drafts");
 (await waitFor("#new-request:enabled")).click();
 await waitFor(`[data-draft="${projectId(4)}"]`);
 await enter("#request-brief", "Draft 4");
@@ -262,6 +285,7 @@ if (shell.querySelector("#request-brief").value !== "Draft 4" ||
     !shell.querySelector(".request-repo input").checked) {
     throw new Error("Project lost its request fields or repositories");
 }
+dioxus.send("runs");
 (await waitFor("#runs:enabled")).click();
 for (const index of [4, 3]) {
     if (index === 3) await switchTo(3, "dashboard");
@@ -285,6 +309,7 @@ await waitFor('[data-legacy-task="step-1"]');
 if (shell.querySelector("#approve-plan,#continue-plan,#edit-task")) {
     throw new Error("A legacy proposal was granted review permissions");
 }
+dioxus.send("overview");
 (await waitFor("#overview:enabled")).click();
 await waitFor(".workspace-repo");
 for (const index of [4, 3]) {
