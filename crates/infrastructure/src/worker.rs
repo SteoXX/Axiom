@@ -1,0 +1,210 @@
+//! The schedule owns capacity. These rows own only the external effects of
+//! one attempt. Reusing the standalone feature history would count it twice.
+use crate::{Git, SqliteJournal, git};
+use axiom_engine::{
+    catalog::Target,
+    execution::{self, permitted_files},
+    feature::{Error, Feature, FeatureThreads, Journal, Phase, Run},
+    implementation::Stage,
+    scheduler::{Launch, Observation, OperationId},
+};
+use std::path::Path;
+
+struct Attempt<'a> {
+    db: &'a SqliteJournal,
+    launch: &'a Launch,
+}
+
+impl SqliteJournal {
+    pub async fn worker_run(&self, operation: OperationId) -> Result<Option<Run>, Error> {
+        let row: Option<(i64,String)> = sqlx::query_as(
+            "SELECT revision,state FROM worker_steps WHERE operation=? ORDER BY revision DESC LIMIT 1")
+            .bind(operation.to_string()).fetch_optional(&self.0).await.map_err(|_| Error::Storage)?;
+        tokio::task::spawn_blocking(move || {
+            row.map(|(revision, state)| {
+                let run: Run = serde_json::from_str(&state).map_err(|_| Error::Storage)?;
+                if run.revision != revision {
+                    return Err(Error::Storage);
+                }
+                Ok(run)
+            })
+            .transpose()
+        })
+        .await
+        .map_err(|_| Error::Storage)?
+    }
+}
+
+async fn check_base(launch: &Launch, run: &Run) -> Result<(), Error> {
+    let (task, repo) = execution::local_writer(&launch.generation).ok_or(Error::Stale)?;
+    if task != &launch.task || repo.target != Target::Local(run.repository.clone()) {
+        return Err(Error::Stale);
+    }
+    let base = git::line(
+        &run.repository,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("refs/heads/{}^{{commit}}", repo.base),
+        ],
+    )
+    .await?;
+    if base != run.base {
+        return Err(Error::InvalidCandidate);
+    }
+    Ok(())
+}
+
+impl Journal for Attempt<'_> {
+    async fn current(&self) -> Result<Option<Run>, Error> {
+        self.db.worker_run(self.launch.lease.operation).await
+    }
+
+    async fn append(&self, next: &Run) -> Result<(), Error> {
+        let stage = next
+            .implementation
+            .as_ref()
+            .ok_or(Error::InvalidInput)?
+            .stage;
+        let intent = matches!(
+            next.phase,
+            Phase::Preparing | Phase::Registering | Phase::Launching
+        ) || matches!(stage, Stage::Committing | Stage::Testing);
+        if intent {
+            check_base(self.launch, next).await?;
+        }
+        if stage == Stage::Testing {
+            let files = &next
+                .implementation
+                .as_ref()
+                .and_then(|i| i.candidate.as_ref())
+                .ok_or(Error::InvalidCandidate)?
+                .files;
+            if !permitted_files(&self.launch.task.scopes[0].write, files) {
+                return Err(Error::InvalidCandidate);
+            }
+        }
+        let snapshot = next.clone();
+        let data = tokio::task::spawn_blocking(move || serde_json::to_string(&snapshot))
+            .await
+            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Storage)?;
+        let result=sqlx::query(
+            "INSERT INTO worker_steps(operation,revision,state)
+             SELECT ?1,?2,?3 FROM active_leases
+             WHERE operation=?1 AND run_id=?4 AND (?5=0 OR cancel_requested=0)
+             AND ?2=1+(SELECT coalesce(max(revision),0) FROM worker_steps WHERE operation=?1)
+             AND (?2=1 OR EXISTS(SELECT 1 FROM worker_steps WHERE operation=?1 AND revision=?2-1 AND json_extract(state,'$.id')=?6))")
+            .bind(self.launch.lease.operation.to_string()).bind(next.revision).bind(data)
+            .bind(self.launch.generation.input.run.to_string()).bind(intent).bind(next.id.to_string())
+            .execute(&self.db.0).await.map_err(|_| Error::Storage)?;
+        if result.rows_affected() != 1 {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+}
+
+/// One transition for a headless client. Only the owner of the newly returned
+/// grant may call Start. Other clients can inspect the original operation.
+pub enum Step<'a> {
+    Start(&'a Path),
+    Inspect,
+}
+
+pub async fn drive(
+    db: &SqliteJournal,
+    launch: &Launch,
+    threads: impl FeatureThreads,
+    step: Step<'_>,
+) -> Result<Observation, Error> {
+    // Never let a stale client substitute a command, a different registration
+    // or a changed graph under an otherwise valid lease.
+    let saved = db
+        .active()
+        .await
+        .map_err(|_| Error::Storage)?
+        .into_iter()
+        .find(|l| l.lease.operation == launch.lease.operation)
+        .ok_or(Error::Stale)?;
+    if saved.generation != launch.generation
+        || saved.task != launch.task
+        || saved.requirements != launch.requirements
+    {
+        return Err(Error::Stale);
+    }
+    let launch = &saved;
+    let worker = Feature {
+        journal: Attempt { db, launch },
+        git: Git,
+        threads,
+    };
+    // Cancel and launch intents serialize in the same database. Once
+    // cancellation wins, a worker without a launch intent cannot obtain one.
+    if launch.lease.cancel_requested
+        && worker.journal.current().await?.is_none_or(|r| {
+            matches!(
+                r.phase,
+                Phase::Preparing
+                    | Phase::Prepared
+                    | Phase::Registering
+                    | Phase::Registered
+                    | Phase::Collision
+                    | Phase::Rejected
+            )
+        })
+    {
+        db.observe(launch.lease.operation, Observation::Cancelled)
+            .await
+            .map_err(|_| Error::Stale)?;
+        return Ok(Observation::Cancelled);
+    }
+    let observed = match step {
+        Step::Start(root) => {
+            if worker.journal.current().await?.is_some() {
+                return Err(Error::Stale);
+            }
+            match execution::start(&worker, launch, root).await {
+                Ok(_) => Observation::Running,
+                Err(Error::Stale | Error::Storage) => Observation::Unknown,
+                Err(_) => match worker.journal.current().await?.map(|r| r.phase) {
+                    Some(Phase::Launching | Phase::Bound | Phase::Registering) => {
+                        Observation::Unknown
+                    }
+                    _ => Observation::Failed,
+                },
+            }
+        }
+        Step::Inspect => match execution::follow(&worker, launch.lease.cancel_requested).await {
+            Ok(Observation::Succeeded) => {
+                let run = worker.journal.current().await?.ok_or(Error::Uncertain)?;
+                if check_base(launch, &run).await.is_ok() {
+                    Observation::Succeeded
+                } else {
+                    Observation::Failed
+                }
+            }
+            Ok(outcome) => outcome,
+            Err(
+                Error::InvalidCandidate | Error::NoChanges | Error::TestUnavailable | Error::Git,
+            ) if worker.journal.current().await?.is_some_and(|r| {
+                r.completed()
+                    && r.implementation
+                        .is_some_and(|i| !matches!(i.stage, Stage::Testing | Stage::Committing))
+            }) =>
+            {
+                Observation::Failed
+            }
+            Err(_) => Observation::Unknown,
+        },
+    };
+    if !matches!(observed, Observation::Unknown if launch.lease.unknown)
+        && !matches!(observed, Observation::Running if !launch.lease.unknown)
+    {
+        db.observe(launch.lease.operation, observed)
+            .await
+            .map_err(|_| Error::Stale)?;
+    }
+    Ok(observed)
+}

@@ -1,0 +1,273 @@
+//! Run the local worker against a disposable Git repository and deterministic
+//! T3 observations. These tests use no provider credentials or network.
+use super::{scheduler::provider, *};
+use axiom_engine::{
+    clarification::ProjectId,
+    feature::{self, AgentStatus, FeatureThreads, Phase, Run},
+    implementation::Stage,
+    scheduler::{Control, Launch, Observation, TaskState},
+};
+use axiom_infrastructure::worker::{Step, drive};
+use std::{cell::RefCell, fs, path::PathBuf, process::Command};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+async fn admitted(dir: &Path) -> (SqliteJournal, Launch, PathBuf) {
+    let (p, a, request) = setup(dir).await;
+    let repo = &a.repositories[0];
+    let Target::Local(source) = &repo.registration.target else {
+        unreachable!()
+    };
+    git(source, &["commit", "--allow-empty", "-m", "base"]);
+    fs::write(source.join("private"), "do not copy").unwrap();
+    let mut registration = repo.registration.clone();
+    registration.checks = vec!["git diff --exit-code".into()];
+    let project = p
+        .journal
+        .change_catalog(2, Change::Update(a.id, repo.id, registration))
+        .await
+        .unwrap()
+        .projects
+        .remove(0);
+    let settings = p.journal.settings(a.id).await.unwrap().effective().unwrap();
+    let g = p
+        .request(&project, request, Model::SolMedium, settings)
+        .await
+        .unwrap();
+    let mut work = task(&g, "src", &[]);
+    work.checks[0].command = "git diff --exit-code".into();
+    let approved = propose(&p, &g, vec![work], &[]).await;
+    p.journal
+        .enqueue(&approved, Default::default(), false)
+        .await
+        .unwrap();
+    let launch = p.journal.reserve(&provider()).await.unwrap().unwrap();
+    let root = axiom_infrastructure::worktree_root(dir).await.unwrap();
+    (p.journal, launch, root)
+}
+
+struct Threads {
+    path: RefCell<Option<PathBuf>>,
+    status: Cell<AgentStatus>,
+    lose_receipt: bool,
+    file: &'static str,
+}
+
+impl Default for Threads {
+    fn default() -> Self {
+        Self {
+            path: Default::default(),
+            status: Cell::new(AgentStatus::Running),
+            lose_receipt: false,
+            file: "src/change.txt",
+        }
+    }
+}
+
+impl FeatureThreads for &Threads {
+    async fn register(&self, run: &Run) -> Result<ProjectId, ProviderError> {
+        assert_eq!(run.phase, Phase::Registering);
+        ProjectId::parse("01111111-2222-4333-a444-555555555555")
+    }
+
+    async fn launch(&self, run: &Run, brief: &str) -> Result<feature::Binding, ProviderError> {
+        assert_eq!(run.phase, Phase::Launching);
+        assert!(
+            self.path.replace(Some(run.path.clone())).is_none(),
+            "second worker launch"
+        );
+        assert!(brief.contains("Implement src") && brief.contains("Filter by date"));
+        assert!(!brief.contains("git diff --exit-code"));
+        assert!(!run.path.join("private").exists());
+        assert_eq!(git(&run.path, &["rev-parse", "HEAD"]), run.base);
+        let path = run.path.join(self.file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "synthetic change").unwrap();
+        if self.lose_receipt {
+            return Err(ProviderError::Timeout);
+        }
+        Ok(self.find(run).await?.unwrap())
+    }
+
+    async fn find(&self, run: &Run) -> Result<Option<feature::Binding>, ProviderError> {
+        assert_eq!(self.path.borrow().as_ref(), Some(&run.path));
+        let turn = binding();
+        Ok(Some(feature::Binding {
+            project: run.project.unwrap(),
+            thread: turn.thread,
+            turn: turn.turn,
+            status: self.status.get(),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads {
+        lose_receipt: true,
+        ..Default::default()
+    };
+    let operation = launch.lease.operation;
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Ok(Observation::Unknown)
+    );
+    let pending = db.worker_run(operation).await.unwrap().unwrap();
+    assert_eq!(pending.phase, Phase::Launching);
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    let held = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(held.lease.operation, operation);
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Start(&root)).await,
+        Err(feature::Error::Stale)
+    );
+    threads.status.set(AgentStatus::Completed);
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Inspect).await,
+        Ok(Observation::Succeeded)
+    );
+    let saved = db.worker_run(operation).await.unwrap().unwrap();
+    assert_eq!(saved.id, pending.id);
+    let work = saved.implementation.as_ref().unwrap();
+    assert_eq!(work.stage, Stage::Passed);
+    let candidate = work.candidate.as_ref().unwrap();
+    assert_eq!(candidate.files, ["src/change.txt"]);
+    let evidence = work.evidence.as_ref().unwrap();
+    assert_eq!(evidence.exit, Some(0));
+    assert_eq!(evidence.directory, saved.check_path());
+    for path in [&saved.path, &evidence.directory] {
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), candidate.sha.as_str());
+        assert_eq!(git(path, &["rev-parse", "HEAD^"]), pending.base);
+    }
+    assert_eq!(git(&saved.repository, &["rev-parse", "HEAD"]), pending.base);
+    assert_eq!(
+        fs::read_to_string(saved.repository.join("private")).unwrap(),
+        "do not copy"
+    );
+    assert!(db.active().await.unwrap().is_empty());
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn out_of_scope_file_never_gets_a_check_or_passing_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads {
+        file: "src-other/change.txt",
+        ..Default::default()
+    };
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Ok(Observation::Running)
+    );
+    threads.status.set(AgentStatus::Completed);
+    let active = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(
+        drive(&db, &active, &threads, Step::Inspect).await,
+        Ok(Observation::Failed)
+    );
+    let saved = db
+        .worker_run(launch.lease.operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.implementation.as_ref().unwrap().evidence.is_none());
+    assert!(!saved.check_path().exists());
+    assert!(!saved.repository.join(threads.file).exists());
+    assert!(db.active().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn active_cancel_keeps_the_lease_and_changes_until_the_original_thread_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Ok(Observation::Running)
+    );
+    let run = launch.generation.input.run;
+    let s = db.schedule(run, &provider()).await.unwrap().unwrap();
+    db.control(&s, Control::Cancel).await.unwrap();
+    let active = db.active().await.unwrap().pop().unwrap();
+    assert!(active.lease.cancel_requested);
+    assert_eq!(
+        drive(&db, &active, &threads, Step::Inspect).await,
+        Ok(Observation::Running)
+    );
+    assert_eq!(db.active().await.unwrap().len(), 1);
+    threads.status.set(AgentStatus::Interrupted);
+    assert_eq!(
+        drive(&db, &active, &threads, Step::Inspect).await,
+        Ok(Observation::Cancelled)
+    );
+    assert!(db.active().await.unwrap().is_empty());
+    assert_eq!(
+        db.schedule(run, &provider()).await.unwrap().unwrap().tasks[0].state,
+        TaskState::Cancelled
+    );
+    let saved = db
+        .worker_run(launch.lease.operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.implementation.as_ref().unwrap().candidate.is_none());
+    assert_eq!(
+        fs::read_to_string(saved.path.join(threads.file)).unwrap(),
+        "synthetic change"
+    );
+}
+
+#[tokio::test]
+async fn stale_payload_and_prelaunch_cancellation_cannot_start_a_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    let mut changed = launch.clone();
+    changed.generation.input.brief = "substitute".into();
+    assert_eq!(
+        drive(&db, &changed, &threads, Step::Start(&root)).await,
+        Err(feature::Error::Stale)
+    );
+    let s = db
+        .schedule(launch.generation.input.run, &provider())
+        .await
+        .unwrap()
+        .unwrap();
+    db.control(&s, Control::Cancel).await.unwrap();
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Ok(Observation::Cancelled)
+    );
+    assert!(db.active().await.unwrap().is_empty());
+    assert!(threads.path.borrow().is_none());
+}

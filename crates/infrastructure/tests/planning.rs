@@ -389,6 +389,8 @@ async fn native_recheck_cannot_observe_a_replacement_or_revive_a_stale_prompt() 
 }
 
 mod review_tests {
+    mod scheduler;
+    mod worker;
     use super::*;
     use axiom_engine::{
         catalog::{Change, Project, Registration, Target},

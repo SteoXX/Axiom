@@ -8,6 +8,7 @@ use axiom_engine::{
 pub(super) fn Inspector(
     language: Language,
     task: Task,
+    execution: Option<crate::pipeline::Snapshot>,
     g: Generation,
     mut editing: Signal<bool>,
     disabled: bool,
@@ -47,11 +48,36 @@ pub(super) fn Inspector(
                     } else {small {"{l.pending}"}}
                 }
             }
-            div {
-                strong {"{l.projected}"}
-                p {"{language.workspace().local} · T3 Code · Codex"}
-                p {"{language.model(g.model)}"}
-                small {"{l.billing}"}
+            if let Some(view)=execution.as_ref() && let Some(s)=&view.schedule && let Some(t)=s.tasks.iter().find(|t|t.id==task.id) {
+                div {class:"worker-record",
+                    strong {"{crate::pipeline::label(language,t.state)}"}
+                    p {"{language.workspace().local} · T3 Code · Codex"}
+                    p {"{language.model(Model::SolMedium)}"}
+                    if t.operation.is_some() && t.operation==view.operation && let Some(run)=&view.worker {
+                        code {"{run.branch}"}
+                        small {"{language.implementation_messages().base_revision}"}
+                        code {"{run.base}"}
+                        if let Some(b)=&run.binding {small {"{language.implementation_messages().thread} · " {b.thread.to_string().chars().take(12).collect::<String>()}}}
+                        if let Some(i)=&run.implementation {
+                            if let Some(c)=&i.candidate {
+                                small {"{language.implementation_messages().candidate}"}
+                                code {"{c.sha}"}
+                                details {summary {"{language.implementation_messages().diff} · {c.files.len()}"} pre {tabindex:"0","{c.diff}"}}
+                            }
+                            if let Some(e)=&i.evidence {
+                                p {"{language.implementation_messages().exit_code} " {e.exit.map(|n|n.to_string()).unwrap_or_else(||"—".into())} " · {e.duration_ms} ms"}
+                                details {summary {"{language.implementation_messages().test_output}"} pre {tabindex:"0","{e.output}"}}
+                            }
+                        }
+                    }
+                }
+            } else {
+                div {
+                    strong {"{l.projected}"}
+                    p {"{language.workspace().local} · T3 Code · Codex"}
+                    p {"{language.model(Model::SolMedium)}"}
+                    small {"{l.billing}"}
+                }
             }
             if editing(){
                 div {class:"plan-form",
@@ -83,7 +109,9 @@ pub(super) fn Inspector(
                     else {strong {"{labels.dependencies}"} for dep in &task.dependencies {code {"{dep}"}}}
                     strong {"{labels.outputs}"}
                     for output in &task.outputs {p {"{output}"}}
-                    button {class:"text-link",id:"edit-task",disabled,onclick:move |_|editing.set(true),"{l.change} →"}
+                    if execution.as_ref().is_none_or(|s|s.schedule.is_none()) {
+                        button {class:"text-link",id:"edit-task",disabled,onclick:move |_|editing.set(true),"{l.change} →"}
+                    }
                 }
             }
             div {
@@ -106,7 +134,7 @@ pub(super) fn Inspector(
                     code {"{check.command}"}
                 }
             }
-            if !editing() && plan.disposition!=Disposition::Declined{
+            if !editing() && plan.disposition!=Disposition::Declined && execution.as_ref().is_none_or(|s|s.schedule.is_none()){
                 details {
                     summary {"{l.ask}"}
                     label {"{language.messages().decision}" textarea {rows:2,id:"ask-task",disabled,oninput:move |e|question.set(e.value())}}

@@ -6,7 +6,9 @@ pub use delivery::Github;
 mod git;
 mod history;
 mod planning;
+mod scheduler;
 mod settings;
+pub mod worker;
 pub use git::Git;
 
 use axiom_engine::clarification::{Error, Journal, Run};
@@ -115,7 +117,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 9 {
+        if version > 10 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -168,6 +170,12 @@ impl SqliteJournal {
         if version < 9 {
             // Reviewed plans retain their catalog grants, decisions and v3 prompt.
             sqlx::query("PRAGMA user_version = 9")
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 10 {
+            sqlx::raw_sql(include_str!("../migrations/0010_scheduler.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -384,7 +392,7 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
     }
 
     #[tokio::test]
@@ -414,7 +422,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 10")
+        sqlx::query("PRAGMA user_version = 11")
             .execute(&db.0)
             .await
             .unwrap();
@@ -426,6 +434,6 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
     }
 }

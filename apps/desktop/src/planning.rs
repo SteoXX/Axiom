@@ -478,6 +478,11 @@ fn Content(
         .filter(|(r, _)| *r == run)
         .and_then(|(_, id)| plan?.tasks.iter().find(|t| t.id == *id))
         .or_else(|| plan?.tasks.first());
+    let execution = crate::pipeline::use_snapshot(run, selected.map(|t| t.id.clone()), discovery);
+    let data = execution.read();
+    let snapshot = data.as_ref().and_then(|r| r.as_ref().ok());
+    let schedule = snapshot.and_then(|s| s.schedule.as_ref());
+    let blocked = blocked || schedule.is_some();
     rsx! {
         if stale {p {id:"plan-stale",role:"alert",class:"notice","{l.outdated}"}}
         div {class:"plan-overview",
@@ -492,7 +497,7 @@ fn Content(
             if let Some(p)=plan && g.state==State::Review {
                 div {class:"plan-actions",
                     if !stale {strong {id:"plan-disposition","{language.disposition(p.disposition)}"}}
-                    if p.disposition!=Disposition::Declined{
+                    if p.disposition!=Disposition::Declined && schedule.is_none(){
                         button {id:"decline-plan",disabled:blocked||editing(),onclick:move |_|command.call(Action::Edit(Box::new(Edit::Decline))),"{l.decline}"}
                     }
                     if p.disposition==Disposition::Awaiting{
@@ -537,6 +542,13 @@ fn Content(
         } else if matches!(g.state,State::Failed|State::Interrupted){
             p {role:"alert",class:"notice","{l.failed}"}
         } else if g.state==State::Review && let Some(p)=plan && let Some(task)=selected {
+            if matches!(p.disposition,Disposition::Automatic|Disposition::Approved) && !stale {
+                if let Some(view)=snapshot {
+                    crate::pipeline::Controls{g:g.clone(),snapshot:view.clone(),language,discovery,disabled:editing()||busy}
+                }else if matches!(data.as_ref(),Some(Err(_))){
+                    p{role:"alert","{language.implementation_messages().storage}"}
+                }
+            }
             div {class:"plan-body",
                 div {class:"plan-main",
                     div {class:"plan-reasons",
@@ -544,12 +556,12 @@ fn Content(
                         for impact in &p.impacts {small {"{language.impact(*impact)}"}}
                     }
                     fieldset {class:"plan-canvas",disabled:editing()||busy,
-                        PlanGraph {language,tasks:p.tasks.clone(),selected:Some(task.id.clone()),onselect:move|id|select_task(focus,editing,run,id)}
+                        PlanGraph {language,schedule:schedule.cloned(),tasks:p.tasks.clone(),selected:Some(task.id.clone()),onselect:move|id|select_task(focus,editing,run,id)}
                     }
                     p {"{p.rationale}"}
-                    small {"{l.no_execution}"}
+                    if schedule.is_none(){small {"{l.no_execution}"}}
                 }
-                inspector::Inspector {key:"{task.id}",language,task:task.clone(),g:g.clone(),editing,stale,feedback,disabled:blocked,submit:move|edit|command.call(Action::Edit(Box::new(edit)))}
+                inspector::Inspector {key:"{task.id}",execution:snapshot.cloned(),language,task:task.clone(),g:g.clone(),editing,stale,feedback,disabled:blocked,submit:move|edit|command.call(Action::Edit(Box::new(edit)))}
             }
         } else if let State::NonExecutable{rationale,tasks}=&g.state {
             p {class:"notice","{l.legacy}"}

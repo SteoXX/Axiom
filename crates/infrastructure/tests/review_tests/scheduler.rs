@@ -1,0 +1,570 @@
+//! Exercise the real planning journal and approved M4 fixture. No live T3.
+use super::*;
+use axiom_engine::{
+    catalog,
+    clarification::ProjectId,
+    decisions::Autonomy,
+    history::Status,
+    scheduler::{
+        Blocked, Control, Delegation, Error as ScheduleError, Observation, Provider, Requirements,
+        Schedule, TaskState,
+    },
+    settings::Limit,
+};
+use std::collections::BTreeMap;
+
+pub(super) fn provider() -> Provider {
+    Provider {
+        capacity: 8,
+        capabilities: [Capability::Read, Capability::Write, Capability::Check].into(),
+        permitted: true,
+        paid_usage_allowed_or_unused: true,
+        controlled: true,
+    }
+}
+
+async fn project(dir: &Path, db: &SqliteJournal, name: &str) -> Project {
+    let path = dir.join(name);
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-b", "main", "--quiet"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let t3 = ProjectId::parse(&RunId::new().to_string()).unwrap();
+    let revision = db.catalog().await.unwrap().revision;
+    let id = db
+        .change_catalog(revision, Change::Create(name.into(), Some(t3)))
+        .await
+        .unwrap()
+        .projects
+        .last()
+        .unwrap()
+        .id;
+    db.change_catalog(
+        revision + 1,
+        Change::Attach(
+            id,
+            Registration {
+                target: Target::Local(path),
+                base: "main".into(),
+                checks: vec!["cargo test".into()],
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .projects
+    .pop()
+    .unwrap()
+}
+
+async fn graph(
+    planner: &Planner<SqliteJournal, Fixture>,
+    p: &Project,
+    request: &Request,
+    names: &[&str],
+) -> Generation {
+    let mut request = request.clone();
+    request.run = RunId::new();
+    request.request = RequestId::new();
+    request.repositories[0].repository = p.repositories[0].id;
+    let frozen = planner
+        .journal
+        .settings(p.id)
+        .await
+        .unwrap()
+        .effective()
+        .unwrap();
+    let g = planner
+        .request(p, request, Model::SolMedium, frozen)
+        .await
+        .unwrap();
+    let mut tasks: Vec<_> = names.iter().map(|name| task(&g, name, &[])).collect();
+    if tasks.len() > 1 {
+        tasks.push(task(&g, "join", names));
+    }
+    propose(planner, &g, tasks, &[]).await
+}
+
+async fn view(db: &SqliteJournal, g: &Generation) -> Schedule {
+    db.schedule(g.input.run, &provider())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn set(db: &SqliteJournal, id: ProjectId, layer: Layer, changes: &[(Limit, u16)]) {
+    let current = db.settings(id).await.unwrap();
+    let mut prefs = current.layer(layer).clone();
+    prefs.limits.extend(changes.iter().copied());
+    db.save_settings(id, current.revision, layer, prefs)
+        .await
+        .unwrap();
+}
+
+fn delegation(g: &Generation, index: usize, delegation: Delegation) -> (TaskId, Requirements) {
+    (
+        g.plan().unwrap().tasks[index].id.clone(),
+        Requirements {
+            delegation,
+            ..Default::default()
+        },
+    )
+}
+
+#[tokio::test]
+async fn five_global_three_per_project_then_a_new_project_gets_one_turn_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let b = project(dir.path(), db, "B two").await;
+    let c = project(dir.path(), db, "C è").await;
+    let ga = graph(&p, &a, &request, &["first", "second", "third", "fourth"]).await;
+    let gb = graph(&p, &b, &request, &["first", "second", "third", "fourth"]).await;
+    let gc = graph(&p, &c, &request, &["one"]).await;
+    for g in [&ga, &gb] {
+        db.enqueue(g, BTreeMap::new(), false).await.unwrap();
+    }
+    let mut launches = Vec::new();
+    for expected in [a.id, b.id, a.id, b.id, a.id] {
+        let launch = db.reserve(&provider()).await.unwrap().unwrap();
+        assert_eq!(launch.task.project, expected);
+        launches.push(launch);
+    }
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(
+        view(db, &ga).await.tasks[3].state,
+        TaskState::Queued(Some(Blocked::Project))
+    );
+    assert_eq!(
+        view(db, &gb).await.tasks[2].state,
+        TaskState::Queued(Some(Blocked::Global))
+    );
+    db.enqueue(&gc, BTreeMap::new(), false).await.unwrap();
+    p.journal.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert_eq!(db.active().await.unwrap().len(), 5);
+    db.observe(launches[0].lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.reserve(&provider()).await.unwrap().unwrap().task.project,
+        b.id
+    );
+    db.observe(launches[1].lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.reserve(&provider()).await.unwrap().unwrap().task.project,
+        c.id
+    );
+    // A lower live preference never kills already admitted workers.
+    set(&db, a.id, Layer::User, &[(Limit::GlobalAgents, 4)]).await;
+    set(&db, a.id, Layer::Project, &[(Limit::ProjectAgents, 1)]).await;
+    assert_eq!(db.active().await.unwrap().len(), 5);
+    db.observe(launches[3].lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.observe(launches[2].lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.reserve(&provider()).await.unwrap().unwrap().task.project,
+        b.id
+    );
+    assert_eq!(
+        view(&db, &ga).await.tasks[3].state,
+        TaskState::Queued(Some(Blocked::Project))
+    );
+}
+
+#[tokio::test]
+async fn reserve_descendants_as_one_group_and_share_provider_slots_with_planning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let g = graph(&p, &a, &request, &["opaque", "deep", "group", "single"]).await;
+    let reqs = BTreeMap::from([
+        delegation(&g, 0, Delegation::Opaque),
+        delegation(
+            &g,
+            1,
+            Delegation::Managed {
+                descendants: 3,
+                depth: 3,
+            },
+        ),
+        delegation(
+            &g,
+            2,
+            Delegation::Managed {
+                descendants: 2,
+                depth: 2,
+            },
+        ),
+    ]);
+    db.enqueue(&g, reqs, false).await.unwrap();
+    let mut pool = provider();
+    pool.capacity = 3;
+    let launch = db.reserve(&pool).await.unwrap().unwrap();
+    assert_eq!(launch.task.id.to_string(), "group");
+    assert_eq!(launch.lease.slots, 3);
+    let status = view(db, &g).await;
+    for (i, reason) in [
+        (0, Blocked::Opaque),
+        (1, Blocked::Depth),
+        (3, Blocked::Project),
+        (4, Blocked::Dependency),
+    ] {
+        assert_eq!(status.tasks[i].state, TaskState::Queued(Some(reason)));
+    }
+    let mut legacy = input();
+    legacy.run = RunId::new();
+    let other = legacy.project;
+    assert_eq!(
+        p.start(legacy.clone(), other, Model::SolMedium).await,
+        Err(Error::Limit)
+    );
+    db.observe(launch.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    p.start(legacy, other, Model::SolMedium).await.unwrap();
+    pool.capacity = 1;
+    assert!(db.reserve(&pool).await.unwrap().is_none());
+    pool.capacity = 2;
+    assert_eq!(
+        db.reserve(&pool)
+            .await
+            .unwrap()
+            .unwrap()
+            .task
+            .id
+            .to_string(),
+        "single"
+    );
+    assert!(db.reserve(&pool).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn pause_cancel_and_unknown_keep_file_and_resource_ownership_until_observed_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let ga = graph(&p, &a, &request, &["src"]).await;
+    let gb = graph(&p, &a, &request, &["SRC", "sql", "independent"]).await;
+    let resource = Requirements {
+        resources: ["test-db".into()].into(),
+        ..Default::default()
+    };
+    let first = db
+        .enqueue(
+            &ga,
+            [(ga.plan().unwrap().tasks[0].id.clone(), resource.clone())].into(),
+            false,
+        )
+        .await
+        .unwrap();
+    db.control(&first, Control::Pause).await.unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(
+        db.control(&first, Control::Resume).await,
+        Err(ScheduleError::Stale)
+    );
+    db.control(&view(db, &ga).await, Control::Resume)
+        .await
+        .unwrap();
+    let op = db
+        .reserve(&provider())
+        .await
+        .unwrap()
+        .unwrap()
+        .lease
+        .operation;
+    db.observe(op, Observation::Running).await.unwrap();
+    db.enqueue(
+        &gb,
+        [(gb.plan().unwrap().tasks[1].id.clone(), resource)].into(),
+        false,
+    )
+    .await
+    .unwrap();
+    db.control(&view(db, &ga).await, Control::Cancel)
+        .await
+        .unwrap();
+    db.observe(op, Observation::Unknown).await.unwrap();
+    let catalog = db.catalog().await.unwrap();
+    assert_eq!(
+        db.change_catalog(catalog.revision, Change::Archive(a.id))
+            .await,
+        Err(catalog::Error::Busy)
+    );
+    p.journal.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let held = db.active().await.unwrap();
+    assert_eq!(held.len(), 1);
+    assert!(held[0].lease.unknown && held[0].lease.cancel_requested);
+    assert_eq!(held[0].lease.operation, op);
+    let waiting = view(&db, &gb).await;
+    assert_eq!(
+        waiting.tasks[0].state,
+        TaskState::Queued(Some(Blocked::Files))
+    );
+    assert_eq!(
+        waiting.tasks[1].state,
+        TaskState::Queued(Some(Blocked::Resource))
+    );
+    assert_eq!(
+        db.reserve(&provider())
+            .await
+            .unwrap()
+            .unwrap()
+            .task
+            .id
+            .to_string(),
+        "independent"
+    );
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.observe(op, Observation::Cancelled).await.unwrap();
+    assert_eq!(
+        db.observe(op, Observation::Succeeded).await,
+        Err(ScheduleError::Stale)
+    );
+    assert_eq!(view(&db, &ga).await.tasks[0].state, TaskState::Cancelled);
+    for expected in ["SRC", "sql"] {
+        assert_eq!(
+            db.reserve(&provider())
+                .await
+                .unwrap()
+                .unwrap()
+                .task
+                .id
+                .to_string(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn race_has_one_intent_and_retries_only_known_failure_within_the_original_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let other = SqliteJournal::open(dir.path()).await.unwrap();
+    let g = graph(&p, &a, &request, &["one"]).await;
+    let (x, y) = tokio::join!(
+        db.enqueue(&g, BTreeMap::new(), false),
+        other.enqueue(&g, BTreeMap::new(), false)
+    );
+    assert!(matches!(
+        (x, y),
+        (Ok(_), Err(ScheduleError::Stale)) | (Err(ScheduleError::Stale), Ok(_))
+    ));
+    assert_eq!(edit(db, &g, Edit::Decline).await, Err(Error::Stale));
+    let pool = provider();
+    let (x, y) = tokio::join!(db.reserve(&pool), other.reserve(&pool));
+    let choices = [x.unwrap(), y.unwrap()];
+    assert_eq!(choices.iter().flatten().count(), 1);
+    let op = choices
+        .into_iter()
+        .flatten()
+        .next()
+        .unwrap()
+        .lease
+        .operation;
+    let retry = Control::Retry(g.plan().unwrap().tasks[0].id.clone());
+    assert_eq!(
+        other.control(&view(db, &g).await, retry.clone()).await,
+        Err(ScheduleError::Stale)
+    );
+    assert_eq!(
+        db.history(a.id).await.unwrap().entries[0].status,
+        Status::Active
+    );
+    db.observe(op, Observation::Failed).await.unwrap();
+    let failed = view(db, &g).await;
+    assert_eq!(failed.tasks[0].operation, Some(op));
+    db.control(&failed, retry.clone()).await.unwrap();
+    other.close().await;
+    p.journal.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let next = db.reserve(&pool).await.unwrap().unwrap();
+    assert_ne!(op, next.lease.operation);
+    assert_eq!(
+        db.observe(op, Observation::Succeeded).await,
+        Err(ScheduleError::Stale)
+    );
+    db.observe(next.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    let failed = view(&db, &g).await;
+    assert_eq!(failed.tasks[0].attempts, 2);
+    assert_eq!(db.control(&failed, retry).await, Err(ScheduleError::Limit));
+    assert_eq!(
+        db.history(a.id).await.unwrap().entries[0].status,
+        Status::Failed
+    );
+}
+
+#[tokio::test]
+async fn stage_approval_provider_and_catalog_are_independent_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    db.save_settings(
+        a.id,
+        0,
+        Layer::Project,
+        Overrides {
+            autonomy: Some(Autonomy::Assisted),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let awaiting = graph(&p, &a, &request, &["one"]).await;
+    assert_eq!(
+        db.enqueue(&awaiting, BTreeMap::new(), true).await,
+        Err(ScheduleError::Unapproved)
+    );
+    let g = edit(db, &awaiting, Edit::Approve).await.unwrap();
+    assert_eq!(
+        db.enqueue(&g, BTreeMap::new(), false).await,
+        Err(ScheduleError::Confirmation)
+    );
+    db.enqueue(&g, BTreeMap::new(), true).await.unwrap();
+    for (pool, reason) in [
+        (
+            Provider {
+                permitted: false,
+                ..provider()
+            },
+            Blocked::Permission,
+        ),
+        (
+            Provider {
+                paid_usage_allowed_or_unused: false,
+                ..provider()
+            },
+            Blocked::PaidUsage,
+        ),
+        (
+            Provider {
+                controlled: false,
+                ..provider()
+            },
+            Blocked::Opaque,
+        ),
+        (
+            Provider {
+                capabilities: [Capability::Read].into(),
+                ..provider()
+            },
+            Blocked::Capability,
+        ),
+        (
+            Provider {
+                capacity: 0,
+                ..provider()
+            },
+            Blocked::Provider,
+        ),
+    ] {
+        assert!(db.reserve(&pool).await.unwrap().is_none());
+        let shown = db.schedule(g.input.run, &pool).await.unwrap().unwrap();
+        assert_eq!(shown.tasks[0].state, TaskState::Queued(Some(reason)));
+    }
+    db.change_catalog(2, Change::Archive(a.id)).await.unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(
+        view(db, &g).await.tasks[0].state,
+        TaskState::Queued(Some(Blocked::Permission))
+    );
+    assert!(db.active().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn weighted_waiter_drains_its_own_slots_then_gets_the_pool_before_new_single_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let b = project(dir.path(), db, "B two").await;
+    let ga = graph(&p, &a, &request, &["first", "group", "single"]).await;
+    let gb = graph(&p, &b, &request, &["x", "y", "z"]).await;
+    let reqs = BTreeMap::from([delegation(
+        &ga,
+        1,
+        Delegation::Managed {
+            descendants: 2,
+            depth: 2,
+        },
+    )]);
+    db.enqueue(&ga, reqs, false).await.unwrap();
+    db.enqueue(&gb, BTreeMap::new(), false).await.unwrap();
+    let pool = Provider {
+        capacity: 3,
+        ..provider()
+    };
+    let mut keys = Vec::new();
+    for expected in ["first", "x", "y"] {
+        let launch = db.reserve(&pool).await.unwrap().unwrap();
+        assert_eq!(launch.task.id.to_string(), expected);
+        keys.push(launch.lease.operation);
+    }
+    for key in keys {
+        assert!(db.reserve(&pool).await.unwrap().is_none());
+        db.observe(key, Observation::Succeeded).await.unwrap();
+    }
+    let next = db.reserve(&pool).await.unwrap().unwrap();
+    assert_eq!(next.task.id.to_string(), "group");
+    assert_eq!(next.lease.slots, 3);
+}
+
+#[tokio::test]
+async fn v9_approval_survives_without_worker_intent_and_join_requires_every_success() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    set(&p.journal, a.id, Layer::NextRun, &[(Limit::Attempts, 0)]).await;
+    let g = graph(&p, &a, &request, &["first", "second"]).await;
+    p.journal.close().await;
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "DROP VIEW active_leases; DROP VIEW current_schedules; DROP TABLE worker_steps;
+         DROP TABLE schedules; PRAGMA user_version=9",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection.close().await.unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert_eq!(db.generation(g.input.run).await.unwrap(), Some(g.clone()));
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.enqueue(&g, BTreeMap::new(), false).await.unwrap();
+    let first = db.reserve(&provider()).await.unwrap().unwrap();
+    let second = db.reserve(&provider()).await.unwrap().unwrap();
+    db.observe(first.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.observe(second.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    let join = db.reserve(&provider()).await.unwrap().unwrap();
+    assert_eq!(join.task.id.to_string(), "join");
+    db.observe(join.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.control(&view(&db, &g).await, Control::Retry(join.task.id))
+            .await,
+        Err(ScheduleError::Limit)
+    );
+}

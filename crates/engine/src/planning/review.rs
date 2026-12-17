@@ -184,7 +184,7 @@ impl Plan {
         }
     }
 
-    fn validate(&self, input: &Input) -> Result<(), Error> {
+    pub(crate) fn validate(&self, input: &Input) -> Result<(), Error> {
         Proposal::Plan {
             rationale: self.rationale.clone(),
             tasks: self.tasks.clone(),

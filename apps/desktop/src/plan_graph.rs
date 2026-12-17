@@ -108,6 +108,7 @@ fn next_index(key: Key, at: usize, len: usize) -> Option<usize> {
 pub(crate) fn PlanGraph(
     language: Language,
     tasks: Vec<Task>,
+    schedule: Option<axiom_engine::scheduler::Schedule>,
     selected: Option<TaskId>,
     onselect: EventHandler<TaskId>,
 ) -> Element {
@@ -182,6 +183,13 @@ pub(crate) fn PlanGraph(
                                 let task=&tasks[i];
                                 let id=task.id.clone();
                                 let mount_id=id.clone();
+                                let state=schedule.as_ref().and_then(|s|s.tasks.iter().find(|t|t.id==id)).map(|t|t.state);
+                                let marker=match state {
+                                    Some(axiom_engine::scheduler::TaskState::Active(_))=>"active",
+                                    Some(axiom_engine::scheduler::TaskState::Succeeded)=>"done",
+                                    Some(axiom_engine::scheduler::TaskState::Failed)=>"failed",
+                                    _=>"",
+                                };
                                 let ids=ids.clone();
                                 let active=selected.as_ref()==Some(&id);
                                 let (x,y)=grid.positions[i];
@@ -190,7 +198,7 @@ pub(crate) fn PlanGraph(
                                     format!("{} {}",labels.after,task.dependencies.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))
                                 };
                                 rsx! {
-                                    button { key:"{id}",class:"map-node",style:placement,aria_pressed:active,title:"{task.title} · {parents}",
+                                    button { key:"{id}",class:"map-node","data-state":marker,style:placement,aria_pressed:active,title:"{task.title} · {parents}",
                                         onmounted:move |event|{buttons.write().insert(mount_id.clone(),event.data());},
                                         onclick:move |_| onselect.call(id.clone()),
                                         onkeydown:move |event|{
@@ -203,7 +211,7 @@ pub(crate) fn PlanGraph(
                                                 onselect.call(other);
                                             }
                                         },
-                                        small {span {"{language.graph_role(task.role)}"} code {"{task.id}"}}
+                                        small {span {if let Some(value)=state {{crate::pipeline::label(language,value)}}else{"{language.graph_role(task.role)}"}} code {"{task.id}"}}
                                         strong {"{task.title}"}
                                         if list { small {"{parents}"} }
                                     }

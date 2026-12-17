@@ -12,6 +12,7 @@ struct Snapshot {
     clarification: i64,
     feature: i64,
     planning: i64,
+    scheduling: i64,
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -34,6 +35,10 @@ impl SqliteJournal {
         // Planning sequences are per run. Capture the append-only table's
         // global high-water mark before reading any project-specific rows.
         let planning: i64 = sqlx::query_scalar("SELECT coalesce(max(rowid), 0) FROM planning")
+            .fetch_one(&self.0)
+            .await
+            .map_err(|_| Error::Storage)?;
+        let scheduling: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM schedules")
             .fetch_one(&self.0)
             .await
             .map_err(|_| Error::Storage)?;
@@ -75,6 +80,7 @@ impl SqliteJournal {
                 }
             }
             Ok::<_, Error>(Snapshot {
+                scheduling,
                 planning,
                 catalog,
                 clarification: clarification.map_or(0, |r| r.revision),
@@ -100,6 +106,17 @@ impl SqliteJournal {
                     } else {
                         snapshot.catalog.unassigned.push(active);
                     }
+                }
+            }
+        }
+        if scheduling > 0 {
+            for launch in self.active().await.map_err(|_| Error::Storage)? {
+                for scope in launch.task.scopes {
+                    snapshot.catalog.active.push(Active {
+                        project: launch.task.project,
+                        run: launch.generation.input.run,
+                        work: Work::Implementation(scope.repository),
+                    });
                 }
             }
         }
@@ -156,6 +173,7 @@ impl SqliteJournal {
             snapshot.clarification,
             snapshot.feature,
             snapshot.planning,
+            snapshot.scheduling,
             &state,
         )
         .await?;
@@ -169,6 +187,7 @@ impl SqliteJournal {
         clarification: i64,
         feature: i64,
         planning: i64,
+        scheduling: i64,
         state: &str,
     ) -> Result<(), Error> {
         let result = sqlx::query(
@@ -176,13 +195,15 @@ impl SqliteJournal {
              SELECT ?1 + 1, ?2 WHERE ?1 = (SELECT coalesce(max(revision), 0) FROM catalog)
              AND ?3 = (SELECT coalesce(max(revision), 0) FROM clarifications)
              AND ?4 = (SELECT coalesce(max(revision), 0) FROM features)
-             AND ?5 = (SELECT coalesce(max(rowid), 0) FROM planning)",
+             AND ?5 = (SELECT coalesce(max(rowid), 0) FROM planning)
+             AND ?6 = (SELECT coalesce(max(id), 0) FROM schedules)",
         )
         .bind(expected)
         .bind(state)
         .bind(clarification)
         .bind(feature)
         .bind(planning)
+        .bind(scheduling)
         .execute(&self.0)
         .await
         .map_err(|_| Error::Storage)?;
@@ -420,7 +441,7 @@ mod tests {
         ] {
             sqlx::query(intent).execute(&db.0).await.unwrap();
             assert_eq!(
-                db.append_catalog(0, clarification, feature, 0, "stale")
+                db.append_catalog(0, clarification, feature, 0, 0, "stale")
                     .await,
                 Err(Error::Stale)
             );

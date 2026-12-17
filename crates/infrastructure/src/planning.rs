@@ -59,7 +59,7 @@ impl SqliteJournal {
 
 // Revalidate the exact selected catalog rows inside the same write lock as
 // the intent and settings freeze. A changed path with a reused ID is stale.
-async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) -> Result<(), Error> {
+pub(super) async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) -> Result<(), Error> {
     let Some(w) = &next.workspace else {
         return Ok(());
     };
@@ -123,6 +123,7 @@ impl Journal for SqliteJournal {
             "INSERT INTO planning (run_id, sequence, plan_id, state, project_id)
              SELECT ?1, ?2, ?3, ?4, ?5
              WHERE ?2 = 1 + (SELECT coalesce(max(sequence), 0) FROM planning WHERE run_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM schedules WHERE run_id = ?1)
              AND (?2 = 1 OR EXISTS (
                  SELECT 1 FROM planning WHERE run_id = ?1 AND sequence = ?2 - 1 AND plan_id = ?3 AND project_id = ?5
              ))",

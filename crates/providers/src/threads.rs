@@ -414,6 +414,7 @@ impl LocalThreads for LocalCli {
 }
 
 mod feature;
+pub use feature::WorkerCli;
 mod planning;
 
 #[cfg(test)]

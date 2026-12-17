@@ -60,6 +60,7 @@ identity!(RepositoryId);
 identity!(RequestId);
 identity!(RunId);
 identity!(PlanId);
+identity!(OperationId);
 
 #[cfg(test)]
 mod tests {

@@ -216,6 +216,7 @@ pub fn Canvas(
 ) -> Element {
     let sessions = use_hook(workspace::Sessions::default);
     let catalog = use_signal(catalog::State::default);
+    crate::pipeline::provide_driver(catalog, count);
     use_effect(move || catalog::dispatch(catalog, count, None));
     let saved = sessions.clone();
     use_effect(move || saved.reconcile(&catalog.read().data));

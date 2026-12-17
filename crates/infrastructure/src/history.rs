@@ -7,6 +7,7 @@ use axiom_engine::{
     history::{Entry, Error, Event, Filter, History, Origin, Workflow},
     ids::RunId,
     planning,
+    scheduler::Budget,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::SqliteConnection;
@@ -157,6 +158,10 @@ pub(super) async fn record(
 /// An unowned run consumes global capacity but never another project's budget.
 /// Recovery and terminal observations must always be able to release capacity.
 pub(super) async fn within_capacity(db: &mut SqliteConnection, run: RunId) -> Result<bool, Error> {
+    Ok(capacity(db, run).await?.check(0, u16::MAX).is_ok())
+}
+
+pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Budget, Error> {
     use axiom_engine::settings::{EffectiveSettings, Limit};
     let (owner, snapshot): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT project_id,settings FROM runs JOIN requests USING(request_id) WHERE run_id=?",
@@ -170,16 +175,15 @@ pub(super) async fn within_capacity(db: &mut SqliteConnection, run: RunId) -> Re
         .map(ProjectId::parse)
         .transpose()
         .map_err(storage)?;
-    let current = settings::read(db, project).await?;
+    let mut current = settings::read(db, project).await?;
+    // Upcoming overrides are for a new run, never an existing one.
+    current.next_run = Default::default();
+    let live = current.effective().map_err(Error::Invalid)?;
     let frozen: EffectiveSettings = match snapshot {
         Some(text) => decode(&text)?,
         // A pre-v7 clarification can still have an unsent answer. Do not
         // retroactively give it the next run's overrides or store a policy.
-        None => {
-            let mut inherited = current.clone();
-            inherited.next_run = Default::default();
-            inherited.effective().map_err(Error::Invalid)?
-        }
+        None => live.clone(),
     };
     // T3 may continue background work while asking a native question or
     // resume it outside this process. Keep that reservation until observed.
@@ -195,22 +199,35 @@ pub(super) async fn within_capacity(db: &mut SqliteConnection, run: RunId) -> Re
                  AND json_extract(g.state,'$.state')='NativePending'
               )))",
     )
+    .bind(&owner)
+    .fetch_one(&mut *db)
+    .await
+    .map_err(storage)?;
+    let (scheduled, project_slots, provider): (i64, i64, Option<i64>) = sqlx::query_as(
+        "SELECT coalesce(sum(slots), 0), coalesce(sum(slots) FILTER(WHERE project_id=?), 0),
+                min(provider_capacity) FROM active_leases",
+    )
     .bind(owner)
     .fetch_one(db)
     .await
     .map_err(storage)?;
-    for (limit, used) in [(Limit::GlobalAgents, global), (Limit::ProjectAgents, local)] {
-        let cap = frozen
-            .limits
-            .get(&limit)
-            .ok_or(Error::Storage)?
-            .value
-            .min(current.hard_ceiling(limit));
-        if used > i64::from(cap) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let limit = |key| -> Result<u16, Error> {
+        let saved = frozen.limits.get(&key).ok_or(Error::Storage)?.value;
+        Ok(saved.min(live.limits[&key].value))
+    };
+    Ok(Budget {
+        global: global + scheduled,
+        project: local + project_slots,
+        global_limit: limit(Limit::GlobalAgents)?,
+        provider_limit: provider
+            .map(u16::try_from)
+            .transpose()
+            .map_err(storage)?
+            .unwrap_or(u16::MAX),
+        project_limit: limit(Limit::ProjectAgents)?,
+        attempts: limit(Limit::Attempts)?,
+        depth: limit(Limit::Depth)?,
+    })
 }
 
 pub(super) async fn upgrade(db: &mut SqliteConnection) -> Result<(), Error> {
@@ -274,10 +291,11 @@ impl SqliteJournal {
                 .await
                 .map_err(storage)?;
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT intent, run_id, created, revision, status, settings, summary
+            "SELECT intent, run_id, created, revision, coalesce(s.status,progress.status), settings, summary
              FROM requests JOIN runs USING(request_id) JOIN progress USING(run_id)
              LEFT JOIN evidence USING(run_id,revision)
-             WHERE project_id=? AND revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
+             LEFT JOIN current_schedules s USING(run_id)
+             WHERE requests.project_id=? AND revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
              ORDER BY created DESC, runs.rowid DESC"
         ).bind(project.to_string()).fetch_all(&mut *tx).await.map_err(storage)?;
         tx.commit().await.map_err(storage)?;

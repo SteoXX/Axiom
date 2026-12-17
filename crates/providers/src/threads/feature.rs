@@ -200,9 +200,108 @@ impl FeatureThreads for LocalCli {
     }
 }
 
+/// Only the dedicated, process-bound worker profile may start scheduled turns.
+/// Ordinary T3 profiles retain the M2 controls and can still be inspected.
+#[derive(Clone)]
+pub struct WorkerCli(pub(super) LocalCli);
+
+impl LocalCli {
+    pub fn worker(&self) -> WorkerCli {
+        WorkerCli(self.clone())
+    }
+}
+
+fn matches_server(receipt: &str, policy: &str) -> bool {
+    receipt
+        .strip_prefix("axiom-single-worker-v1\n")
+        .is_some_and(|body| {
+            body.trim_end() == policy.trim_end()
+                && body.contains("The running server (pid ")
+                && body.contains(", started ")
+        })
+}
+
+impl WorkerCli {
+    async fn qualified(&self) -> Result<(), Error> {
+        if !cfg!(target_os = "linux") {
+            return Err(Error::Unavailable);
+        }
+        let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
+        let home = std::path::Path::new(&home);
+        let receipt = home.join("axiom-worker-policy");
+        let meta = tokio::fs::symlink_metadata(&receipt)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        if !meta.is_file() || meta.len() > 1024 {
+            return Err(Error::Unavailable);
+        }
+        let saved = tokio::fs::read_to_string(receipt)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let Ok(Reply::Success(policy)) = cli::execute(&self.0.0, &["policy", "show"], None).await
+        else {
+            return Err(Error::Unavailable);
+        };
+        local_defaults(home, &policy).await?;
+        if !matches_server(&saved, &policy) {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// The caller has separately authorized the approved plan, its commands
+    /// and subscription route. No additional paid route can be selected here.
+    pub async fn pool(&self) -> axiom_engine::scheduler::Provider {
+        use axiom_engine::planning::Capability::*;
+        axiom_engine::scheduler::Provider {
+            capacity: u16::MAX,
+            capabilities: [Read, Write, Check].into(),
+            permitted: true,
+            paid_usage_allowed_or_unused: true,
+            controlled: self.qualified().await.is_ok(),
+        }
+    }
+}
+
+impl FeatureThreads for WorkerCli {
+    async fn preflight(&self, run: &Run) -> Result<(), Error> {
+        self.qualified().await?;
+        self.0.preflight(run).await
+    }
+    async fn register(&self, run: &Run) -> Result<ProjectId, Error> {
+        self.0.register(run).await
+    }
+    async fn before_launch(&self, run: &Run) -> Result<(), Error> {
+        self.0.before_launch(run).await?;
+        self.qualified().await
+    }
+    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, Error> {
+        self.qualified().await?;
+        self.0.launch(run, brief).await
+    }
+    async fn find(&self, run: &Run) -> Result<Option<Binding>, Error> {
+        self.0.find(run).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_receipt_expires_when_t3_restarts() {
+        let session =
+            "The running server (pid 4, started now) runs without a policy, as installed.";
+        let receipt = format!("axiom-single-worker-v1\n{session}\n");
+        assert!(matches_server(&receipt, session));
+        assert!(!matches_server(&receipt, &session.replace("now", "later")));
+        assert!(!matches_server(
+            &receipt,
+            &session.replace("pid 4", "pid 5")
+        ));
+        assert!(!matches_server(session, session));
+    }
+
     use axiom_engine::feature::Phase;
     use serde_json::{Value, json};
 

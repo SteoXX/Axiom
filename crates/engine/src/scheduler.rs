@@ -1,0 +1,497 @@
+//! Admission for the approved, local planning graph. A lease is a reservation
+//! for the entire controlled worker tree, including while its fate is unknown.
+pub use crate::ids::OperationId;
+use crate::{
+    clarification::ProjectId,
+    decisions::{Action, Outcome, Policy},
+    history::Status,
+    ids::RunId,
+    planning::{self, Capability, Generation, Task, TaskId, review::Disposition},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Trusted adapter data, separate from the model's task proposal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Requirements {
+    pub resources: BTreeSet<String>,
+    pub delegation: Delegation,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Delegation {
+    #[default]
+    None,
+    Managed {
+        descendants: u16,
+        depth: u16,
+    },
+    Opaque,
+}
+
+impl Requirements {
+    fn slots(&self) -> u32 {
+        match self.delegation {
+            Delegation::Managed { descendants, .. } => 1 + u32::from(descendants),
+            _ => 1,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.resources
+            .iter()
+            .all(|r| !r.is_empty() && r.trim() == r && !r.chars().any(char::is_control))
+            && !matches!(self.delegation, Delegation::Managed { descendants, depth }
+            if depth == 0 || depth > descendants)
+    }
+}
+
+/// One local T3 pool. Capacity includes existing Axiom turns, not free slots.
+/// A provider that cannot bound delegation must leave controlled false.
+#[derive(Clone, Debug, Default)]
+pub struct Provider {
+    pub capacity: u16,
+    pub capabilities: BTreeSet<Capability>,
+    pub permitted: bool,
+    pub paid_usage_allowed_or_unused: bool,
+    pub controlled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Storage,
+    Stale,
+    Unapproved,
+    Invalid,
+    Confirmation,
+    Limit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Blocked {
+    Paused,
+    Dependency,
+    Permission,
+    PaidUsage,
+    Capability,
+    Opaque,
+    Depth,
+    Attempts,
+    Files,
+    Resource,
+    Project,
+    Global,
+    Provider,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Running,
+    Paused,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Control {
+    Pause,
+    Resume,
+    Cancel,
+    Retry(TaskId),
+}
+
+/// Only submit terminal observations after checking the original operation
+/// and confirming that its entire worker tree has stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observation {
+    Succeeded,
+    Failed,
+    Unknown,
+    Running,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lease {
+    pub operation: OperationId,
+    pub slots: u32,
+    pub cancel_requested: bool,
+    pub unknown: bool,
+    pub provider_capacity: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launch {
+    pub generation: Generation,
+    pub task: Task,
+    pub lease: Lease,
+    pub requirements: Requirements,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskState {
+    /// The reason is a projection from current inputs, never a saved grant.
+    Queued(Option<Blocked>),
+    Active(Lease),
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledTask {
+    pub id: TaskId,
+    pub requirements: Requirements,
+    pub attempts: u16,
+    pub operation: Option<OperationId>,
+    pub state: TaskState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub run: RunId,
+    pub sequence: i64,
+    pub plan_sequence: i64,
+    pub project: ProjectId,
+    pub state: State,
+    pub tasks: Vec<ScheduledTask>,
+}
+
+/// Read under the same lock as the intent. The counters include all earlier
+/// workflows. Lower live limits restrict future grants only.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    pub global: i64,
+    pub project: i64,
+    pub global_limit: u16,
+    pub provider_limit: u16,
+    pub project_limit: u16,
+    pub attempts: u16,
+    pub depth: u16,
+}
+
+impl Budget {
+    pub fn check(&self, slots: u32, provider: u16) -> Result<(), Blocked> {
+        let added = i64::from(slots);
+        if self.project + added > i64::from(self.project_limit) {
+            Err(Blocked::Project)
+        } else if self.global + added > i64::from(self.global_limit) {
+            Err(Blocked::Global)
+        } else if self.global + added > i64::from(provider.min(self.provider_limit)) {
+            Err(Blocked::Provider)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub struct Admission<'a> {
+    pub provider: &'a Provider,
+    pub budget: Budget,
+    pub current_grants: bool,
+    pub held: &'a [Launch],
+}
+
+impl Schedule {
+    pub fn new(
+        g: &Generation,
+        mut requirements: BTreeMap<TaskId, Requirements>,
+        stage_confirmed: bool,
+    ) -> Result<Self, Error> {
+        let workspace = g.workspace.as_ref().ok_or(Error::Unapproved)?;
+        let plan = g.plan().ok_or(Error::Unapproved)?;
+        if g.state != planning::State::Review
+            || !matches!(
+                plan.disposition,
+                Disposition::Approved | Disposition::Automatic
+            )
+            || plan
+                .tasks
+                .iter()
+                .any(|t| !plan.endorsements.contains_key(&t.id))
+        {
+            return Err(Error::Unapproved);
+        }
+        plan.validate(&g.input).map_err(|_| Error::Invalid)?;
+        let policy = Policy {
+            settings: &workspace.settings,
+            permitted: true,
+            paid_usage_allowed_or_unused: true,
+            within_limits: true,
+            material_ambiguity: false,
+        };
+        if policy.evaluate(Action::MajorStage) == Outcome::Confirm && !stage_confirmed {
+            return Err(Error::Confirmation);
+        }
+        let tasks: Vec<_> = plan
+            .tasks
+            .iter()
+            .map(|t| ScheduledTask {
+                id: t.id.clone(),
+                requirements: requirements.remove(&t.id).unwrap_or_default(),
+                attempts: 0,
+                operation: None,
+                state: TaskState::Queued(None),
+            })
+            .collect();
+        if !requirements.is_empty() || tasks.iter().any(|t| !t.requirements.valid()) {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            run: g.input.run,
+            sequence: 1,
+            plan_sequence: g.sequence,
+            project: g.input.project,
+            state: State::Running,
+            tasks,
+        })
+    }
+
+    pub fn status(&self) -> Status {
+        if self
+            .tasks
+            .iter()
+            .any(|t| matches!(t.state, TaskState::Active(_)))
+        {
+            Status::Active
+        } else if self.tasks.iter().all(|t| t.state == TaskState::Succeeded) {
+            Status::Finished
+        } else if self
+            .tasks
+            .iter()
+            .any(|t| matches!(t.state, TaskState::Failed | TaskState::Cancelled))
+        {
+            Status::Failed
+        } else {
+            Status::Waiting
+        }
+    }
+
+    fn advance(&mut self) -> Result<(), Error> {
+        self.sequence = self.sequence.checked_add(1).ok_or(Error::Stale)?;
+        Ok(())
+    }
+
+    pub fn control(&mut self, command: Control, budget: Budget) -> Result<(), Error> {
+        if self.state == State::Cancelled || self.status() == Status::Finished {
+            return Err(Error::Stale);
+        }
+        match command {
+            Control::Pause if self.state == State::Running => self.state = State::Paused,
+            Control::Resume if self.state == State::Paused => self.state = State::Running,
+            Control::Cancel => {
+                self.state = State::Cancelled;
+                for t in &mut self.tasks {
+                    match &mut t.state {
+                        TaskState::Active(lease) => lease.cancel_requested = true,
+                        TaskState::Queued(_) => t.state = TaskState::Cancelled,
+                        _ => {}
+                    }
+                }
+            }
+            Control::Retry(id) => {
+                let t = self
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == id && t.state == TaskState::Failed)
+                    .ok_or(Error::Stale)?;
+                if t.attempts >= budget.attempts {
+                    return Err(Error::Limit);
+                }
+                t.state = TaskState::Queued(None);
+            }
+            _ => return Err(Error::Stale),
+        }
+        self.advance()
+    }
+
+    pub fn observe(
+        &mut self,
+        operation: OperationId,
+        observation: Observation,
+    ) -> Result<(), Error> {
+        let t = self
+            .tasks
+            .iter_mut()
+            .find(|t| t.operation == Some(operation))
+            .ok_or(Error::Stale)?;
+        let TaskState::Active(mut lease) = t.state else {
+            return Err(Error::Stale);
+        };
+        if lease.operation != operation {
+            return Err(Error::Stale);
+        }
+        t.state = match observation {
+            Observation::Running | Observation::Unknown => {
+                lease.unknown = observation == Observation::Unknown;
+                TaskState::Active(lease)
+            }
+            Observation::Succeeded => TaskState::Succeeded,
+            Observation::Failed => TaskState::Failed,
+            Observation::Cancelled => TaskState::Cancelled,
+        };
+        self.advance()
+    }
+
+    fn blocked(&self, t: &ScheduledTask, task: &Task, a: &Admission<'_>) -> Option<Blocked> {
+        use Blocked::*;
+        if self.state != State::Running {
+            return Some(Paused);
+        }
+        if task.dependencies.iter().any(|d| {
+            !self
+                .tasks
+                .iter()
+                .any(|p| p.id == *d && p.state == TaskState::Succeeded)
+        }) {
+            return Some(Dependency);
+        }
+        if !a.current_grants || !a.provider.permitted {
+            return Some(Permission);
+        }
+        if !a.provider.paid_usage_allowed_or_unused {
+            return Some(PaidUsage);
+        }
+        if !task
+            .capabilities
+            .iter()
+            .all(|c| a.provider.capabilities.contains(c))
+        {
+            return Some(Capability);
+        }
+        if !a.provider.controlled || t.requirements.delegation == Delegation::Opaque {
+            return Some(Opaque);
+        }
+        if matches!(t.requirements.delegation, Delegation::Managed{depth,..} if depth > a.budget.depth)
+        {
+            return Some(Depth);
+        }
+        if t.attempts > 0 && t.attempts >= a.budget.attempts {
+            return Some(Attempts);
+        }
+        for other in a.held {
+            if !t
+                .requirements
+                .resources
+                .is_disjoint(&other.requirements.resources)
+            {
+                return Some(Resource);
+            }
+            if task.scopes.iter().any(|x| {
+                other
+                    .task
+                    .scopes
+                    .iter()
+                    .any(|y| planning::collides(x, y) || planning::collides(y, x))
+            }) {
+                return Some(Files);
+            }
+        }
+        a.budget
+            .check(t.requirements.slots(), a.provider.capacity)
+            .err()
+    }
+
+    pub fn project_queue(
+        &mut self,
+        g: &Generation,
+        admission: &Admission<'_>,
+    ) -> Result<(), Error> {
+        let tasks = &g.plan().ok_or(Error::Storage)?.tasks;
+        if self.run != g.input.run
+            || self.plan_sequence != g.sequence
+            || self.project != g.input.project
+            || self.tasks.len() != tasks.len()
+        {
+            return Err(Error::Storage);
+        }
+        for (i, task) in tasks.iter().enumerate() {
+            let t = &self.tasks[i];
+            if task.id != t.id {
+                return Err(Error::Storage);
+            }
+            if matches!(t.state, TaskState::Queued(_)) {
+                self.tasks[i].state = TaskState::Queued(self.blocked(t, task, admission));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn launch(&self, g: &Generation, t: &ScheduledTask, lease: Lease) -> Result<Launch, Error> {
+        let task = g
+            .plan()
+            .and_then(|p| p.tasks.iter().find(|item| item.id == t.id))
+            .ok_or(Error::Storage)?;
+        Ok(Launch {
+            generation: g.clone(),
+            task: task.clone(),
+            lease,
+            requirements: t.requirements.clone(),
+        })
+    }
+
+    /// The journal supplies the oldest project first. A multi-slot grant that
+    /// fits the limits must be allowed to drain global capacity, otherwise a
+    /// stream of one-slot tasks can bypass that project forever.
+    pub fn select(
+        &mut self,
+        g: &Generation,
+        admission: &Admission<'_>,
+    ) -> Result<Selection, Error> {
+        self.project_queue(g, admission)?;
+        for i in 0..self.tasks.len() {
+            let t = &mut self.tasks[i];
+            match t.state {
+                TaskState::Queued(None) => {}
+                TaskState::Queued(Some(
+                    reason @ (Blocked::Project | Blocked::Global | Blocked::Provider),
+                )) => {
+                    let slots = t.requirements.slots();
+                    let b = admission.budget;
+                    let cap = b
+                        .project_limit
+                        .min(b.global_limit)
+                        .min(b.provider_limit)
+                        .min(admission.provider.capacity);
+                    if slots > 1 && slots <= u32::from(cap) {
+                        return Ok(if reason == Blocked::Project {
+                            Selection::DrainProject
+                        } else {
+                            Selection::Drain
+                        });
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+            let lease = Lease {
+                operation: OperationId::new(),
+                slots: t.requirements.slots(),
+                cancel_requested: false,
+                unknown: true,
+                provider_capacity: admission.provider.capacity,
+            };
+            t.state = TaskState::Active(lease);
+            t.operation = Some(lease.operation);
+            t.attempts = t.attempts.checked_add(1).ok_or(Error::Limit)?;
+            for other in &mut self.tasks {
+                if matches!(other.state, TaskState::Queued(_)) {
+                    other.state = TaskState::Queued(None);
+                }
+            }
+            self.advance()?;
+            return Ok(Selection::Grant(Box::new(self.launch(
+                g,
+                &self.tasks[i],
+                lease,
+            )?)));
+        }
+        Ok(Selection::Skip)
+    }
+}
+
+pub enum Selection {
+    Grant(Box<Launch>),
+    Skip,
+    DrainProject,
+    Drain,
+}

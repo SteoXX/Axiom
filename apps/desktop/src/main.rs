@@ -8,6 +8,7 @@ mod implementation;
 mod inbox;
 mod linked;
 mod messages;
+mod pipeline;
 mod plan_graph;
 mod planning;
 mod workspace;
