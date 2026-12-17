@@ -155,6 +155,32 @@ impl SqliteJournal {
             .collect()
     }
 
+    /// Queue only missing checks for the integrated vector. This path has
+    /// no reviewer adapter and never grants permission to start a model.
+    pub async fn verify_delivery_at(&self, run: RunId, consent: Consent) -> Result<bool, Error> {
+        let (candidate, missing) = candidate::build(self, run).await?;
+        if candidate.sequence != consent.sequence {
+            return Err(Error::Stale);
+        }
+        let mut tx = self.review_tx(run, consent.revision.unwrap_or(0)).await?;
+        journal::guard(&mut tx, &candidate).await?;
+        journal::check_limits(&mut tx, run, consent.limits).await?;
+        if journal::latest(&mut tx, run).await?.is_some_and(|r| {
+            r.pending()
+                || r.candidate().sequence >= candidate.sequence
+                || r.stage == Stage::Exhausted
+        }) {
+            return Err(Error::Stale);
+        }
+        if missing.is_empty() {
+            candidate.validate()?;
+            return Ok(false);
+        }
+        repair::verify(&mut tx, run, candidate.sequence, consent.request, &missing).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(true)
+    }
+
     /// Explicit admission for a completed run. None means final-vector checks
     /// were queued first. The ordinary driver can execute those without AI.
     pub async fn start_review(

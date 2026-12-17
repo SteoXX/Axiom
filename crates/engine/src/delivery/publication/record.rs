@@ -138,7 +138,12 @@ impl Publication {
         self.state = match decision {
             Ok(Decision::Blocked(b)) => State::Blocked(b),
             Ok(Decision::Merged) => State::Merged,
-            Ok(Decision::Apply(_)) if remote.pull.is_some() => State::Observed(Effect::Create),
+            Ok(Decision::Apply(_))
+                if observed(Effect::Create, &self.destination, &remote, self.pr) =>
+            {
+                State::Observed(Effect::Create)
+            }
+            Ok(Decision::Apply(Effect::Push)) => State::Blocked(Block::Stale),
             Ok(Decision::Apply(_)) if remote.branch.as_ref() == Some(&self.destination.head) => {
                 State::Observed(Effect::Push)
             }
