@@ -15,6 +15,25 @@ use tokio::{
 };
 
 pub(super) const MAX_INPUT: usize = 8192;
+// A reviewed plan includes the prior task graph and its saved decisions.
+// Keep room for both the echoed request and the proposal in a 64 KiB report.
+pub(super) const MAX_REVIEW_INPUT: usize = 16 * 1024;
+
+pub(super) enum Input<'a> {
+    Standard(&'a str),
+    Review(&'a str),
+}
+
+impl<'a> Input<'a> {
+    fn bounded(self) -> Result<&'a str, DiscoveryError> {
+        match self {
+            Self::Standard(s) if s.len() <= MAX_INPUT => Ok(s),
+            Self::Review(s) if s.len() <= MAX_REVIEW_INPUT => Ok(s),
+            _ => Err(DiscoveryError::InvalidOutput),
+        }
+    }
+}
+
 const MAX_BYTES: u64 = 64 * 1024;
 // The host CLI prints every page of the project's thread list at once.
 const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
@@ -113,11 +132,9 @@ impl Probe for PathBuf {
 pub(super) async fn execute(
     path: &Path,
     args: &[&str],
-    input: Option<&str>,
+    input: Option<Input<'_>>,
 ) -> Result<Reply, DiscoveryError> {
-    if input.is_some_and(|text| text.len() > MAX_INPUT) {
-        return Err(DiscoveryError::InvalidOutput);
-    }
+    let input = input.map(Input::bounded).transpose()?;
 
     let mut command = Command::new(path);
     command
@@ -320,12 +337,20 @@ mod tests {
             fs::write(&cli, format!("#!/bin/sh\npython3 -c \"{script}\" \"$@\"\n")).unwrap();
             fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let reply = execute(&cli, &["-"], Some("è\n!")).await;
+        let reply = execute(&cli, &["-"], Some(Input::Standard("è\n!"))).await;
         assert!(matches!(reply,Ok(Reply::Success(text)) if text.trim()=="c3a80a21"));
         assert!(matches!(
-            execute(&cli, &["-"], Some(&"x".repeat(8193))).await,
+            execute(&cli, &["-"], Some(Input::Standard(&"x".repeat(8193)))).await,
             Err(DiscoveryError::InvalidOutput)
         ));
+    }
+
+    #[test]
+    fn only_review_context_can_exceed_the_standard_input_limit() {
+        let text = "è".repeat(MAX_REVIEW_INPUT / 2);
+        assert!(Input::Standard(&text).bounded().is_err());
+        assert_eq!(Input::Review(&text).bounded().unwrap(), text);
+        assert!(Input::Review(&(text + "x")).bounded().is_err());
     }
 
     #[cfg(unix)]

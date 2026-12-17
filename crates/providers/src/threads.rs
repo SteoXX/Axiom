@@ -68,7 +68,7 @@ impl LocalCli {
     async fn call<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         args: &[&str],
-        input: Option<&str>,
+        input: Option<cli::Input<'_>>,
     ) -> Result<T, Error> {
         match cli::execute(&self.0, args, input).await {
             Ok(Reply::Success(text)) if args.starts_with(&["thread", "list"]) => {
@@ -92,7 +92,7 @@ impl LocalCli {
         &self,
         project: ProjectId,
         title: &str,
-        prompt: &str,
+        prompt: cli::Input<'_>,
         model: &str,
         effort: &str,
     ) -> Result<(ThreadId, TurnId), Error> {
@@ -364,7 +364,7 @@ impl LocalThreads for LocalCli {
         self.start_turn(
             run.project,
             &title(run),
-            &prompt,
+            cli::Input::Standard(&prompt),
             Profile::MODEL,
             "reasoningEffort=medium",
         )
@@ -396,7 +396,7 @@ impl LocalThreads for LocalCli {
         let reply: Receipt = self
             .call(
                 &["thread", "send", &thread.to_string(), "-", "--json"],
-                Some(&prompt),
+                Some(cli::Input::Standard(&prompt)),
             )
             .await?;
         if reply.thread_id != thread || run.first.as_ref() == Some(&reply.run_id) {

@@ -116,7 +116,7 @@ Run `cargo test --locked -p axiom-infrastructure` for the offline GitHub adapter
 
 Run `cargo test --locked -p axiom-engine --test planning`, `cargo test --locked -p axiom-infrastructure --test planning` and `cargo test --locked -p axiom-providers threads::planning`. These offline tests cover single and branching graphs, contradictory scopes, missing coverage, unsupported targets, malformed replies, native prompts, competing starts and reopening after a lost receipt.
 
-For a separate live trial, follow the [T3 setup and billing guidance](PROVIDERS.md#local-clarification) with a dedicated, disposable local T3 project and a fresh absolute Axiom profile. Use the existing authorized Codex account only. The prompt forbids tools and edits. T3 may still have full access. The example supplies synthetic permissions and conventions without reading any checkout. Keep its output private. The combined prompt must fit 8,192 bytes.
+For a separate live trial, follow the [T3 setup and billing guidance](PROVIDERS.md#local-clarification) with a dedicated, disposable local T3 project and a fresh absolute Axiom profile. Use the existing authorized Codex account only. The prompt forbids tools and edits. T3 may still have full access. The example supplies synthetic permissions and conventions without reading any checkout. Keep its output private. For these examples and legacy protocols the combined prompt must fit 8,192 bytes. Desktop plan review (protocol 3) allows 16,384 UTF-8 bytes including previous tasks and answers. Over-limit input must fail before recording a launch or contacting T3. Keep the saved answer and start a narrower request if necessary.
 
 ```sh
 cargo build --locked -p axiom-infrastructure --example plan

@@ -157,7 +157,7 @@ impl FeatureThreads for LocalCli {
             .start_turn(
                 project,
                 &title(run),
-                &prompt(run, brief),
+                cli::Input::Standard(&prompt(run, brief)),
                 Profile::MODEL,
                 "reasoningEffort=medium",
             )

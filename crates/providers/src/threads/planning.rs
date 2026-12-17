@@ -45,7 +45,11 @@ Use 2 to 6 distinct choices. Recommend by 1-based position. Only for a visual de
     } else {
         format!("{}\n{options}{instructions}\n{input}", g.thread_title())
     };
-    if prompt.len() > crate::cli::MAX_INPUT {
+    let limit = match g.protocol {
+        Protocol::V1 | Protocol::V2 => crate::cli::MAX_INPUT,
+        Protocol::V3 => crate::cli::MAX_REVIEW_INPUT,
+    };
+    if prompt.len() > limit {
         return Err(Error::InvalidInput);
     }
     Ok(prompt)
@@ -139,8 +143,13 @@ impl PlanningThreads for LocalCli {
 
     async fn launch(&self, g: &Generation) -> Result<Binding, Error> {
         let (model, effort) = profile(g.model);
+        let text = prompt(g)?;
+        let input = match g.protocol {
+            Protocol::V1 | Protocol::V2 => crate::cli::Input::Standard(&text),
+            Protocol::V3 => crate::cli::Input::Review(&text),
+        };
         let (thread, turn) = self
-            .start_turn(g.t3_project, &g.thread_title(), &prompt(g)?, model, effort)
+            .start_turn(g.t3_project, &g.thread_title(), input, model, effort)
             .await?;
         Ok(Binding { thread, turn })
     }
@@ -278,6 +287,13 @@ mod tests {
         g.revision = Revision(2.try_into().unwrap());
         assert_ne!(first, g.thread_title());
         assert_ne!(original, prompt(&g).unwrap());
+        g.input.brief = "é".repeat(3500);
+        assert!(prompt(&g).unwrap().len() > crate::cli::MAX_INPUT);
+        g.input.brief.push_str(&"é".repeat(5000));
+        assert!(matches!(prompt(&g), Err(Error::InvalidInput)));
+        g.protocol = Protocol::V2;
+        g.input.brief = "é".repeat(3500);
+        assert!(matches!(prompt(&g), Err(Error::InvalidInput)));
     }
 
     #[test]
