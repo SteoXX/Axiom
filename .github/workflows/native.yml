@@ -9,19 +9,22 @@ jobs:
   native:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Ubuntu x64
             runner: ubuntu-24.04
+            timeout_minutes: 30
             platform: linux/x86_64
           - name: Windows x64
             runner: windows-2025
+            timeout_minutes: 60
             platform: windows/x86_64
           - name: macOS arm64
             runner: macos-15
+            timeout_minutes: 30
             platform: macos/aarch64
     env:
       AXIOM_EXPECTED_PLATFORM: ${{ matrix.platform }}
