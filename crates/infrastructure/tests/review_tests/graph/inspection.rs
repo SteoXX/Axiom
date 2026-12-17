@@ -18,6 +18,7 @@ struct Reviewer {
     lost: bool,
     reused: bool,
     extra: bool,
+    contested_extra: bool,
     starts: Cell<usize>,
 }
 
@@ -29,6 +30,7 @@ impl Reviewer {
             lost: false,
             reused: false,
             extra: false,
+            contested_extra: false,
             starts: Cell::new(0),
         }
     }
@@ -94,6 +96,7 @@ impl ReviewThreads for Reviewer {
         if self.extra {
             let mut item = report.findings[0].clone();
             item.kind = Kind::Contract;
+            item.disputed = self.contested_extra;
             item.description = "Another regression in a public contract".into();
             report.findings.push(item);
         }
@@ -181,12 +184,12 @@ async fn lost_review_receipt_recovers_without_relaunch_and_one_clean_verificatio
     assert!(db.repair_review(run, disputed.revision).await.is_err());
     let key = &disputed.findings[0].key;
     let review = db
-        .decide_finding(run, disputed.revision, key, true)
+        .decide_finding(RequestId::new(), run, disputed.revision, key, true)
         .await
         .unwrap();
     assert!(db.disputed_reviews(None).await.unwrap().is_empty());
     assert!(
-        db.decide_finding(run, disputed.revision, key, false)
+        db.decide_finding(RequestId::new(), run, disputed.revision, key, false)
             .await
             .is_err()
     );
@@ -296,7 +299,8 @@ async fn tightening_either_limit_retires_authorized_but_unstarted_repairs() {
         let shown = db.review_limits(run).await.unwrap();
         super::super::scheduler::set(&editor, project, Layer::Ceilings, &[(limit, 1)]).await;
         assert_eq!(
-            db.repair_review_at(run, r.revision, shown).await,
+            db.repair_review_at(RequestId::new(), run, r.revision, shown)
+                .await,
             Err(feature::Error::Stale)
         );
         assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
@@ -347,4 +351,48 @@ async fn an_exhausted_problem_does_not_consume_the_third_cycle_for_an_independen
             if r.stopped.contains(&f.key) { 2 } else { 1 }
         );
     }
+}
+
+#[tokio::test]
+async fn a_dispute_does_not_defer_or_reopen_a_confirmed_stop() {
+    use super::super::scheduler::set;
+    use axiom_engine::settings::Limit;
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    let mut reviewer = Reviewer::reporting(VERSION);
+    reviewer.extra = true;
+    reviewer.contested_extra = true;
+    let pending = db.start_review(run, &reviewer).await.unwrap().unwrap();
+    let project = pending.candidate().input.project;
+    set(&db, project, Layer::Ceilings, &[(Limit::Attempts, 0)]).await;
+    let request = RequestId::new();
+    let r = db
+        .inspect_review_at(run, &reviewer, request, pending.revision)
+        .await
+        .unwrap();
+    assert!(r.disputed());
+    assert_eq!(r.stopped.len(), 1);
+    assert_eq!(db.budget_inbox(None).await.unwrap().len(), 1);
+    assert_eq!(db.disputed_reviews(None).await.unwrap().len(), 1);
+    set(&db, project, Layer::Ceilings, &[]).await;
+    let disputed = &r
+        .findings
+        .iter()
+        .find(|f| f.disposition == Disposition::Disputed)
+        .unwrap()
+        .key;
+    assert!(
+        db.decide_finding(request, run, r.revision, disputed, false)
+            .await
+            .is_err()
+    );
+    let resolved = db
+        .decide_finding(RequestId::new(), run, r.revision, disputed, false)
+        .await
+        .unwrap();
+    assert_eq!(resolved.stage, Stage::Exhausted);
+    assert!(!resolved.clear());
+    assert!(!resolved.repairable());
+    assert_eq!(db.budget_inbox(None).await.unwrap().len(), 1);
+    assert!(db.disputed_reviews(None).await.unwrap().is_empty());
 }

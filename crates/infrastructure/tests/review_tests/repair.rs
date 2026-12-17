@@ -208,3 +208,87 @@ async fn dependent_corrections_retain_transitive_input_edges_even_in_reverse_id_
     let first = pending.grant(&provider).unwrap().unwrap();
     assert_eq!(first.task.id, producer.id);
 }
+
+#[tokio::test]
+async fn tightening_one_owner_replays_only_surviving_corrections_and_their_checks() {
+    use axiom_engine::{history::Status, inspection::Candidate, scheduler::Observation};
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, req) = setup(dir.path()).await;
+    let original = graph(&p, &project, &req, &["api", "ui"]).await;
+    let mut g = original.clone();
+    let mut s = Schedule::new(&g, Default::default(), true).unwrap();
+    let grants = s.approved_scopes.clone();
+    let plan = original.plan().unwrap();
+    let api = &plan.tasks[0];
+    let ui = &plan.tasks[1];
+    let findings = [finding(api, "filter"), finding(ui, "label")];
+    complete(&mut s);
+    let first = Extension::repair(&s, &g, &findings[..1]).unwrap();
+    first.enqueue(&mut s, &mut g).unwrap();
+    complete(&mut s);
+    let prior = s.tasks.clone();
+    let candidate = Candidate {
+        run: s.run,
+        sequence: s.sequence,
+        input: g.input.clone(),
+        plan: plan.clone(),
+        vector: Default::default(),
+        changes: Default::default(),
+        checks: vec![],
+        operations: prior
+            .iter()
+            .map(|t| (t.id.clone(), t.operation.unwrap()))
+            .collect(),
+    };
+    let second = Extension::repair(&s, &g, &findings).unwrap();
+    second.enqueue(&mut s, &mut g).unwrap();
+    let provider = Provider::local(3);
+    let a = admission(&provider);
+    let mut active = Pending::new(s.clone(), g.clone(), (1, 1), &a).unwrap();
+    let started = active.grant(&provider).unwrap().unwrap();
+    let mut active = active.schedule;
+    let both = [api.id.clone(), ui.id.clone()].into();
+    assert!(active.retire_repairs(&g, &candidate, &both).unwrap());
+    assert_eq!(
+        active.tasks[prior.len()].state,
+        TaskState::Active(started.lease)
+    );
+
+    s.control(Control::Pause, a.budget).unwrap();
+    let ui_fix = s.tasks[prior.len() + 1].id.clone();
+    assert!(
+        s.retire_repairs(&g, &candidate, &[api.id.clone()].into())
+            .unwrap()
+    );
+    let mut replay: Schedule = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    replay.approved_scopes = grants;
+    let mut restored = original.clone();
+    first.project(&mut replay, &mut restored).unwrap();
+    second.project(&mut replay, &mut restored).unwrap();
+    assert_eq!(replay, s);
+    assert_eq!(s.tasks[..prior.len()], prior);
+    let additions = &restored.plan().unwrap().tasks[prior.len()..];
+    assert_eq!(additions.len(), 3);
+    assert_eq!(additions[0].id, ui_fix);
+    assert_eq!(s.derived[&additions[1].id], api.id);
+    assert_eq!(s.derived[&additions[2].id], plan.tasks[2].id);
+    for check in &additions[1..] {
+        assert_eq!(check.role, Role::Verifier);
+        assert_eq!(check.dependencies, std::slice::from_ref(&ui_fix));
+    }
+    assert!(!s.retire_repairs(&restored, &candidate, &both).unwrap());
+    assert_eq!(s.status(), Status::Failed);
+    assert!(!s.has_queued_repair(&restored));
+
+    replay.control(Control::Resume, a.budget).unwrap();
+    for task in additions {
+        let mut pending = Pending::new(replay, restored.clone(), (1, 1), &a).unwrap();
+        let launch = pending.grant(&provider).unwrap().unwrap();
+        assert_eq!(launch.task.id, task.id);
+        replay = pending.schedule;
+        replay
+            .observe(launch.lease.operation, Observation::Succeeded)
+            .unwrap();
+    }
+    assert_eq!(replay.status(), Status::Finished);
+}

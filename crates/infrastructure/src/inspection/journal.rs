@@ -1,5 +1,5 @@
 use super::*;
-use axiom_engine::{history::Status, ids::RequestId, planning::Generation};
+use axiom_engine::{history::Status, planning::Generation};
 use sqlx::SqliteConnection;
 
 pub(super) async fn latest(db: &mut SqliteConnection, run: RunId) -> Result<Option<Review>, Error> {
@@ -68,6 +68,14 @@ impl SqliteJournal {
 }
 
 pub(super) async fn append(db: &mut SqliteConnection, r: &mut Review) -> Result<(), Error> {
+    command(db, r, RequestId::new()).await
+}
+
+pub(super) async fn command(
+    db: &mut SqliteConnection,
+    r: &mut Review,
+    request: RequestId,
+) -> Result<(), Error> {
     r.revision = r.revision.checked_add(1).ok_or(Error::Storage)?;
     sqlx::query(
         "INSERT INTO review_events(run_id,schedule_sequence,revision,operation,command_id,state)
@@ -77,7 +85,7 @@ pub(super) async fn append(db: &mut SqliteConnection, r: &mut Review) -> Result<
     .bind(r.candidate().sequence)
     .bind(r.revision)
     .bind(r.job.id.to_string())
-    .bind(RequestId::new().to_string())
+    .bind(request.to_string())
     .bind(history::encode(r).map_err(storage)?)
     .execute(db)
     .await
@@ -144,7 +152,7 @@ pub(super) async fn exhausted(
     review: &mut Review,
     charged: bool,
 ) -> Result<(), Error> {
-    if !charged && !review.repairable() {
+    if !charged && review.stage != Stage::Reviewed {
         return Ok(());
     }
     let run = review.candidate().run;
@@ -156,7 +164,7 @@ pub(super) async fn exhausted(
         .filter(|f| review.eligible(f))
         .map(|f| f.key.clone())
         .collect();
-    if keys.is_empty() {
+    if keys.is_empty() && (charged || review.stopped.is_empty()) {
         return Ok(());
     }
     let over = |used: u16, limit: u16| if charged { used > limit } else { used >= limit };
@@ -183,7 +191,7 @@ pub(super) async fn exhausted(
     }
     if !review.stopped.is_empty()
         && ((charged && review.stopped.len() > previously_stopped)
-            || (!charged && !review.repairable()))
+            || (!charged && !review.disputed() && !review.repairable()))
     {
         review.stage = Stage::Exhausted;
     }

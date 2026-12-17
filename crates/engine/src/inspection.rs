@@ -15,6 +15,7 @@ use crate::{
     quality::ProblemId,
     scheduler::Provider,
 };
+pub use assess::decide_finding;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -26,6 +27,7 @@ pub struct Candidate {
     pub plan: Plan,
     pub vector: Vector,
     pub operations: BTreeMap<TaskId, OperationId>,
+    /// Every writer tip, including a reverted tree with an empty patch.
     pub changes: BTreeMap<RepositoryId, Change>,
     pub checks: Vec<CheckResult>,
 }

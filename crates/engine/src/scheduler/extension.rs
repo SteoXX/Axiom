@@ -5,8 +5,8 @@ use super::{Error, Schedule, ScheduledTask, State, TaskState};
 use crate::{
     execution,
     history::Status,
-    ids::OperationId,
-    inspection::Finding,
+    ids::{OperationId, RepositoryId},
+    inspection::{Candidate, Finding},
     planning::{Capability, Generation, Role, Task, TaskId},
 };
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,14 @@ fn objective(task: &Task, findings: &[&Finding]) -> Result<String, Error> {
     Ok(text)
 }
 
+// Writers check their own commits. Only another writer touching one of
+// the owner's inputs can require a separate check on the composed vector.
+fn needs_check(owner: &TaskId, task: &Task, changed: &[(&TaskId, RepositoryId)]) -> bool {
+    changed
+        .iter()
+        .any(|(writer, repo)| *writer != owner && task.scopes.iter().any(|s| s.repository == *repo))
+}
+
 impl Extension {
     pub fn repair(
         schedule: &Schedule,
@@ -109,16 +117,12 @@ impl Extension {
             additions.push(Addition::new(owner, Some(objective(task, &group)?))?);
             changed.push((owner, group[0].repository));
         }
-        // A writer already checks its own exact commit. Other contributions
-        // in any of its inputs can change that vector and require a new pass.
         for task in plan
             .tasks
             .iter()
             .filter(|t| !schedule.derived.contains_key(&t.id))
         {
-            if changed.iter().any(|(writer, repo)| {
-                **writer != task.id && task.scopes.iter().any(|s| s.repository == *repo)
-            }) {
+            if needs_check(&task.id, task, &changed) {
                 additions.push(Addition::new(&task.id, None)?);
             }
         }
@@ -190,6 +194,9 @@ impl Extension {
             .collect();
         let mut writers = Vec::new();
         for entry in &self.0 {
+            if schedule.retired.contains(&entry.id) {
+                continue;
+            }
             let owner = tasks
                 .iter()
                 .position(|t| t.id == entry.owner)
@@ -223,7 +230,9 @@ impl Extension {
                     self.0
                         .iter()
                         .filter(|other| {
-                            other.objective.is_some() && ancestors.contains(&other.owner)
+                            other.objective.is_some()
+                                && !schedule.retired.contains(&other.id)
+                                && ancestors.contains(&other.owner)
                         })
                         .map(|other| other.id.clone()),
                 );
@@ -265,12 +274,69 @@ impl Schedule {
         })
     }
 
-    pub fn retire_repairs(&mut self) -> Result<(), Error> {
-        for task in &mut self.tasks {
-            if self.derived.contains_key(&task.id) && matches!(task.state, TaskState::Queued(_)) {
-                task.state = TaskState::Cancelled;
+    /// Called under the settings lock. Keep the approved graph and every
+    /// started operation intact. Return whether this batch still needs review.
+    /// Reload the projection before admission to rebuild its dependency edges.
+    pub fn retire_repairs(
+        &mut self,
+        g: &Generation,
+        candidate: &Candidate,
+        owners: &BTreeSet<TaskId>,
+    ) -> Result<bool, Error> {
+        let tasks = &g.plan().ok_or(Error::Storage)?.tasks;
+        if candidate.run != self.run
+            || self
+                .tasks
+                .iter()
+                .map(|t| &t.id)
+                .ne(tasks.iter().map(|t| &t.id))
+        {
+            return Err(Error::Storage);
+        }
+        let mut retired = BTreeSet::new();
+        let mut changed = Vec::new();
+        let mut checks = Vec::new();
+        for (scheduled, task) in self.tasks.iter().zip(tasks) {
+            if candidate.operations.contains_key(&task.id) {
+                continue;
+            }
+            let owner = self.derived.get(&task.id).ok_or(Error::Storage)?;
+            let queued = matches!(scheduled.state, TaskState::Queued(_));
+            if let Some(scope) = execution::writer(task) {
+                if queued && owners.contains(owner) {
+                    retired.insert(task.id.clone());
+                } else {
+                    changed.push((owner, scope.repository));
+                }
+            } else if queued {
+                checks.push((owner, task));
             }
         }
-        self.advance()
+        for (owner, check) in checks {
+            if !needs_check(owner, check, &changed) {
+                retired.insert(check.id.clone());
+            }
+        }
+        let remaining = !changed.is_empty();
+        self.advance()?;
+        if remaining {
+            // A cancelled node fails the whole schedule. Omit withdrawn
+            // additions on replay so surviving checks join only live writers.
+            self.tasks.retain(|t| !retired.contains(&t.id));
+            for id in &retired {
+                self.derived.remove(id);
+                if let Some(scopes) = &mut self.approved_scopes {
+                    scopes.remove(id);
+                }
+            }
+            self.retired.extend(retired);
+        } else {
+            for task in &mut self.tasks {
+                if retired.contains(&task.id) {
+                    task.state = TaskState::Cancelled;
+                }
+            }
+        }
+        Ok(remaining)
     }
 }

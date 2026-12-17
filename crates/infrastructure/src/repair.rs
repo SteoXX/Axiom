@@ -3,7 +3,7 @@
 use crate::{history, planning, scheduler};
 use axiom_engine::{
     feature::Error,
-    ids::RunId,
+    ids::{RequestId, RunId},
     inspection::Finding,
     planning::{Generation, TaskId},
     scheduler::{Error as ScheduleError, Extension, Schedule},
@@ -52,9 +52,10 @@ pub(super) async fn append(
     db: &mut Transaction<'_, Sqlite>,
     run: RunId,
     expected_sequence: i64,
+    request: RequestId,
     findings: &[Finding],
 ) -> Result<(), Error> {
-    extend(db, run, expected_sequence, |s, g| {
+    extend(db, run, expected_sequence, request, |s, g| {
         Extension::repair(s, g, findings)
     })
     .await
@@ -64,9 +65,10 @@ pub(super) async fn verify(
     db: &mut Transaction<'_, Sqlite>,
     run: RunId,
     expected_sequence: i64,
+    request: RequestId,
     missing: &BTreeSet<TaskId>,
 ) -> Result<(), Error> {
-    extend(db, run, expected_sequence, |_, _| {
+    extend(db, run, expected_sequence, request, |_, _| {
         Extension::verify(missing)
     })
     .await
@@ -76,6 +78,7 @@ async fn extend(
     db: &mut SqliteConnection,
     run: RunId,
     expected_sequence: i64,
+    request: RequestId,
     build: impl FnOnce(&Schedule, &Generation) -> Result<Extension, ScheduleError>,
 ) -> Result<(), Error> {
     let (mut schedule, mut generation) = scheduler::load(db, run)
@@ -98,7 +101,9 @@ async fn extend(
     extension
         .enqueue(&mut schedule, &mut generation)
         .map_err(failure)?;
-    scheduler::extend(db, &schedule).await.map_err(failure)?;
+    scheduler::extend(db, &schedule, request)
+        .await
+        .map_err(failure)?;
     sqlx::query("INSERT INTO schedule_extensions(run_id,sequence,state) VALUES(?,?,?)")
         .bind(run.to_string())
         .bind(schedule.sequence)

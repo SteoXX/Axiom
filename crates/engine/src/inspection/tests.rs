@@ -127,7 +127,7 @@ fn advance(p: &mut Packet) {
     let c = &mut p.candidate;
     let id = c.checks[0].check.repository;
     c.vector.insert(id, commit("c"));
-    c.checks[0].vector = c.vector.clone();
+    c.checks[0].vector.insert(id, commit("c"));
     let change = c.changes.get_mut(&id).unwrap();
     change.commits.push(commit("c"));
     change.diff = PATCH
@@ -210,12 +210,31 @@ fn one_stable_problem_across_order_wording_citations_revisions_and_reassignment(
     let first = p.assess(r.clone()).unwrap();
     r.findings.reverse();
     assert_eq!(p.assess(r).unwrap(), first);
-    assert_eq!(first.len(), 1);
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].key, first[1].key);
     assert_eq!(first[0].severity, Severity::High);
-    assert_eq!(first[0].disposition, Disposition::Disputed);
-    assert!(first[0].blocking());
-    assert!(!first[0].actionable(true));
-    p.prior = first;
+    assert_eq!(first[0].disposition, Disposition::Confirmed);
+    assert_eq!(first[0].evidence, "+first");
+    assert_eq!(first[1].severity, Severity::Medium);
+    assert_eq!(first[1].disposition, Disposition::Disputed);
+    assert_eq!(first[1].evidence, "+second");
+    assert!(first[1].blocking());
+    assert!(!first[1].actionable(true));
+
+    let mut confirmed = first.clone();
+    decide_finding(&mut confirmed, &first[0].key, true).unwrap();
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(confirmed[0].evidence, "+first\n+second");
+    assert!(confirmed[0].actionable(false));
+
+    p.prior = first.clone();
+    decide_finding(&mut p.prior, &first[0].key, false).unwrap();
+    assert_eq!(p.prior[1].disposition, Disposition::Dismissed);
+    assert!(p.prior[0].blocking() && p.prior[0].actionable(false));
+    assert_eq!(
+        decide_finding(&mut p.prior, &first[0].key, false),
+        Err(Error::Stale)
+    );
     advance(&mut p);
     let c = &mut p.candidate;
     let new_owner = TaskId::try_from("successor".to_owned()).unwrap();
@@ -230,10 +249,27 @@ fn one_stable_problem_across_order_wording_citations_revisions_and_reassignment(
     let mut r = report(&p);
     r.findings[0].description = "Only one entry survives".into();
     r.findings[0].evidence = "+fixed".into();
+    r.findings[0].severity = Severity::Medium;
+    r.findings[0].disputed = true;
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    r.findings[0].disputed = false;
     let next = p.assess(r).unwrap();
+    assert_eq!(next[0].severity, Severity::High);
     assert_eq!(next[0].key, p.prior[0].key);
     assert_eq!(next[0].owner, new_owner);
     assert_eq!(next[0].sha, commit("c"));
+
+    p.prior.reverse();
+    let mut resolved = report(&p);
+    resolved.findings.clear();
+    resolved.resolutions.push(Resolution {
+        key: first[0].key.clone(),
+        evidence: "+fixed".into(),
+    });
+    let result = p.assess(resolved).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].disposition, Disposition::Resolved);
+    assert_eq!(result[0].description, first[0].description);
 }
 
 #[test]
@@ -425,4 +461,78 @@ fn deletion_only_fix_must_remove_the_unique_cited_addition_in_this_file() {
     p.candidate.changes.get_mut(&repo).unwrap().diff = removed;
     p.prior_changes.get_mut(&repo).unwrap().diff = PATCH.replace("+second", "+first");
     assert_eq!(p.assess(r), Err(Error::InvalidInput));
+}
+
+#[test]
+fn reverted_repository_needs_its_own_current_check_and_the_remaining_patch() {
+    let mut p = packet();
+    let c = &mut p.candidate;
+    let original = c.checks[0].check.repository;
+    let other = RepositoryId::new();
+    let mut repo = c.input.repositories[0].clone();
+    repo.id = other;
+    repo.commands = vec!["cargo check".into()];
+    c.input.repositories.push(repo);
+    c.input.single_task = false;
+
+    let mut task = c.plan.tasks[0].clone();
+    task.dependencies = vec![task.id.clone()];
+    task.id = "sibling".to_owned().try_into().unwrap();
+    task.scopes[0].repository = other;
+    task.checks[0].repository = other;
+    task.checks[0].command = "cargo check".into();
+    c.operations.insert(task.id.clone(), OperationId::new());
+    c.plan.endorsements.insert(
+        task.id.clone(),
+        c.plan.endorsements[&task.dependencies[0]].clone(),
+    );
+    c.vector.insert(other, commit("d"));
+    let mut patch = c.changes[&original].clone();
+    patch.commits = vec![commit("d")];
+    patch
+        .owners
+        .values_mut()
+        .for_each(|owner| *owner = task.id.clone());
+    c.changes.insert(other, patch);
+    c.checks.push(CheckResult {
+        owner: task.id.clone(),
+        check: task.checks[0].clone(),
+        vector: [(other, commit("d"))].into(),
+        exit: 0,
+        duration_ms: 10,
+    });
+    c.plan.tasks.push(task);
+    p.prior = p.assess(report(&p)).unwrap();
+    advance(&mut p);
+    let reverted = p.candidate.changes.get_mut(&original).unwrap();
+    reverted.owners.clear();
+    reverted.diff.clear();
+
+    let mut r = report(&p);
+    r.findings.clear();
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: COMMAND.into(),
+    });
+    let resolved = p.assess(r.clone()).unwrap();
+    assert_eq!(resolved[0].sha, commit("c"));
+    assert_eq!(resolved[0].disposition, Disposition::Resolved);
+    for evidence in ["cargo check", "-first"] {
+        let mut bad = r.clone();
+        bad.resolutions[0].evidence = evidence.into();
+        assert_eq!(p.assess(bad), Err(Error::InvalidInput));
+    }
+    let mut stale = p.clone();
+    stale.candidate.checks[0]
+        .vector
+        .insert(original, commit("b"));
+    assert_eq!(stale.assess(r.clone()), Err(Error::InvalidCandidate));
+    let mut missing = p.clone();
+    missing.candidate.changes.remove(&original);
+    assert_eq!(missing.assess(r.clone()), Err(Error::InvalidCandidate));
+    let unchanged = p.candidate.changes.get_mut(&other).unwrap();
+    unchanged.commits.insert(0, commit("e"));
+    unchanged.owners.clear();
+    unchanged.diff.clear();
+    assert_eq!(p.assess(r), Err(Error::InvalidCandidate));
 }

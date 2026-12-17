@@ -12,7 +12,7 @@ impl Candidate {
         if self.run != self.input.run
             || self.sequence <= 0
             || !matches!(self.plan.disposition, Approved | Automatic)
-            || self.changes.is_empty()
+            || self.changes.values().all(|c| c.diff.is_empty())
             || self
                 .vector
                 .keys()
@@ -23,6 +23,9 @@ impl Candidate {
         for task in &self.plan.tasks {
             if !self.operations.contains_key(&task.id)
                 || !self.plan.endorsements.contains_key(&task.id)
+                || task.scopes.iter().any(|scope| {
+                    !scope.write.is_empty() && !self.changes.contains_key(&scope.repository)
+                })
                 || task.checks.iter().any(|check| {
                     !self
                         .checks
@@ -48,7 +51,11 @@ impl Candidate {
         }
         for (repo, change) in &self.changes {
             let tip = self.vector.get(repo).ok_or(Error::InvalidCandidate)?;
-            if &change.base == tip || !change.commits.contains(tip) || change.owners.is_empty() {
+            if &change.base == tip
+                || change.commits.last() != Some(tip)
+                || change.diff.is_empty() != change.owners.is_empty()
+                || (change.diff.is_empty() && change.commits.len() < 2)
+            {
                 return Err(Error::InvalidCandidate);
             }
             let headers = change
@@ -210,10 +217,8 @@ impl Finding {
     fn merge(&mut self, other: Self) {
         // The budget counts one unit, but the owner needs every reproduction
         // and its corresponding impact and citation in the same order.
-        if other.disposition == Disposition::Disputed
-            || (self.disposition != Disposition::Disputed && other.severity > self.severity)
-        {
-            self.disposition = other.disposition;
+        if other.disposition == Disposition::Confirmed {
+            self.disposition = Disposition::Confirmed;
         }
         self.severity = self.severity.max(other.severity);
         for (field, extra) in [
@@ -237,19 +242,23 @@ impl Finding {
             .vector
             .get(&self.repository)
             .ok_or(Error::InvalidCandidate)?;
-        let change = candidate.changes.get(&self.repository);
-        if change.map_or(sha, |c| &c.base) != &previous.base {
+        let change = candidate
+            .changes
+            .get(&self.repository)
+            .ok_or(Error::InvalidInput)?;
+        if change.base != previous.base {
             return Err(Error::InvalidInput);
         }
         // Both patches are relative to the original base. A different SHA
         // does not establish that the quoted line was part of the repair.
-        let cited = match change.filter(|c| c.owners.contains_key(&self.path)) {
-            Some(c) => self.cites_repair(previous, c, &evidence),
-            None => candidate.checks.iter().any(|c| {
+        let cited = if change.owners.contains_key(&self.path) {
+            self.cites_repair(previous, change, &evidence)
+        } else {
+            candidate.checks.iter().any(|c| {
                 c.check.command == evidence
-                    && c.vector.contains_key(&self.repository)
+                    && c.vector.get(&self.repository) == Some(sha)
                     && self.criterion.is_none_or(|n| c.check.criterion.get() == n)
-            }),
+            })
         };
         if !cited || sha == &self.sha {
             return Err(Error::InvalidInput);
@@ -264,21 +273,63 @@ impl Finding {
     }
 }
 
+/// Only the contested observations are subject to a human decision.
+/// After confirmation both sets can share one repair brief and one charge.
+pub fn decide_finding(
+    findings: &mut Vec<Finding>,
+    key: &ProblemId,
+    confirm: bool,
+) -> Result<(), Error> {
+    let index = findings
+        .iter()
+        .position(|f| &f.key == key && f.disposition == Disposition::Disputed)
+        .ok_or(Error::Stale)?;
+    if !confirm {
+        if findings[index].unmet {
+            return Err(Error::InvalidInput);
+        }
+        findings[index].disposition = Disposition::Dismissed;
+        return Ok(());
+    }
+    let mut confirmed = findings.remove(index);
+    confirmed.disposition = Disposition::Confirmed;
+    if let Some(previous) = findings.iter_mut().find(|f| {
+        &f.key == key
+            && matches!(
+                f.disposition,
+                Disposition::Confirmed | Disposition::Informational
+            )
+    }) {
+        if confirmed.severity > previous.severity {
+            std::mem::swap(previous, &mut confirmed);
+        }
+        previous.merge(confirmed);
+    } else {
+        findings.insert(index, confirmed);
+    }
+    Ok(())
+}
+
 impl Packet {
     pub fn assess(&self, report: Report) -> Result<Vec<Finding>, Error> {
         self.candidate.validate()?;
         let unmet = self.candidate.decisions(&report)?;
-        let mut findings = BTreeMap::<ProblemId, Finding>::new();
+        // The dispute has its own evidence and decision, but the same budget key.
+        let mut findings = BTreeMap::<(ProblemId, bool), Finding>::new();
         let mut observations = report.findings;
         observations.sort_unstable();
         observations.dedup();
         // Put the highest-severity reproductions first in bounded worker briefs.
         for item in observations.into_iter().rev() {
             let finding = self.candidate.finding(item, &unmet)?;
-            if let Some(first) = findings.get_mut(&finding.key) {
+            let key = (
+                finding.key.clone(),
+                finding.disposition == Disposition::Disputed,
+            );
+            if let Some(first) = findings.get_mut(&key) {
                 first.merge(finding);
             } else {
-                findings.insert(finding.key.clone(), finding);
+                findings.insert(key, finding);
             }
         }
         if unmet
@@ -291,25 +342,35 @@ impl Packet {
             let prior = self
                 .prior
                 .iter()
-                .find(|f| f.key == resolution.key)
+                .filter(|f| {
+                    f.key == resolution.key
+                        && !matches!(
+                            f.disposition,
+                            Disposition::Resolved | Disposition::Dismissed
+                        )
+                })
+                .max_by_key(|f| (f.blocking(), f.severity))
                 .ok_or(Error::InvalidInput)?;
-            if matches!(
-                prior.disposition,
-                Disposition::Resolved | Disposition::Dismissed
-            ) || findings.contains_key(&resolution.key)
+            if findings.keys().any(|(key, _)| *key == resolution.key)
                 || prior.criterion.is_some_and(|n| unmet.contains(&n))
             {
                 return Err(Error::InvalidInput);
             }
-            findings.insert(resolution.key, prior.resolve(self, resolution.evidence)?);
+            findings.insert(
+                (resolution.key, false),
+                prior.resolve(self, resolution.evidence)?,
+            );
         }
-        // Silence or a severity downgrade cannot establish verified resolution.
-        if self.prior.iter().filter(|f| f.blocking()).any(|f| {
-            !findings
-                .get(&f.key)
-                .is_some_and(|next| next.blocking() || next.disposition == Disposition::Resolved)
-        }) {
-            return Err(Error::InvalidInput);
+        // A dispute alone cannot replace a confirmed blocker. Keep the highest
+        // severity until a verified fix, even when a repeat is rated lower.
+        for prior in self.prior.iter().filter(|f| f.blocking()) {
+            let next = findings
+                .get_mut(&(prior.key.clone(), false))
+                .ok_or(Error::InvalidInput)?;
+            if !next.blocking() && next.disposition != Disposition::Resolved {
+                return Err(Error::InvalidInput);
+            }
+            next.severity = next.severity.max(prior.severity);
         }
         Ok(findings.into_values().collect())
     }

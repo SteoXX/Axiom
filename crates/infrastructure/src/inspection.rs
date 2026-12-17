@@ -7,7 +7,7 @@ use crate::{SqliteJournal, history, quality, repair, scheduler};
 use axiom_engine::{
     clarification::ProjectId,
     feature::{Error, LaunchError},
-    ids::{OperationId, RunId},
+    ids::{OperationId, RequestId, RunId},
     inspection::{
         Candidate, Disposition, Finding, Job, Packet, Report, ReviewResult, ReviewThreads,
     },
@@ -81,6 +81,7 @@ impl Limits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Consent {
+    pub request: RequestId,
     pub sequence: i64,
     pub revision: Option<i64>,
     pub limits: Limits,
@@ -172,6 +173,7 @@ impl SqliteJournal {
             run,
             cli,
             Consent {
+                request: RequestId::new(),
                 limits,
                 revision,
                 sequence,
@@ -211,7 +213,7 @@ impl SqliteJournal {
             let mut tx = self.review_tx(run, revision).await?;
             journal::guard(&mut tx, &candidate).await?;
             journal::check_limits(&mut tx, run, consent.limits).await?;
-            repair::verify(&mut tx, run, candidate.sequence, &missing).await?;
+            repair::verify(&mut tx, run, candidate.sequence, consent.request, &missing).await?;
             tx.commit().await.map_err(storage)?;
             return Ok(None);
         }
@@ -269,7 +271,7 @@ impl SqliteJournal {
             capacity: provider.capacity,
             cosmetics,
         };
-        journal::append(&mut tx, &mut review).await?;
+        journal::command(&mut tx, &mut review, consent.request).await?;
         if !history::within_capacity(&mut tx, run, &provider)
             .await
             .map_err(storage)?
@@ -299,10 +301,22 @@ impl SqliteJournal {
         run: RunId,
         cli: &impl ReviewThreads,
     ) -> Result<Review, Error> {
+        let revision = self.review(run).await?.ok_or(Error::Stale)?.revision;
+        self.inspect_review_at(run, cli, RequestId::new(), revision)
+            .await
+    }
+
+    pub async fn inspect_review_at(
+        &self,
+        run: RunId,
+        cli: &impl ReviewThreads,
+        request: RequestId,
+        revision: i64,
+    ) -> Result<Review, Error> {
         let mut review = self
             .review(run)
             .await?
-            .filter(Review::pending)
+            .filter(|r| r.pending() && r.revision == revision)
             .ok_or(Error::Stale)?;
         let route = cli.review_route();
         if review.requested_route.is_some_and(|r| Some(r) != route)
@@ -346,12 +360,14 @@ impl SqliteJournal {
                 } else {
                     review.stage = Stage::Failed;
                 }
-                journal::append(&mut tx, &mut review).await?;
+                journal::command(&mut tx, &mut review, request).await?;
                 tx.commit().await.map_err(storage)?;
                 return Ok(review);
             }
         }
-        self.save_review(&mut review).await?;
+        let mut tx = self.review_tx(run, revision).await?;
+        journal::command(&mut tx, &mut review, request).await?;
+        tx.commit().await.map_err(storage)?;
         Ok(review)
     }
 
@@ -375,26 +391,18 @@ impl SqliteJournal {
 
     pub async fn decide_finding(
         &self,
+        request: RequestId,
         run: RunId,
         revision: i64,
         key: &ProblemId,
         confirm: bool,
     ) -> Result<Review, Error> {
         let mut review = self.current_report(run, revision).await?;
-        let f = review
-            .findings
-            .iter_mut()
-            .find(|f| &f.key == key && f.disposition == Disposition::Disputed)
-            .ok_or(Error::Stale)?;
-        f.disposition = match (confirm, f.unmet) {
-            (true, _) => Disposition::Confirmed,
-            (false, false) => Disposition::Dismissed,
-            _ => return Err(Error::InvalidInput),
-        };
+        axiom_engine::inspection::decide_finding(&mut review.findings, key, confirm)?;
         let mut tx = self.review_tx(run, revision).await?;
         journal::guard(&mut tx, review.candidate()).await?;
         journal::exhausted(&mut tx, &mut review, false).await?;
-        journal::append(&mut tx, &mut review).await?;
+        journal::command(&mut tx, &mut review, request).await?;
         tx.commit().await.map_err(storage)?;
         Ok(review)
     }
@@ -402,11 +410,13 @@ impl SqliteJournal {
     /// Charge the entire batch and append the scoped tasks under one lock.
     pub async fn repair_review(&self, run: RunId, revision: i64) -> Result<Review, Error> {
         let limits = self.review_limits(run).await?;
-        self.repair_review_at(run, revision, limits).await
+        self.repair_review_at(RequestId::new(), run, revision, limits)
+            .await
     }
 
     pub async fn repair_review_at(
         &self,
+        request: RequestId,
         run: RunId,
         revision: i64,
         limits: Limits,
@@ -430,14 +440,14 @@ impl SqliteJournal {
             .map_err(storage)?
         {
             RepairOutcome::Granted { cycle } => {
-                repair::append(&mut tx, run, review.candidate().sequence, &fixes).await?;
+                repair::append(&mut tx, run, review.candidate().sequence, request, &fixes).await?;
                 review.cycle = cycle;
                 review.stage = Stage::Repairing;
             }
             RepairOutcome::Decision(_) => review.stage = Stage::Exhausted,
             RepairOutcome::AlreadyGranted { .. } => return Err(Error::Stale),
         }
-        journal::append(&mut tx, &mut review).await?;
+        journal::command(&mut tx, &mut review, request).await?;
         tx.commit().await.map_err(storage)?;
         Ok(review)
     }
@@ -473,8 +483,21 @@ pub(super) async fn tighten(
         journal::exhausted(tx, &mut review, charged).await?;
         if review.stopped != previous {
             if charged {
-                schedule.retire_repairs().map_err(storage)?;
-                scheduler::extend(tx, &schedule).await.map_err(storage)?;
+                let owners = review
+                    .findings
+                    .iter()
+                    .filter(|f| review.stopped.contains(&f.key) && !previous.contains(&f.key))
+                    .map(|f| f.owner.clone())
+                    .collect();
+                if schedule
+                    .retire_repairs(&g, review.candidate(), &owners)
+                    .map_err(storage)?
+                {
+                    review.stage = Stage::Repairing;
+                }
+                scheduler::extend(tx, &schedule, RequestId::new())
+                    .await
+                    .map_err(storage)?;
             }
             journal::append(tx, &mut review).await?;
         }

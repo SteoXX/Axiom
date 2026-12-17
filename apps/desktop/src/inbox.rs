@@ -163,7 +163,7 @@ fn Queue(
             let result = async {
                 journal()
                     .await?
-                    .decide_finding(run, revision, &key, confirm)
+                    .decide_finding(RequestId::new(), run, revision, &key, confirm)
                     .await
                     .map_err(|error| match error {
                         axiom_engine::feature::Error::Stale => Error::CandidateChanged,

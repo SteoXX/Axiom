@@ -29,7 +29,8 @@ async fn restoring_limits_during_a_pending_review_does_not_restore_consent() {
     assert_eq!(reviewed.requested_route, None);
     assert_eq!(reviewed.observed_route, None);
     assert_eq!(
-        db.repair_review_at(run, reviewed.revision, shown).await,
+        db.repair_review_at(RequestId::new(), run, reviewed.revision, shown)
+            .await,
         Err(feature::Error::Stale)
     );
     assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
@@ -39,7 +40,7 @@ async fn restoring_limits_during_a_pending_review_does_not_restore_consent() {
     assert_eq!(db.review(run).await.unwrap(), Some(reviewed.clone()));
     assert_eq!(db.review_limits(run).await.unwrap(), restored);
     let batch = db
-        .repair_review_at(run, reviewed.revision, restored)
+        .repair_review_at(RequestId::new(), run, reviewed.revision, restored)
         .await
         .unwrap();
     assert_eq!(batch.stage, Stage::Repairing);

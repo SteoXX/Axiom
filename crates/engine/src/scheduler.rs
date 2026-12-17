@@ -266,6 +266,10 @@ pub struct Schedule {
     pub project: ProjectId,
     pub state: State,
     pub tasks: Vec<ScheduledTask>,
+    /// Unstarted tasks withdrawn from a partially authorized repair batch.
+    /// Their original IDs remain in the append-only extension journal.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    retired: BTreeSet<TaskId>,
     /// Execution-only additions point to their original approved task.
     /// Rebuild from the append-only extensions when reopening a schedule.
     #[serde(skip)]
@@ -545,6 +549,7 @@ impl Schedule {
             plan_sequence: g.sequence,
             project: g.input.project,
             state: State::Running,
+            retired: BTreeSet::new(),
             derived: BTreeMap::new(),
             approved_scopes: Some(
                 plan.tasks

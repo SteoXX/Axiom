@@ -129,8 +129,12 @@ async fn append(
     Ok(())
 }
 
-pub(super) async fn extend(db: &mut SqliteConnection, schedule: &Schedule) -> Result<(), Error> {
-    append(db, schedule, RequestId::new(), Event::Extend).await
+pub(super) async fn extend(
+    db: &mut SqliteConnection,
+    schedule: &Schedule,
+    request: RequestId,
+) -> Result<(), Error> {
+    append(db, schedule, request, Event::Extend).await
 }
 
 pub(super) async fn load(

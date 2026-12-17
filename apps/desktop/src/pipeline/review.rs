@@ -10,7 +10,7 @@ use axiom_engine::{
     clarification::Error as ProviderError,
     feature::Error,
     history::Status,
-    ids::RunId,
+    ids::{RequestId, RunId},
     quality::RepairBudget,
     scheduler::{Provider, Schedule, State},
 };
@@ -142,7 +142,8 @@ async fn drive(
         return Err(Error::Stale);
     }
     if action == Action::Inspect {
-        db.inspect_review(run, cli).await?;
+        db.inspect_review_at(run, cli, RequestId::new(), revision.ok_or(Error::Stale)?)
+            .await?;
         return Ok(());
     }
     if schedule(db, run).await?.sequence != sequence || db.review_limits(run).await? != limits {
@@ -150,7 +151,7 @@ async fn drive(
     }
     if action == Action::Repair {
         let batch = db
-            .repair_review_at(run, revision.ok_or(Error::Stale)?, limits)
+            .repair_review_at(RequestId::new(), run, revision.ok_or(Error::Stale)?, limits)
             .await?;
         if batch.stage != Stage::Repairing {
             return Ok(());
@@ -175,6 +176,7 @@ async fn drive(
                     run,
                     cli,
                     Consent {
+                        request: RequestId::new(),
                         sequence,
                         revision,
                         limits,
@@ -197,7 +199,9 @@ async fn drive(
                 break;
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
-            review = db.inspect_review(run, cli).await?;
+            review = db
+                .inspect_review_at(run, cli, RequestId::new(), review.revision)
+                .await?;
             if review.job.id != operation || review.candidate().sequence != sequence {
                 return Err(Error::Stale);
             }
@@ -208,7 +212,9 @@ async fn drive(
         if db.review_limits(run).await? != limits {
             return Err(Error::Stale);
         }
-        let batch = db.repair_review_at(run, review.revision, limits).await?;
+        let batch = db
+            .repair_review_at(RequestId::new(), run, review.revision, limits)
+            .await?;
         if batch.stage != Stage::Repairing {
             return Ok(());
         }
@@ -324,8 +330,8 @@ pub(super) fn Panel(
                         }
                     }
                 }
-                for f in &r.findings {
-                    details {class:"review-row", key:"{f.key}",
+                for (i,f) in r.findings.iter().enumerate() {
+                    details {class:"review-row", key:"{f.key}-{i}",
                         summary {
                             if !fresh || r.report.is_none() {"{l.previous} · "}
                             "{language.severity(f.severity)} · {language.finding_state(f.disposition)} · {f.path} · {f.description}"

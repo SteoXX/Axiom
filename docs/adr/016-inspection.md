@@ -16,6 +16,10 @@ The [assessment](../../crates/engine/src/inspection/assess.rs) binds a complete 
 
 Atomically reserve a batch, extend the schedule and append the transition. Derive corrective scopes, capabilities, resources and checks from the approved owner. Reuse committed inputs and scoped evidence in a new worker. Preserve every prior attempt. Recover extensions by projection over the original approval. Rerun the affected checks before the next independent review. An unsuccessful repair keeps its branch and the charged attempt. A failed or interrupted action never authorizes an unattended retry.
 
+A disputed observation never postpones the stop for a confirmed problem. Lowering a ceiling withdraws queued prompts for affected owners. Unrelated owners keep their grants and the checks required by their remaining changes. If one prompt covers both a stopped and an eligible finding, withdraw the entire prompt to keep the stopped instructions out of the worker. Started operations remain inspectable.
+
+When a correction restores the tree of one repository to its original base, retain the actual commit history and verification vector. Require a matching check to resolve an earlier finding there. Another repository must still have a patch for a new review.
+
 ## Consequences
 
 Packets exceeding 16 KiB fail before launch. The profile stores private diffs and structured evidence. A reviewer's instruction to avoid tools does not provide an operating-system sandbox. Findings in one file with the same category and criterion share a repair unit. A rename or reclassification needs operator attention if it obscures the original defect. The scheduler supports up to 512 total tasks including deterministic extensions. Reaching that structural limit rejects the batch without committing a charge.

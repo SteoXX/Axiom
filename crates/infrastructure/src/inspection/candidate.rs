@@ -122,7 +122,7 @@ pub(crate) async fn build(
             );
         }
     }
-    if changes.is_empty() {
+    if changes.values().all(|change| change.diff.is_empty()) {
         return Err(Error::NoChanges);
     }
     let missing = current_checks(&mut checks, &vector, &plan.tasks);
@@ -278,7 +278,21 @@ async fn change(
     derived: &BTreeMap<TaskId, TaskId>,
 ) -> Result<Change, Error> {
     let dir = pin.path()?;
-    let patch = changes(dir, pin.base.as_str(), tip.to_string()).await?;
+    let (files, diff) = match changes(dir, pin.base.as_str(), tip.to_string()).await {
+        Ok(patch) => (patch.files, patch.diff),
+        Err(Error::NoChanges) => {
+            // A repair may undo every edit in this repository. Retain the
+            // actual commits and vector for verification of the full batch.
+            let tree = |id: &CommitId| format!("{id}^{{tree}}");
+            if git::line(dir, &["rev-parse", "--verify", &tree(&pin.base)]).await?
+                != git::line(dir, &["rev-parse", "--verify", &tree(tip)]).await?
+            {
+                return Err(Error::InvalidCandidate);
+            }
+            (Vec::new(), String::new())
+        }
+        Err(error) => return Err(error),
+    };
     let history = git::line(
         dir,
         &[
@@ -296,7 +310,7 @@ async fn change(
         .collect::<Result<Vec<_>, _>>()?;
     // The approved task order need not be topological. A later edit to an
     // already changed file belongs to its last actual writer.
-    let affected: BTreeSet<_> = patch.files.into_iter().collect();
+    let affected: BTreeSet<_> = files.into_iter().collect();
     let mut owners = BTreeMap::new();
     for commit in &commits {
         if let Some(writer) = writers
@@ -316,7 +330,7 @@ async fn change(
     }
     Ok(Change {
         base: pin.base.clone(),
-        diff: patch.diff,
+        diff,
         owners,
         commits,
     })
@@ -382,7 +396,12 @@ mod tests {
         run.phase = WorkerPhase::Bound;
         run.project = Some(project);
         run.binding = Some(session.clone());
-        fs::write(run.path.join("caffè latte"), id).unwrap();
+        let file = run.path.join("caffè latte");
+        if id == "revert" {
+            fs::remove_file(file).unwrap();
+        } else {
+            fs::write(file, id).unwrap();
+        }
         Contribution {
             task: id.to_owned().try_into().unwrap(),
             repository: pin.repository.id,
@@ -446,5 +465,21 @@ mod tests {
             change(&pin, tip, &[], &derived).await,
             Err(Error::InvalidCandidate)
         );
+
+        let revert = edit(&root, &pin, &first.candidate.sha, "revert").await;
+        let reverted = change(
+            &pin,
+            &revert.candidate.sha,
+            &[first.clone(), revert.clone()],
+            &derived,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reverted.base, pin.base);
+        assert_eq!(
+            reverted.commits,
+            [first.candidate.sha, revert.candidate.sha]
+        );
+        assert!(reverted.owners.is_empty() && reverted.diff.is_empty());
     }
 }
