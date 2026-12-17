@@ -54,9 +54,14 @@ pub(crate) struct PipelineLabels {
     pub adapter: &'static str,
     pub profile: &'static str,
     pub consent: &'static str,
+    pub checks_consent: &'static str,
     pub run: &'static str,
     pub resources: &'static str,
     pub retry: &'static str,
+    pub local_suite: &'static str,
+    pub conflict: &'static str,
+    pub integrated: &'static str,
+    pub prerequisites: &'static str,
     pub history: &'static str,
 }
 impl Language {
@@ -119,8 +124,8 @@ impl Language {
             cancel: tr("Request cancellation", "Richiedi annullamento"),
             inspect: tr("Reconcile and continue", "Riconcilia e continua"),
             adapter: tr(
-                "This plan requires an integration adapter.",
-                "Il piano richiede un adattatore di integrazione.",
+                "Each writer needs one writable repository and one registered check. Other tasks can run read-only checks.",
+                "Ogni worker può scrivere in un solo repository ed eseguire un comando registrato. Le altre attività possono eseguire verifiche in sola lettura.",
             ),
             profile: tr(
                 "Check the original worker profile, server receipt, model access and delegation settings.",
@@ -130,12 +135,23 @@ impl Language {
                 "Authorize local Codex Sol Medium and the listed checks. Worktrees do not sandbox commands.",
                 "Autorizzo Codex Sol Medium locale e le verifiche indicate. I worktree non isolano i comandi.",
             ),
+            checks_consent: tr(
+                "Authorize only the listed local checks. Worktrees do not sandbox commands.",
+                "Autorizzo solo le verifiche locali indicate. I worktree non isolano i comandi.",
+            ),
             run: tr("Run plan", "Esegui piano"),
             resources: tr(
                 "Exclusive resources, separated by commas",
                 "Risorse esclusive separate da virgole",
             ),
             retry: tr("Retry failed task", "Riprova attività non riuscita"),
+            local_suite: tr("Local integrated checks", "Verifiche locali integrate"),
+            conflict: tr(
+                "Merge conflict. Both commits are retained.",
+                "Conflitto di merge. Entrambi i commit sono conservati.",
+            ),
+            integrated: tr("Integrated revisions", "Revisioni integrate"),
+            prerequisites: tr("Integrated dependencies", "Dipendenze integrate"),
             history: tr("Previous evidence", "Esito precedente"),
         }
     }

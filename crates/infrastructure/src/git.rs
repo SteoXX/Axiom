@@ -3,7 +3,7 @@ use axiom_engine::feature::{Error, Location, Phase, Run, Worktrees};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     time::Duration,
 };
 use tokio::{fs, io::AsyncReadExt, process::Command, time::timeout};
@@ -44,11 +44,66 @@ impl OwnedChild {
         command.spawn().map(Self)
     }
 
+    pub(super) async fn wait_for_check(&mut self) -> Result<ExitStatus, Error> {
+        #[cfg(unix)]
+        let group = self
+            .0
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .ok_or(Error::Uncertain)?;
+        let status = self.0.wait().await.map_err(|_| Error::Uncertain)?;
+        #[cfg(unix)]
+        group_exit(group).await?;
+        Ok(status)
+    }
+
     pub(super) async fn stop(&mut self) {
         if self.0.id().is_some() {
-            let _ = self.0.start_kill();
-            let _ = timeout(Duration::from_secs(1), self.0.wait()).await;
+            let _ = self.stop_and_wait().await;
         }
+    }
+
+    /// A check retains its lease unless the group or job received the kill
+    /// request and the wrapper confirmed exit. Keep reaping even on kill error.
+    pub(super) async fn stop_and_wait(&mut self) -> Result<(), Error> {
+        // A reaped leader's process group ID may already have been reused.
+        // On Windows the job handle remains owned after its leader exits.
+        #[cfg(unix)]
+        if self.0.id().is_none() {
+            return Err(Error::Uncertain);
+        }
+        let kill = self.0.start_kill();
+        confirm_stop(kill, self.wait_for_check()).await
+    }
+}
+
+/// waitpid does not own reparented helpers. Allow a short interval for
+/// reaping after shutdown. Signal zero never kills a reused process group.
+#[cfg(unix)]
+async fn group_exit(group: i32) -> Result<(), Error> {
+    use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
+    let probe = || killpg(Pid::from_raw(group), None);
+    for delay in [10, 25, 50, 100, 200] {
+        match probe() {
+            Err(Errno::ESRCH) => return Ok(()),
+            Ok(()) => tokio::time::sleep(Duration::from_millis(delay)).await,
+            Err(_) => return Err(Error::Uncertain),
+        }
+    }
+    if probe() == Err(Errno::ESRCH) {
+        Ok(())
+    } else {
+        Err(Error::Uncertain)
+    }
+}
+
+async fn confirm_stop(
+    kill: std::io::Result<()>,
+    wait: impl Future<Output = Result<ExitStatus, Error>>,
+) -> Result<(), Error> {
+    match (kill, timeout(Duration::from_secs(1), wait).await) {
+        (Ok(()), Ok(Ok(_))) => Ok(()),
+        _ => Err(Error::Uncertain),
     }
 }
 
@@ -129,17 +184,41 @@ pub(super) fn local_command(dir: &Path, program: &Path) -> Command {
 }
 
 pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
-    run_git(dir, args, false).await
+    run_git(dir, args, Mode::Normal)
+        .await
+        .map(|(_, bytes)| bytes)
 }
 
 pub(super) async fn isolated_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
-    run_git(dir, args, true).await
+    run_git(dir, args, Mode::Isolated)
+        .await
+        .map(|(_, bytes)| bytes)
 }
 
-async fn run_git(dir: &Path, args: &[&str], isolated: bool) -> Result<Vec<u8>, Error> {
+pub(super) enum Mode {
+    Normal,
+    Isolated,
+    MergeTree,
+    SymbolicRef,
+    MergeCommit(u64),
+}
+
+pub(super) async fn run_git(
+    dir: &Path,
+    args: &[&str],
+    mode: Mode,
+) -> Result<(bool, Vec<u8>), Error> {
     let program = executable(dir, "git").await.ok_or(Error::Git)?;
     let mut command = local_command(dir, &program);
-    if isolated {
+    if let Mode::MergeCommit(timestamp) = mode {
+        for role in ["AUTHOR", "COMMITTER"] {
+            command
+                .env(format!("GIT_{role}_NAME"), "Axiom")
+                .env(format!("GIT_{role}_EMAIL"), "axiom@example.invalid")
+                .env(format!("GIT_{role}_DATE"), format!("@{timestamp} +0000"));
+        }
+    }
+    if !matches!(mode, Mode::Normal) {
         // No URL rewriting, custom templates or global filters in a check copy.
         command
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -179,12 +258,15 @@ async fn run_git(dir: &Path, args: &[&str], isolated: bool) -> Result<Vec<u8>, E
             .read_to_end(&mut bytes)
             .await
             .map_err(|_| Error::Git)?;
-        if bytes.len() as u64 > MAX_OUTPUT
-            || !child.0.wait().await.map_err(|_| Error::Git)?.success()
-        {
+        if bytes.len() as u64 > MAX_OUTPUT {
             return Err(Error::Git);
         }
-        Ok(bytes)
+        let code = child.0.wait().await.map_err(|_| Error::Git)?.code();
+        match code {
+            Some(0) => Ok((true, bytes)),
+            Some(1) if matches!(mode, Mode::MergeTree | Mode::SymbolicRef) => Ok((false, bytes)),
+            _ => Err(Error::Git),
+        }
     })
     .await
     .unwrap_or(Err(Error::Uncertain));
@@ -195,7 +277,10 @@ async fn run_git(dir: &Path, args: &[&str], isolated: bool) -> Result<Vec<u8>, E
 }
 
 pub(super) async fn line(dir: &Path, args: &[&str]) -> Result<String, Error> {
-    let mut data = git(dir, args).await?;
+    parse_line(git(dir, args).await?)
+}
+
+pub(super) fn parse_line(mut data: Vec<u8>) -> Result<String, Error> {
     if data.pop() != Some(b'\n') {
         return Err(Error::Git);
     }
@@ -261,41 +346,51 @@ async fn receipt(run: &Run) -> Result<PathBuf, Error> {
     Ok(admin.join(format!("axiom-{}", run.id)))
 }
 
-impl Worktrees for Git {
-    async fn resolve(&self, repository: &Path, root: &Path) -> Result<Location, Error> {
-        if !repository.is_absolute() || !root.is_absolute() {
-            return Err(Error::InvalidInput);
-        }
-        let repository = canonical(repository).await?;
-        let root = canonical(root).await?;
-        text(&repository)?;
-        text(&root)?;
-        checkout(&repository).await?;
-        if !fs::metadata(&root)
-            .await
-            .map_err(|_| Error::InvalidInput)?
-            .is_dir()
-        {
-            return Err(Error::InvalidInput);
-        }
-        for parent in root.ancestors() {
-            let metadata = parent.join(".git");
-            if exists(&metadata).await? {
-                // A placeholder directory, e.g. an empty ~/.git, is not a
-                // checkout. Reject files, populated and unreadable directories.
-                let mut entries = fs::read_dir(&metadata)
-                    .await
-                    .map_err(|_| Error::InvalidInput)?;
-                if entries
-                    .next_entry()
-                    .await
-                    .map_err(|_| Error::InvalidInput)?
-                    .is_some()
-                {
-                    return Err(Error::InvalidInput);
-                }
+/// Validate both paths independently of the revision selected by the caller.
+/// A pinned task does not depend on the source checkout's current HEAD.
+pub(super) async fn checkout_paths(
+    repository: &Path,
+    root: &Path,
+) -> Result<(PathBuf, PathBuf), Error> {
+    if !repository.is_absolute() || !root.is_absolute() {
+        return Err(Error::InvalidInput);
+    }
+    let repository = canonical(repository).await?;
+    let root = canonical(root).await?;
+    text(&repository)?;
+    text(&root)?;
+    checkout(&repository).await?;
+    if !fs::metadata(&root)
+        .await
+        .map_err(|_| Error::InvalidInput)?
+        .is_dir()
+    {
+        return Err(Error::InvalidInput);
+    }
+    for parent in root.ancestors() {
+        let metadata = parent.join(".git");
+        if exists(&metadata).await? {
+            // A placeholder directory, e.g. an empty ~/.git, is not a
+            // checkout. Reject files, populated and unreadable directories.
+            let mut entries = fs::read_dir(&metadata)
+                .await
+                .map_err(|_| Error::InvalidInput)?;
+            if entries
+                .next_entry()
+                .await
+                .map_err(|_| Error::InvalidInput)?
+                .is_some()
+            {
+                return Err(Error::InvalidInput);
             }
         }
+    }
+    Ok((repository, root))
+}
+
+impl Worktrees for Git {
+    async fn resolve(&self, repository: &Path, root: &Path) -> Result<Location, Error> {
+        let (repository, root) = checkout_paths(repository, root).await?;
         let base = head(&repository).await?;
         Ok(Location {
             repository,
@@ -396,6 +491,35 @@ impl Worktrees for Git {
 mod tests {
     use super::*;
     use tokio::time::{advance, pause, resume, sleep};
+
+    #[tokio::test(start_paused = true)]
+    async fn check_shutdown_needs_both_kill_and_exit_confirmation() {
+        use std::future::{pending, ready};
+        let exited = || ready(Ok(ExitStatus::default()));
+        assert_eq!(confirm_stop(Ok(()), exited()).await, Ok(()));
+        assert_eq!(
+            confirm_stop(Err(std::io::Error::other("kill failed")), exited()).await,
+            Err(Error::Uncertain)
+        );
+        assert_eq!(
+            confirm_stop(Ok(()), ready(Err(Error::Uncertain))).await,
+            Err(Error::Uncertain)
+        );
+        assert_eq!(confirm_stop(Ok(()), pending()).await, Err(Error::Uncertain));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_cannot_confirm_a_reaped_leader_with_a_remaining_group() {
+        // Simulate an acknowledged kill and a reaped leader. The test's own
+        // live group makes the signal-zero observation deterministic.
+        let group = nix::unistd::getpgrp().as_raw();
+        let reaped = async {
+            group_exit(group).await?;
+            Ok(ExitStatus::default())
+        };
+        assert_eq!(confirm_stop(Ok(()), reaped).await, Err(Error::Uncertain));
+    }
 
     #[tokio::test]
     async fn cancellation_and_timeout_stop_git_helpers() {

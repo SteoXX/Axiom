@@ -26,6 +26,7 @@ pub mod history;
 pub mod ids;
 pub mod implementation;
 pub mod linked;
+pub mod parallel;
 pub mod planning;
 pub mod scheduler;
 pub mod settings;

@@ -351,10 +351,7 @@ impl WorkerCli {
 
     fn check_grant(&self, current: &WorkerPool) -> Result<(), Error> {
         let expected = self.admitted.as_ref().ok_or(Error::ProjectAmbiguous)?;
-        if current.capacity != expected.capacity {
-            return Err(Error::Limit);
-        }
-        if current.instance != expected.instance {
+        if current.capacity != expected.capacity || current.instance != expected.instance {
             return Err(Error::ProjectAmbiguous);
         }
         Ok(())
@@ -422,7 +419,7 @@ mod tests {
             instance: PoolIdentity("pid 4, started later".into()),
             capacity: 1,
         };
-        assert_eq!(cli.check_grant(&restarted), Err(Error::Limit));
+        assert_eq!(cli.check_grant(&restarted), Err(Error::ProjectAmbiguous));
         assert_eq!(
             cli.check_grant(&WorkerPool {
                 capacity: 2,
@@ -435,7 +432,7 @@ mod tests {
                 capacity: 1,
                 ..first
             }),
-            Err(Error::Limit)
+            Err(Error::ProjectAmbiguous)
         );
     }
 

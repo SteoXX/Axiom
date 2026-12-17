@@ -1,14 +1,15 @@
 //! The schedule owns capacity. These rows own only the external effects of
 //! one attempt. Reusing the standalone feature history would count it twice.
-use crate::{Git, SqliteJournal, git};
+mod graph;
+use crate::{Git, SqliteJournal, git, integration::Record};
 use axiom_engine::{
     catalog::Target,
     clarification::Error as ProviderError,
     execution::{self, WorkerThreads, permitted_files},
-    feature::{Error, Feature, Journal, Phase, Run},
+    feature::{Error, Feature, Journal, Phase, Run, Worktrees},
     ids::{RequestId, RunId},
-    implementation::{Stage, candidate_is_current},
-    planning::{Generation, Task},
+    implementation::{CandidateOps, Stage, candidate_is_current},
+    planning::{Error as PlanError, Generation, Task},
     scheduler::{Error as ScheduleError, Launch, Observation, OperationId, TaskState},
 };
 use std::path::Path;
@@ -30,6 +31,7 @@ fn journal_error(error: ScheduleError) -> Error {
 struct Attempt<'a> {
     db: &'a SqliteJournal,
     launch: &'a Launch,
+    record: Option<&'a Record>,
 }
 
 impl SqliteJournal {
@@ -68,20 +70,33 @@ impl SqliteJournal {
 
     async fn verify_worker_evidence(&self, g: &Generation, op: OperationId) -> Result<bool, Error> {
         let id = g.input.run;
-        let (task, _) = execution::local_writer(g).ok_or(Error::Stale)?;
-        let run = self.worker_run(op).await?.ok_or(Error::Stale)?;
-        let work = run.implementation.as_ref().ok_or(Error::Stale)?;
-        let valid = work.stage == Stage::Passed
-            && match check_base(g, task, &run).await {
-                Ok(()) => candidate_is_current(&Git, &run).await,
-                Err(Error::InvalidCandidate) => false,
-                Err(error) => return Err(error),
-            };
+        let valid = if let Some(record) = self.integration(op).await? {
+            graph::verify(self, g, &record).await?
+        } else {
+            let (task, _) = execution::local_writer(g).ok_or(Error::Stale)?;
+            let run = self.worker_run(op).await?.ok_or(Error::Stale)?;
+            let work = run.implementation.as_ref().ok_or(Error::Stale)?;
+            work.stage == Stage::Passed
+                && match check_base(g, task, &run).await {
+                    Ok(()) => candidate_is_current(&Git, &run).await,
+                    Err(Error::InvalidCandidate) => false,
+                    Err(error) => return Err(error),
+                }
+        };
         if !valid {
             return Ok(false);
         }
         // The worker receipt outlives its grant. Restoring a deleted branch
         // cannot turn a previously revoked receipt back into a valid pass.
+        // A catalog edit can retire a command without moving a Git ref.
+        // Check the planning grants and operation in one read snapshot.
+        let mut tx = self.pool.begin().await.map_err(|_| Error::Storage)?;
+        crate::planning::guard(&mut tx, g)
+            .await
+            .map_err(|error| match error {
+                PlanError::Stale => Error::Stale,
+                _ => Error::Storage,
+            })?;
         let granted: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM current_schedules s, json_each(s.state,'$.tasks') t
              WHERE s.run_id=? AND json_extract(t.value,'$.operation')=?
@@ -89,9 +104,10 @@ impl SqliteJournal {
         )
         .bind(id.to_string())
         .bind(op.to_string())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|_| Error::Storage)?;
+        tx.commit().await.map_err(|_| Error::Storage)?;
         granted.then_some(true).ok_or(Error::Stale)
     }
 
@@ -135,6 +151,31 @@ async fn check_base(g: &Generation, expected: &Task, run: &Run) -> Result<(), Er
     Ok(())
 }
 
+impl Attempt<'_> {
+    async fn validate(&self, run: &Run) -> Result<(), Error> {
+        let Some(record) = self.record else {
+            return check_base(&self.launch.generation, &self.launch.task, run).await;
+        };
+        let scope = execution::writer(&self.launch.task).ok_or(Error::InvalidInput)?;
+        let suite = record.suite.as_ref().ok_or(Error::Stale)?;
+        if suite
+            .vector
+            .get(&scope.repository)
+            .is_none_or(|sha| sha.as_str() != run.base)
+            || suite
+                .pins
+                .get(&scope.repository)
+                .ok_or(Error::Destination)?
+                .path()?
+                != run.repository
+            || !graph::current(self.db, &self.launch.generation, record).await?
+        {
+            return Err(Error::InvalidCandidate);
+        }
+        Ok(())
+    }
+}
+
 impl Journal for Attempt<'_> {
     async fn current(&self) -> Result<Option<Run>, Error> {
         self.db.worker_run(self.launch.lease.operation).await
@@ -151,7 +192,7 @@ impl Journal for Attempt<'_> {
             Phase::Preparing | Phase::Registering | Phase::Launching
         ) || matches!(stage, Stage::Committing | Stage::Testing);
         if intent {
-            check_base(&self.launch.generation, &self.launch.task, next).await?;
+            self.validate(next).await?;
         }
         if stage == Stage::Testing {
             let files = &next
@@ -160,7 +201,8 @@ impl Journal for Attempt<'_> {
                 .and_then(|i| i.candidate.as_ref())
                 .ok_or(Error::InvalidCandidate)?
                 .files;
-            if !permitted_files(&self.launch.task.scopes[0].write, files) {
+            let scope = execution::writer(&self.launch.task).ok_or(Error::InvalidInput)?;
+            if !permitted_files(&scope.write, files) {
                 return Err(Error::InvalidCandidate);
             }
         }
@@ -173,6 +215,7 @@ impl Journal for Attempt<'_> {
             "INSERT INTO worker_steps(operation,revision,state)
              SELECT ?1,?2,?3 FROM active_leases
              WHERE operation=?1 AND run_id=?4 AND (?5=0 OR cancel_requested=0)
+             AND (?5=0 OR NOT EXISTS (SELECT 1 FROM stale_integration_inputs WHERE operation=?1))
              AND ?2=1+(SELECT coalesce(max(revision),0) FROM worker_steps WHERE operation=?1)
              AND (?2=1 OR EXISTS(SELECT 1 FROM worker_steps WHERE operation=?1 AND revision=?2-1 AND json_extract(state,'$.id')=?6))")
             .bind(self.launch.lease.operation.to_string()).bind(next.revision).bind(data)
@@ -225,12 +268,8 @@ pub async fn drive(
         Step::Start(_) => threads.for_grant(launch),
         Step::Inspect => threads,
     };
+    let grant = launch;
     let launch = &saved;
-    let worker = Feature {
-        journal: Attempt { db, launch },
-        git: Git,
-        threads,
-    };
     // Cancel and launch intents serialize in the same database. Once
     // cancellation wins, a worker without a launch intent cannot obtain one.
     if launch.lease.cancel_requested
@@ -241,6 +280,27 @@ pub async fn drive(
     {
         return Ok(Observation::Cancelled);
     }
+    if let Some(pins) = db.pins(launch.generation.input.run).await? {
+        return graph::drive(db, grant, launch, threads, step, pins).await;
+    }
+    let worker = Feature {
+        journal: Attempt {
+            db,
+            launch,
+            record: None,
+        },
+        git: Git,
+        threads,
+    };
+    drive_writer(worker, step).await
+}
+
+async fn drive_writer<G: Worktrees + CandidateOps>(
+    worker: Feature<Attempt<'_>, G, impl WorkerThreads>,
+    step: Step<'_>,
+) -> Result<Observation, Error> {
+    let launch = worker.journal.launch;
+    let db = worker.journal.db;
     // A failed observation leaves the worker's outcome unresolved. Persist
     // the conservative lease state before returning the original error.
     let (observed, problem) = match step {
@@ -248,7 +308,19 @@ pub async fn drive(
             if worker.journal.current().await?.is_some() {
                 return Err(Error::Stale);
             }
-            match execution::start(&worker, launch, root).await {
+            let started = match worker.journal.record {
+                Some(record) => {
+                    execution::start_pinned(
+                        &worker,
+                        launch,
+                        root,
+                        record.suite.as_ref().ok_or(Error::Storage)?,
+                    )
+                    .await
+                }
+                None => execution::start(&worker, launch, root).await,
+            };
+            match started {
                 Ok(_) => (Observation::Running, None),
                 Err(error @ (Error::Stale | Error::Storage)) => (Observation::Unknown, Some(error)),
                 Err(error) => match worker.journal.current().await?.map(|r| r.phase) {
@@ -264,7 +336,7 @@ pub async fn drive(
         Step::Inspect => match execution::follow(&worker, launch.lease.cancel_requested).await {
             Ok(Observation::Succeeded) => {
                 let run = worker.journal.current().await?.ok_or(Error::Uncertain)?;
-                match check_base(&launch.generation, &launch.task, &run).await {
+                match worker.journal.validate(&run).await {
                     Ok(()) => (Observation::Succeeded, None),
                     // The provider and foreground check have both stopped.
                     // A missing base invalidates the result and releases the slot.
@@ -288,6 +360,15 @@ pub async fn drive(
             Err(error) => (Observation::Unknown, Some(error)),
         },
     };
+    settle(db, launch, observed, problem).await
+}
+
+async fn settle(
+    db: &SqliteJournal,
+    launch: &Launch,
+    observed: Observation,
+    problem: Option<Error>,
+) -> Result<Observation, Error> {
     if !matches!(observed, Observation::Unknown if launch.lease.unknown)
         && !matches!(observed, Observation::Running if !launch.lease.unknown)
     {
