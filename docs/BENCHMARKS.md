@@ -1,6 +1,6 @@
 # Does Axiom reduce manual work?
 
-**Primary outcome** · active human minutes for a correct result, including setup attributed to the task, prompts, approvals, debugging, review and manual repair. Measure elapsed time and provider cost separately. This is a protocol. No results have been collected yet.
+**Primary outcome** · active human minutes for a correct result, including setup attributed to the task, prompts, approvals, debugging, review and manual repair. Measure elapsed time and provider cost separately. The [M2 Fieldwork pilot](benchmarks/m2/results.md) records one restricted pair. Both candidates passed. Active human time remains unknown.
 
 ## Paired design
 
