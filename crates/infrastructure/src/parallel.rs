@@ -2,7 +2,7 @@
 use crate::{
     Git,
     candidate::{check_command, prepare_copy, prepare_output, test_writer, validate_copy},
-    git::{Mode, canonical, checkout, line, parse_line, run_git},
+    git::{Mode, canonical, checkout, checkout_paths, line, parse_line, run_git},
 };
 use axiom_engine::{
     catalog::{Repository, Target},
@@ -228,8 +228,8 @@ pub async fn materialize(
         TestCommand::parse(&check.command)?;
     }
     for run in suite.copies.values() {
-        let location = Git.resolve(&run.repository, root).await?;
-        if location.root != root || location.repository != run.repository {
+        let (repository, resolved_root) = checkout_paths(&run.repository, root).await?;
+        if resolved_root != root || repository != run.repository {
             return Err(Error::Unowned.into());
         }
     }
@@ -315,13 +315,17 @@ impl WriterGit<'_> {
 
 impl Worktrees for WriterGit<'_> {
     async fn resolve(&self, repository: &Path, root: &Path) -> Result<Location, Error> {
-        let mut location = Git.resolve(repository, root).await?;
-        location.base = self.base(&location.repository)?.to_string();
+        let (repository, root) = checkout_paths(repository, root).await?;
+        let base = self.base(&repository)?.to_string();
         let registered = &self.0.pins[&self.1];
         if pin(&registered.repository).await? != *registered {
             return Err(Error::Stale);
         }
-        Ok(location)
+        Ok(Location {
+            repository,
+            root,
+            base,
+        })
     }
     async fn create(&self, run: &Run) -> Result<(), Error> {
         self.validate(run)?;

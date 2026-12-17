@@ -125,6 +125,7 @@ pub(super) async fn verify(
 
 async fn transition(
     db: &SqliteJournal,
+    grant: &Launch,
     record: &mut Record,
     phase: Phase,
     suite: Option<Suite>,
@@ -134,7 +135,7 @@ async fn transition(
     if suite.is_some() {
         next.suite = suite;
     }
-    db.save_integration(record, &next).await?;
+    db.save_integration(grant, record, &next).await?;
     *record = next;
     Ok(())
 }
@@ -160,16 +161,16 @@ async fn prepare(
         .map_err(|_| Error::InvalidInput)?;
     let root = crate::git::canonical(root).await?;
     let suite = Suite::prepare(&root, pins, vector, &items, commands, port)?;
-    transition(db, record, Phase::Preparing, Some(suite.clone())).await?;
+    transition(db, launch, record, Phase::Preparing, Some(suite.clone())).await?;
     parallel::materialize(&suite, pins, &items).await?;
     if writer {
-        transition(db, record, Phase::Writing, None).await?;
+        transition(db, launch, record, Phase::Writing, None).await?;
         return Ok(());
     }
     // Checking is itself the durable intent. Reopening never reruns it.
     let mut suite = suite;
     while suite.evidence.len() < suite.commands.len() {
-        transition(db, record, Phase::Checking, None).await?;
+        transition(db, launch, record, Phase::Checking, None).await?;
         let result = parallel::check_next(&mut suite, pins, &items).await;
         if matches!(result, Err(Failure::Invalid(Error::Uncertain))) {
             // No confirmed foreground exit. Preserve Checking, which also
@@ -189,11 +190,11 @@ async fn prepare(
         } else {
             Phase::Preparing
         };
-        let saved = transition(db, record, phase, Some(suite.clone())).await;
+        let saved = transition(db, launch, record, phase, Some(suite.clone())).await;
         if saved == Err(Error::Stale) {
             // Cancellation or dependency revocation can win while the check
             // runs. Retain its exact receipt without granting a pass.
-            transition(db, record, Phase::Failed, Some(suite)).await?;
+            transition(db, launch, record, Phase::Failed, Some(suite)).await?;
             return Err(Error::Stale.into());
         }
         saved?;
@@ -219,7 +220,7 @@ pub(super) async fn drive(
         Step::Start(root) => {
             let mut record = db.begin_integration(grant).await?;
             pins.retain(|id, _| launch.task.scopes.iter().any(|s| s.repository == *id));
-            if let Err(failure) = prepare(db, launch, &mut record, root, &pins).await {
+            if let Err(failure) = prepare(db, grant, &mut record, root, &pins).await {
                 let phase = match failure {
                     Failure::Conflict {
                         repository,
@@ -236,7 +237,7 @@ pub(super) async fn drive(
                     }
                 };
                 if record.phase != Phase::Failed {
-                    transition(db, &mut record, phase, None).await?;
+                    transition(db, grant, &mut record, phase, None).await?;
                 }
             }
             record

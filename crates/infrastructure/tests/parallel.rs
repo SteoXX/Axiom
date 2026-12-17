@@ -466,3 +466,87 @@ async fn superseded_edits_do_not_create_spurious_conflicts() {
         "v3"
     );
 }
+
+#[tokio::test]
+async fn registered_branch_remains_usable_with_an_unborn_source_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &dunce::canonicalize(tmp.path()).unwrap();
+    let repo = fixture(root, "Unborn HEAD").await;
+    let source = repo.path().unwrap();
+    // Preserve the dirty index and working tree while moving HEAD to an
+    // unrelated branch with no commits.
+    git(source, &["symbolic-ref", "HEAD", "refs/heads/scratch"]);
+    let id = repo.repository.id;
+    let pins = Pins::from([(id, pin(&repo.repository).await.unwrap())]);
+    let vector = compose(&pins, &[]).await.unwrap();
+    let suite = Suite::prepare(root, &pins, vector, &[], vec![], None).unwrap();
+    materialize(&suite, &pins, &[]).await.unwrap();
+    let adapter = WriterGit(&suite, id);
+    let location = adapter.resolve(source, root).await.unwrap();
+    assert_eq!(location.base, repo.base.as_str());
+    assert!(matches!(
+        adapter.resolve(source, source).await,
+        Err(Error::InvalidInput)
+    ));
+    let run = repo
+        .writer(&location.root, location.base.try_into().unwrap())
+        .unwrap();
+    adapter.create(&run).await.unwrap();
+    adapter.verify(&run).await.unwrap();
+    assert_eq!(fs::read(run.path.join("contract")).unwrap(), b"v1");
+    assert_eq!(git(source, &["symbolic-ref", "HEAD"]), "refs/heads/scratch");
+    assert_eq!(git(source, &["show", ":contract"]), "staged");
+    assert_eq!(fs::read(source.join("contract")).unwrap(), b"unstaged");
+    assert!(matches!(Git.resolve(source, root).await, Err(Error::Git)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn successful_leader_with_a_live_helper_cannot_confirm_a_check() {
+    use tokio::time::{Duration, sleep, timeout};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &dunce::canonicalize(tmp.path()).unwrap();
+    let mut repo = fixture(root, "Helper").await;
+    repo.repository.registration.checks = vec!["python3 -B helper.py".into()];
+    let script = r#"
+from pathlib import Path
+import os, time
+if os.fork():
+    os._exit(0)
+out = Path(os.environ["TMPDIR"])
+(out/"started").touch()
+os.close(1)
+os.close(2)
+for _ in range(500):
+    if (out/"release").exists():
+        break
+    time.sleep(.01)
+(out/"finished").touch()
+os._exit(0)
+"#;
+    let items = [change(
+        writer(root, &repo, &repo.base).await,
+        &repo,
+        "A",
+        "helper.py",
+        script,
+    )
+    .await];
+    let pins = Pins::from([(repo.repository.id, repo.clone())]);
+    let vector = compose(&pins, &items).await.unwrap();
+    let mut suite = Suite::prepare(root, &pins, vector, &items, vec![check(&repo)], None).unwrap();
+    materialize(&suite, &pins, &items).await.unwrap();
+    let result = check_next(&mut suite, &pins, &items).await;
+    let dir = suite.resources.output.join("tmp");
+    assert!(dir.join("started").exists() && !dir.join("finished").exists());
+    fs::write(dir.join("release"), "").unwrap();
+    timeout(Duration::from_secs(5), async {
+        while !dir.join("finished").exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, Err(Failure::Invalid(Error::Uncertain)));
+    assert!(suite.evidence.is_empty() && !suite.passed());
+}

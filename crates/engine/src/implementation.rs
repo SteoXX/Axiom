@@ -84,6 +84,12 @@ pub struct Evidence {
     pub output: String,
 }
 
+impl Evidence {
+    pub fn passed_in(&self, run: &Run) -> bool {
+        self.exit == Some(0) && !self.checkout_changed && self.directory == run.check_path()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
     Worker,
@@ -148,9 +154,8 @@ pub async fn candidate_is_current(git: &impl CandidateOps, run: &Run) -> bool {
     run.completed()
         && git.inspect(run).await.as_ref().ok() == Some(candidate)
         && (task.stage != Stage::Passed
-            || (task.evidence.as_ref().is_some_and(|e| {
-                e.exit == Some(0) && e.directory == run.check_path() && !e.checkout_changed
-            }) && git.check_copy(run, &candidate.sha).await.is_ok()))
+            || (task.evidence.as_ref().is_some_and(|e| e.passed_in(run))
+                && git.check_copy(run, &candidate.sha).await.is_ok()))
 }
 
 /// Validate stored evidence against the actual checkout even when T3 is offline.

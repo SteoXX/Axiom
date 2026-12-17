@@ -203,6 +203,7 @@ dependencies = [
  "axiom-engine",
  "axiom-providers",
  "dunce",
+ "nix",
  "process-wrap",
  "same-file",
  "serde",

@@ -1635,7 +1635,9 @@ mod integration {
             suite: Some(suite),
             ..record.clone()
         };
-        db.save_integration(&record, &prepared).await.unwrap();
+        db.save_integration(grant, &record, &prepared)
+            .await
+            .unwrap();
         prepared
     }
 
@@ -1666,9 +1668,13 @@ mod integration {
         let grant = db.reserve(&provider()).await.unwrap().unwrap();
         let prepared = prepare(db, &grant, root).await;
         let checking = check(&prepared);
-        db.save_integration(&prepared, &checking).await.unwrap();
+        db.save_integration(&grant, &prepared, &checking)
+            .await
+            .unwrap();
         let passed = receipt(&checking);
-        db.save_integration(&checking, &passed).await.unwrap();
+        db.save_integration(&grant, &checking, &passed)
+            .await
+            .unwrap();
         passed
     }
 
@@ -1698,7 +1704,9 @@ mod integration {
             phase: Phase::Writing,
             ..prepared.clone()
         };
-        db.save_integration(&prepared, &writing).await.unwrap();
+        db.save_integration(&grant, &prepared, &writing)
+            .await
+            .unwrap();
         assert!(db.worker_run(op).await.unwrap().is_none());
         assert_eq!(
             db.observe(op, Observation::Succeeded).await,
@@ -1788,14 +1796,43 @@ mod integration {
         let prepared = prepare(&db, &launch, dir.path()).await;
         assert_eq!(other.begin_integration(&launch).await, Err(Error::Stale));
         let checking = check(&prepared);
+        assert_eq!(
+            other.save_integration(&replay, &prepared, &checking).await,
+            Err(Error::Stale)
+        );
+        let mut substituted = launch.clone();
+        substituted.task.objective.push_str(" changed");
+        assert_eq!(
+            db.save_integration(&substituted, &prepared, &checking)
+                .await,
+            Err(Error::Stale)
+        );
+        // Even if the original holder issues two writes, only one wins.
         let (one, two) = tokio::join!(
-            db.save_integration(&prepared, &checking),
-            other.save_integration(&prepared, &checking)
+            db.save_integration(&launch, &prepared, &checking),
+            other.save_integration(&launch, &prepared, &checking)
         );
         assert!(matches!(
             (one, two),
             (Ok(()), Err(Error::Stale)) | (Err(Error::Stale), Ok(()))
         ));
+        // The second client knows both the public lease and current record.
+        // It cannot claim an unacknowledged failure to release a live check.
+        let active = other.active().await.unwrap().pop().unwrap();
+        let current = other.integration(op).await.unwrap().unwrap();
+        let fabricated = Record {
+            phase: Phase::Failed,
+            ..current.clone()
+        };
+        assert_eq!(
+            other.save_integration(&active, &current, &fabricated).await,
+            Err(Error::Stale)
+        );
+        assert_eq!(
+            other.observe(op, Observation::Failed).await,
+            Err(ScheduleError::Stale)
+        );
+        assert_eq!(other.active().await.unwrap()[0].lease, launch.lease);
         other.close().await;
         db.close().await;
         let db = SqliteJournal::open(dir.path()).await.unwrap();
@@ -1813,14 +1850,17 @@ mod integration {
         }
         assert!(db.active().await.unwrap()[0].lease.unknown);
         assert_eq!(
-            db.save_integration(&checking, &receipt(&checking)).await,
+            db.save_integration(&launch, &checking, &receipt(&checking))
+                .await,
             Err(Error::Stale)
         );
         let failed = Record {
             phase: Phase::Failed,
             ..receipt(&checking)
         };
-        db.save_integration(&checking, &failed).await.unwrap();
+        db.save_integration(&launch, &checking, &failed)
+            .await
+            .unwrap();
         assert!(!db.recover_prelaunch(RequestId::new(), op).await.unwrap());
         assert_eq!(db.active().await.unwrap().len(), 1);
         db.observe(op, Observation::Cancelled).await.unwrap();
@@ -1850,7 +1890,7 @@ mod integration {
         forged.inputs.clear();
         assert!(!db.inputs_current(g.input.run, &forged).await.unwrap());
         assert_eq!(
-            db.save_integration(&pending, &forged).await,
+            db.save_integration(&c, &pending, &forged).await,
             Err(Error::Stale)
         );
         let other = SqliteJournal::open(dir.path()).await.unwrap();
@@ -1860,7 +1900,7 @@ mod integration {
             .unwrap();
         assert!(!db.inputs_current(g.input.run, &pending).await.unwrap());
         assert_eq!(
-            db.save_integration(&pending, &check(&pending)).await,
+            db.save_integration(&c, &pending, &check(&pending)).await,
             Err(Error::Stale)
         );
         assert!(

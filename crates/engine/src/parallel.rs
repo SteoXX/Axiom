@@ -141,12 +141,9 @@ impl Suite {
             && !self.commands.is_empty()
             && self.commands.len() == self.evidence.len()
             && self.commands.iter().zip(&self.evidence).all(|(check, e)| {
-                e.exit == Some(0)
-                    && !e.checkout_changed
-                    && self
-                        .copies
-                        .get(&check.repository)
-                        .is_some_and(|run| e.directory == run.check_path())
+                self.copies
+                    .get(&check.repository)
+                    .is_some_and(|run| e.passed_in(run))
             })
     }
     pub fn prepare(

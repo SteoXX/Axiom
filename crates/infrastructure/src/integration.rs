@@ -8,7 +8,7 @@ use axiom_engine::{
     implementation::{CommitId, Stage},
     parallel::{Pins, Suite},
     planning::{Generation, Task, TaskId},
-    scheduler::{Error as ScheduleError, Launch, Observation, Schedule, TaskState},
+    scheduler::{Error as ScheduleError, Launch, Lease, Observation, Schedule, TaskState},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
@@ -92,6 +92,43 @@ fn prerequisites(
     Ok(inputs)
 }
 
+/// A reconstructed active lease may inspect a check, never complete it.
+/// Compare the original grant to its durable owner under the append lock.
+/// Only cancellation and observation confidence can change while it runs.
+async fn active_grant(
+    db: &mut SqliteConnection,
+    grant: &Launch,
+) -> Result<(Schedule, Lease), Error> {
+    if !grant.may_start() {
+        return Err(Error::Stale);
+    }
+    let (schedule, generation) = scheduler::load(db, grant.generation.input.run)
+        .await
+        .map_err(storage)?
+        .ok_or(Error::Stale)?;
+    let task = schedule
+        .tasks
+        .iter()
+        .find(|t| t.operation == Some(grant.lease.operation))
+        .ok_or(Error::Stale)?;
+    let TaskState::Active(lease) = task.state else {
+        return Err(Error::Stale);
+    };
+    if lease.operation != grant.lease.operation
+        || lease.slots != grant.lease.slots
+        || lease.provider_capacity != grant.lease.provider_capacity
+        || task.requirements != grant.requirements
+        || generation != grant.generation
+        || generation
+            .plan()
+            .and_then(|p| p.tasks.iter().find(|t| t.id == task.id))
+            != Some(&grant.task)
+    {
+        return Err(Error::Stale);
+    }
+    Ok((schedule, lease))
+}
+
 impl SqliteJournal {
     pub async fn pins(&self, run: RunId) -> Result<Option<Pins>, Error> {
         let saved: Option<String> =
@@ -135,9 +172,6 @@ impl SqliteJournal {
     }
 
     pub async fn begin_integration(&self, launch: &Launch) -> Result<Record, Error> {
-        if !launch.may_start() {
-            return Err(Error::Stale);
-        }
         let run = launch.generation.input.run;
         let operation = launch.lease.operation;
         let mut tx = self
@@ -145,25 +179,8 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        let (schedule, generation) = scheduler::load(&mut tx, run)
-            .await
-            .map_err(storage)?
-            .ok_or(Error::Stale)?;
-        let task = schedule
-            .tasks
-            .iter()
-            .find(|t| t.operation == Some(operation))
-            .ok_or(Error::Stale)?;
-        let TaskState::Active(lease) = task.state else {
-            return Err(Error::Stale);
-        };
-        let saved = schedule.launch(&generation, task, lease).map_err(storage)?;
-        if lease.cancel_requested
-            || lease != launch.lease
-            || saved.generation != launch.generation
-            || saved.task != launch.task
-            || saved.requirements != launch.requirements
-        {
+        let (schedule, lease) = active_grant(&mut tx, launch).await?;
+        if lease.cancel_requested || lease != launch.lease {
             return Err(Error::Stale);
         }
         let available: bool = sqlx::query_scalar(
@@ -181,7 +198,7 @@ impl SqliteJournal {
         }
         let record = Record {
             operation,
-            inputs: prerequisites(&schedule, &generation, &saved.task)?,
+            inputs: prerequisites(&schedule, &launch.generation, &launch.task)?,
             suite: None,
             phase: Phase::Composing,
         };
@@ -190,8 +207,16 @@ impl SqliteJournal {
         Ok(record)
     }
 
-    pub async fn save_integration(&self, before: &Record, after: &Record) -> Result<(), Error> {
-        if after.operation != before.operation || after.inputs != before.inputs {
+    pub async fn save_integration(
+        &self,
+        grant: &Launch,
+        before: &Record,
+        after: &Record,
+    ) -> Result<(), Error> {
+        if grant.lease.operation != before.operation
+            || after.operation != before.operation
+            || after.inputs != before.inputs
+        {
             return Err(Error::Stale);
         }
         let mut tx = self
@@ -199,29 +224,22 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
+        let (schedule, lease) = active_grant(&mut tx, grant).await?;
         let (revision, saved) = current(&mut tx, before.operation)
             .await?
             .ok_or(Error::Stale)?;
         if saved != *before {
             return Err(Error::Stale);
         }
-        let active: Option<(String, bool, bool)> = sqlx::query_as(
-            "SELECT run_id,cancel_requested,
-                EXISTS(SELECT 1 FROM stale_integration_inputs WHERE operation=?1)
-             FROM active_leases WHERE operation=?1",
-        )
-        .bind(before.operation.to_string())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(storage)?;
-        let (run, cancelled, stale) = active.ok_or(Error::Stale)?;
-        if (cancelled || stale) && after.phase != Phase::Failed {
+        if after.phase != Phase::Failed
+            && (lease.cancel_requested
+                || prerequisites(&schedule, &grant.generation, &grant.task)? != before.inputs)
+        {
             return Err(Error::Stale);
         }
         match (&before.phase, &after.phase) {
             (Phase::Composing, Phase::Preparing) => {
-                let run = RunId::parse(&run).map_err(storage)?;
-                validate_suite(&mut tx, run, after).await?;
+                validate_suite(&mut tx, grant, after).await?;
             }
             (Phase::Composing, Phase::Failed | Phase::Conflict { .. }) if after.suite.is_none() => {
             }
@@ -240,23 +258,12 @@ impl SqliteJournal {
 
 async fn validate_suite(
     db: &mut SqliteConnection,
-    run: RunId,
+    grant: &Launch,
     record: &Record,
 ) -> Result<(), Error> {
     let suite = record.suite.as_ref().ok_or(Error::Stale)?;
-    let (schedule, generation) = scheduler::load(db, run)
-        .await
-        .map_err(storage)?
-        .ok_or(Error::Stale)?;
-    let scheduled = schedule
-        .tasks
-        .iter()
-        .find(|t| t.operation == Some(record.operation))
-        .ok_or(Error::Stale)?;
-    let task = generation
-        .plan()
-        .and_then(|plan| plan.tasks.iter().find(|t| t.id == scheduled.id))
-        .ok_or(Error::Stale)?;
+    let task = &grant.task;
+    let run = grant.generation.input.run;
     let data: String = sqlx::query_scalar("SELECT state FROM schedule_pins WHERE run_id=?")
         .bind(run.to_string())
         .fetch_one(db)
@@ -271,7 +278,7 @@ async fn validate_suite(
     if suite.stale
         || !suite.evidence.is_empty()
         || suite.commands != commands
-        || suite.resources.port != scheduled.requirements.port().map_err(storage)?
+        || suite.resources.port != grant.requirements.port().map_err(storage)?
         || suite.pins.len() != task.scopes.len()
         || task
             .scopes
@@ -322,12 +329,10 @@ fn follows(before: &Record, after: &Record) -> bool {
             }
             if after.phase == Preparing
                 && (index + 1 >= previous.commands.len()
-                    || receipt.exit != Some(0)
-                    || receipt.checkout_changed
                     || !previous
                         .copies
                         .get(&previous.commands[index].repository)
-                        .is_some_and(|run| run.check_path() == receipt.directory))
+                        .is_some_and(|run| receipt.passed_in(run)))
             {
                 return false;
             }
@@ -414,9 +419,7 @@ async fn validate_writer(
             .candidate
             .as_ref()
             .is_some_and(|c| execution::permitted_files(&scope.write, &c.files))
-        || !work.evidence.as_ref().is_some_and(|e| {
-            e.exit == Some(0) && !e.checkout_changed && e.directory == worker.check_path()
-        })
+        || !work.evidence.as_ref().is_some_and(|e| e.passed_in(&worker))
     {
         return Err(ScheduleError::Stale);
     }

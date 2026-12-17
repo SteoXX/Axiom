@@ -44,6 +44,26 @@ impl OwnedChild {
         command.spawn().map(Self)
     }
 
+    pub(super) async fn wait_for_check(&mut self) -> Result<ExitStatus, Error> {
+        #[cfg(unix)]
+        let group = self
+            .0
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .ok_or(Error::Uncertain)?;
+        let status = self.0.wait().await.map_err(|_| Error::Uncertain)?;
+        #[cfg(unix)]
+        {
+            use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
+            // waitpid cannot reap a grandchild reparented elsewhere. Probe
+            // with signal 0 only: the group ID might already have been reused.
+            if killpg(Pid::from_raw(group), None) != Err(Errno::ESRCH) {
+                return Err(Error::Uncertain);
+            }
+        }
+        Ok(status)
+    }
+
     pub(super) async fn stop(&mut self) {
         if self.0.id().is_some() {
             let _ = self.stop_and_wait().await;
@@ -312,41 +332,51 @@ async fn receipt(run: &Run) -> Result<PathBuf, Error> {
     Ok(admin.join(format!("axiom-{}", run.id)))
 }
 
-impl Worktrees for Git {
-    async fn resolve(&self, repository: &Path, root: &Path) -> Result<Location, Error> {
-        if !repository.is_absolute() || !root.is_absolute() {
-            return Err(Error::InvalidInput);
-        }
-        let repository = canonical(repository).await?;
-        let root = canonical(root).await?;
-        text(&repository)?;
-        text(&root)?;
-        checkout(&repository).await?;
-        if !fs::metadata(&root)
-            .await
-            .map_err(|_| Error::InvalidInput)?
-            .is_dir()
-        {
-            return Err(Error::InvalidInput);
-        }
-        for parent in root.ancestors() {
-            let metadata = parent.join(".git");
-            if exists(&metadata).await? {
-                // A placeholder directory, e.g. an empty ~/.git, is not a
-                // checkout. Reject files, populated and unreadable directories.
-                let mut entries = fs::read_dir(&metadata)
-                    .await
-                    .map_err(|_| Error::InvalidInput)?;
-                if entries
-                    .next_entry()
-                    .await
-                    .map_err(|_| Error::InvalidInput)?
-                    .is_some()
-                {
-                    return Err(Error::InvalidInput);
-                }
+/// Validate both paths independently of the revision selected by the caller.
+/// A pinned task does not depend on the source checkout's current HEAD.
+pub(super) async fn checkout_paths(
+    repository: &Path,
+    root: &Path,
+) -> Result<(PathBuf, PathBuf), Error> {
+    if !repository.is_absolute() || !root.is_absolute() {
+        return Err(Error::InvalidInput);
+    }
+    let repository = canonical(repository).await?;
+    let root = canonical(root).await?;
+    text(&repository)?;
+    text(&root)?;
+    checkout(&repository).await?;
+    if !fs::metadata(&root)
+        .await
+        .map_err(|_| Error::InvalidInput)?
+        .is_dir()
+    {
+        return Err(Error::InvalidInput);
+    }
+    for parent in root.ancestors() {
+        let metadata = parent.join(".git");
+        if exists(&metadata).await? {
+            // A placeholder directory, e.g. an empty ~/.git, is not a
+            // checkout. Reject files, populated and unreadable directories.
+            let mut entries = fs::read_dir(&metadata)
+                .await
+                .map_err(|_| Error::InvalidInput)?;
+            if entries
+                .next_entry()
+                .await
+                .map_err(|_| Error::InvalidInput)?
+                .is_some()
+            {
+                return Err(Error::InvalidInput);
             }
         }
+    }
+    Ok((repository, root))
+}
+
+impl Worktrees for Git {
+    async fn resolve(&self, repository: &Path, root: &Path) -> Result<Location, Error> {
+        let (repository, root) = checkout_paths(repository, root).await?;
         let base = head(&repository).await?;
         Ok(Location {
             repository,

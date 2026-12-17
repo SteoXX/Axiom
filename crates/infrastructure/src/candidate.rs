@@ -348,7 +348,7 @@ pub(super) async fn check_command(
         let stderr = child.0.stderr().take().ok_or(Error::TestUnavailable)?;
         tokio::try_join!(capture(stdout, &mut out), capture(stderr, &mut err))
             .map_err(|_| Error::TestUnavailable)?;
-        child.0.wait().await.map_err(|_| Error::Uncertain)
+        child.wait_for_check().await
     })
     .await;
     let exit = match result {
