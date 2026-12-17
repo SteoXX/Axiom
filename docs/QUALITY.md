@@ -60,3 +60,9 @@ A new T3 Codex Sol Medium session receives the specification, approved plan, con
 Inspect disputed items in **Inbox**. Confirm a defect or dismiss an unsupported observation. A missing required outcome cannot be dismissed. Once decisions are complete, **Repair and recheck** authorizes one batch. The first review costs no repair cycle. One verified resolution suffices. A failed correction retains its branch and requires manual attention. Review and test results are separate from delivery authority.
 
 When a problem reaches its attempt limit, the reviewer records its decision immediately. Other eligible findings can still share a remaining cycle. Each attempt decision groups keys with equal usage, so resolving part of a group preserves the remaining count. An unsuccessful final correction records the stop even when no further review can run. Raising a limit cannot revive a stopped key. A temporary policy change also expires automatic consent, even if the previous values are restored. An outstanding turn can still be inspected.
+
+## Publishing a reviewed run
+
+In **Plan review**, choose **Preview locally**. Compare the verified commit and base with the last recorded delivery for each repository. Confirm the GitHub destination, title and the displayed authorization before selecting **Publish**. The first push can start CI. **Refresh from GitHub** reads the original destination and reconciles any pending action. If CI passes and the PR is still missing, authorize publication again. Axiom reuses the same branch and PR.
+
+The default leaves the merge to a person. Review the reason shown next to the recorded delivery. An unresolved action, failed or unavailable checks, a draft, changed evidence or incompatible rules stop automatic progress. Each repository has its own outcome. See [the publication decision](adr/017-publication.md) for merge restrictions and recovery.
