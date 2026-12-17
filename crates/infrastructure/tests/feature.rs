@@ -816,6 +816,7 @@ mod publication {
         pushes: Cell<usize>,
         creates: Cell<usize>,
         visible: Cell<bool>,
+        conflict: Cell<bool>,
         alter_after_push: bool,
     }
 
@@ -826,6 +827,7 @@ mod publication {
                 pushes: Cell::default(),
                 creates: Cell::default(),
                 visible: Cell::new(true),
+                conflict: Cell::new(false),
                 alter_after_push: false,
             }
         }
@@ -836,7 +838,12 @@ mod publication {
 
     impl Forge for Host {
         async fn inspect(&self, _: &Run, _: &Delivery) -> Result<Remote, Error> {
-            if !self.visible.get() && self.remote.get() == Remote::Open(42) {
+            if self.conflict.get() && self.creates.get() != 0 {
+                return Err(Error::Destination);
+            }
+            if !self.visible.get()
+                && self.remote.get() == Remote::Open(std::num::NonZeroU64::new(42).unwrap())
+            {
                 return Ok(Remote::Pushed);
             }
             Ok(self.remote.get())
@@ -863,7 +870,8 @@ mod publication {
             );
             assert!(!body.contains("private") && !body.contains("Add a file"));
             self.creates.set(self.creates.get() + 1);
-            self.remote.set(Remote::Open(42));
+            self.remote
+                .set(Remote::Open(std::num::NonZeroU64::new(42).unwrap()));
             Err(Error::Uncertain)
         }
     }
@@ -927,6 +935,35 @@ mod publication {
             );
             assert_eq!(host.counts(), (1, 1));
         }
+    }
+
+    #[tokio::test]
+    async fn changed_remote_head_during_create_never_confirms_or_replays_the_write() {
+        let repo = Repo::new();
+        let (journal, run) = verified(&repo).await;
+        let host = Host::new();
+        host.conflict.set(true);
+        assert_eq!(
+            publish(
+                &journal,
+                &Git,
+                &host,
+                run.revision,
+                target(),
+                run.verified_head().unwrap()
+            )
+            .await,
+            Err(Error::Destination)
+        );
+        let saved = journal.current().await.unwrap().unwrap();
+        assert_eq!(saved.delivery.as_ref().unwrap().state, State::Creating);
+        assert!(saved.delivery.as_ref().unwrap().url().is_none());
+        assert_eq!(
+            reconcile(&journal, &Git, &host, saved.revision).await,
+            Err(Error::Destination)
+        );
+        assert_eq!(host.counts(), (1, 1));
+        assert!(serde_json::from_str::<State>(r#"{"Open":0}"#).is_err());
     }
 
     #[tokio::test]

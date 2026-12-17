@@ -46,6 +46,7 @@ struct Draft {
     repository: String,
     base: String,
     title: String,
+    note: String,
     approval: Option<Authorization>,
 }
 
@@ -55,6 +56,7 @@ impl Default for Draft {
             repository: String::new(),
             base: "main".to_owned(),
             title: String::new(),
+            note: String::new(),
             approval: None,
         }
     }
@@ -62,12 +64,20 @@ impl Default for Draft {
 
 impl Draft {
     fn proposal(&self, run: &Run) -> Option<Authorization> {
-        let target = Target::parse(&self.repository, &self.base, &self.title).ok()?;
+        let target = Target::parse(&self.repository, &self.base, &self.title)
+            .ok()?
+            .with_note(&self.note)
+            .ok()?;
         Authorization::new(run, target)
     }
 
     fn approves(&self, run: &Run, proposal: &Authorization) -> bool {
-        self.approval.as_ref() == Some(proposal) && self.proposal(run).as_ref() == Some(proposal)
+        self.approval.as_ref() == Some(proposal)
+            && proposal.matches(run)
+            && proposal.target.repository() == self.repository
+            && proposal.target.base() == self.base
+            && proposal.target.title() == self.title
+            && proposal.target.note() == self.note
     }
 }
 
@@ -111,6 +121,10 @@ pub(super) fn DeliveryPanel(
                     dd { code { "{saved_target.base()}" } }
                     dt { "{text.title}" }
                     dd { "{saved_target.title()}" }
+                    if !saved_target.note().is_empty() {
+                        dt { "{text.note}" }
+                        dd { "{saved_target.note()}" }
+                    }
                     dt { "{text.head_branch}" }
                     dd { code { "{run.branch}" } }
                     dt { "{text.head_commit}" }
@@ -195,6 +209,14 @@ pub(super) fn DeliveryPanel(
                         form.approval = None;
                     }
                 }
+                label { r#for: "delivery-note", "{text.note}" }
+                textarea { id: "delivery-note", rows: 3, initial_value: "{form.note}", disabled: submitting,
+                    oninput: move |event| {
+                        let mut form = draft.write();
+                        form.note = event.value();
+                        form.approval = None;
+                    }
+                }
                 if invalid {
                     small { class: "implementation-warning", role: "status", "{text.invalid_fields}" }
                 }
@@ -266,6 +288,9 @@ mod tests {
             .unwrap()
             .sha = CommitId::try_from("b".repeat(40)).unwrap();
         assert!(!draft.approves(&changed, &proposal));
+        draft.note = "Reproduce the check".into();
+        assert!(!draft.approves(&run, &proposal));
+        draft.note.clear();
         draft.base = "other".into();
         assert!(!draft.approves(&run, &proposal));
     }
@@ -288,7 +313,7 @@ mod tests {
         assert!(!view.can_reconcile(run.revision - 1));
 
         run.delivery = Some(Delivery {
-            state: State::Open(42),
+            state: State::Open(std::num::NonZeroU64::new(42).unwrap()),
             ..delivery
         });
         view.observe(Some(run.clone()));

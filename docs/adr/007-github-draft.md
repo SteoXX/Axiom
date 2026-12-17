@@ -16,7 +16,7 @@ Read back the remote after each effect, including on client failure. Confirm rep
 
 ## Consequences
 
-The operator publishes the commit history, title, criteria, revisions and check outcome. Review those for sensitive information. The local command, paths, output and raw conversation are excluded from the generated summary. Axiom cannot prevent another person from moving the remote base between inspection and creation. A changed destination or unconfirmed write can require manual investigation. Preserve the journal and checkout. A saved link describes the last confirmation and is not a continuous remote status check.
+The operator publishes the commit history, title, criteria, optional verification note, revisions and check outcome. Review those for sensitive information. The local command, paths, output and raw conversation are excluded from the generated summary. Keep the repository configuration, remote base and dedicated head exclusive and stable through confirmation. The GitHub draft request identifies branches by name. A concurrent change can create a draft at a different revision before readback detects the conflict. Axiom cannot undo that external effect and never resubmits an uncertain create. A changed destination or unconfirmed write can require manual investigation. Preserve the journal and checkout. A saved link describes the last confirmation and is not a continuous remote status check.
 
 ## Verification
 

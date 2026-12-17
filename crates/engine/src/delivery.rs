@@ -5,6 +5,7 @@ use crate::{
     implementation::{CandidateOps, CommitId, Stage, inspect_local},
 };
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Fields")]
@@ -12,6 +13,7 @@ pub struct Target {
     repository: String,
     base: String,
     title: String,
+    note: String,
 }
 
 #[derive(Deserialize)]
@@ -19,12 +21,15 @@ struct Fields {
     repository: String,
     base: String,
     title: String,
+    note: String,
 }
 
 impl TryFrom<Fields> for Target {
     type Error = &'static str;
     fn try_from(value: Fields) -> Result<Self, Self::Error> {
-        Self::parse(&value.repository, &value.base, &value.title).map_err(|_| "invalid destination")
+        Self::parse(&value.repository, &value.base, &value.title)
+            .and_then(|t| t.with_note(&value.note))
+            .map_err(|_| "invalid destination")
     }
 }
 
@@ -61,7 +66,20 @@ impl Target {
             repository: repository.into(),
             base: base.into(),
             title: title.into(),
+            note: String::new(),
         })
+    }
+
+    pub fn with_note(mut self, note: &str) -> Result<Self, Error> {
+        if note.len() > 1024 || note.chars().any(|c| c.is_control() && c != '\n') {
+            return Err(Error::InvalidInput);
+        }
+        self.note = note.to_owned();
+        Ok(self)
+    }
+
+    pub fn note(&self) -> &str {
+        &self.note
     }
 
     pub fn repository(&self) -> &str {
@@ -79,7 +97,7 @@ impl Target {
 pub enum State {
     Pushing,
     Creating,
-    Open(u64),
+    Open(NonZeroU64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,15 +134,24 @@ impl Delivery {
         if task.candidate.as_ref().map(|c| &c.sha) != Some(&self.head) {
             return Err(Error::InvalidCandidate);
         }
-        let criteria = task
-            .request
-            .criteria
-            .lines()
-            .map(|line| format!("    {line}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let literal = |value: &str| {
+            value
+                .lines()
+                .map(|line| format!("    {line}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let criteria = literal(&task.request.criteria);
+        let note = if self.target.note.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n## Operator verification notes\n\n{}",
+                literal(self.target.note())
+            )
+        };
         Ok(format!(
-            "## Acceptance criteria\n\n{criteria}\n\n## Verification\n\n- Base commit `{}`\n- Reviewed head `{}`\n- Required local check passed on a clean detached copy of this head (exit 0, {} ms).\n- The operator confirmed the criteria and diff before publication.\n\nOpened by Axiom for inspection. No automatic merge.",
+            "## Acceptance criteria\n\n{criteria}\n\n## Verification\n\n- Base commit `{}`\n- Reviewed head `{}`\n- Required local check passed on a clean detached copy of this head (exit 0, {} ms).\n- The operator confirmed the criteria and diff before publication.{note}\n\nOpened by Axiom for inspection. No automatic merge.",
             run.base, self.head, check.duration_ms
         ))
     }
@@ -151,7 +178,7 @@ impl Run {
 pub enum Remote {
     Missing,
     Pushed,
-    Open(u64),
+    Open(NonZeroU64),
 }
 
 /// Conflicting repositories, commits or pull requests must return Destination.
@@ -240,7 +267,7 @@ pub async fn reconcile(
         remote = forge.inspect(&run, &delivery).await?;
     }
     match (delivery.state, remote) {
-        (State::Creating, Remote::Open(number)) if number > 0 => {
+        (State::Creating, Remote::Open(number)) => {
             delivery.state = State::Open(number);
             record(journal, &mut run, delivery).await?;
             Ok(run)
