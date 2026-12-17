@@ -195,3 +195,60 @@ button[aria-pressed="true"] { border-color: #88b9ff; color: #88b9ff; }
 @media (max-width: 760px) {
   .links { grid-template-columns: minmax(0, 1fr); }
 }
+
+.implementation-inspector { min-width: 0; }
+.implementation-status {
+  border: 1px solid #454951;
+  border-radius: 0.6rem;
+  padding: 0.7rem 0.85rem;
+}
+
+.implementation-status.working { border-color: #88b9ff; color: #88b9ff; }
+.implementation-status.verified { border-color: #69d8b1; color: #69d8b1; }
+.implementation-status.warning, .implementation-warning { color: #ffc66d; }
+.implementation-status.failed { border-color: #ff8d8d; color: #ff8d8d; }
+
+.implementation-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.implementation-form {
+  display: grid;
+  gap: 0.45rem;
+}
+.implementation-form label:not(:first-child) { margin-top: 0.35rem; }
+.implementation-form button { margin-top: 0.35rem; }
+.implementation-form small.implementation-warning { color: #ffc66d; }
+
+.implementation-evidence, .implementation-new {
+  border-top: 1px solid #303339;
+  padding-top: 0.65rem;
+}
+.implementation-new summary { margin-bottom: 0.45rem; }
+.implementation-evidence h2 {
+  font-size: 1rem;
+  margin: 0 0 0.25rem;
+}
+.implementation-evidence details { margin-top: 0.35rem; }
+.implementation-evidence pre {
+  background: #101113;
+  border: 1px solid #303339;
+  border-radius: 0.5rem;
+  max-height: 18rem;
+  margin: 0.35rem 0 0;
+  overflow: auto;
+  padding: 0.6rem;
+  white-space: pre;
+}
+.implementation-evidence ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.25rem 0;
+}
+.implementation-evidence li {
+  border: 0;
+  padding: 0.18rem 0;
+  margin: 0;
+}
+.implementation-evidence li::before { display: none; }
+
+@media (max-width: 760px) {
+  .implementation-inspector { padding: 1rem; }
+}

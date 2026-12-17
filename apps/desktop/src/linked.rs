@@ -26,6 +26,10 @@ impl Targets {
         }
     }
 
+    pub fn is_checking(&self) -> bool {
+        matches!(self.check, Check::Checking)
+    }
+
     fn select(&mut self, id: EnvironmentId) {
         if let Check::Listed(links) = &self.check
             && links.contains_key(&id)
