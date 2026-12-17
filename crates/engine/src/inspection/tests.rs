@@ -253,6 +253,10 @@ fn one_stable_problem_across_order_wording_citations_revisions_and_reassignment(
     r.findings[0].disputed = true;
     assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
     r.findings[0].disputed = false;
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    // The reporter can move a citation when the old line actually left
+    // the patch. A new task or wording alone cannot replace live evidence.
+    p.candidate.changes.values_mut().next().unwrap().diff = PATCH.replace("+first", "+fixed");
     let next = p.assess(r).unwrap();
     assert_eq!(next[0].severity, Severity::High);
     assert_eq!(next[0].key, p.prior[0].key);
@@ -669,4 +673,37 @@ fn reverted_repository_needs_its_own_current_check_and_the_remaining_patch() {
     unchanged.owners.clear();
     unchanged.diff.clear();
     assert_eq!(p.assess(r), Err(Error::InvalidCandidate));
+}
+
+#[test]
+fn dropping_a_replacement_citation_cannot_clear_a_surviving_blocker() {
+    for mut p in [grouped(Severity::High, Severity::Cosmetic), {
+        let mut p = packet();
+        p.prior = p.assess(report(&p)).unwrap();
+        advance(&mut p);
+        p
+    }] {
+        let id = p.prior[0].repository;
+        let mut r = report(&p);
+        r.findings[0].evidence = "+fixed".into();
+        r.findings[0].description = "Different reproduction at another site".into();
+        assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+        // Repeating both is valid. Removing only the new one on the
+        // second pass must still leave the first one blocking.
+        r.findings.push(report(&p).findings.remove(0));
+        p.prior = p.assess(r).unwrap();
+        p.prior_changes = p.candidate.changes.clone();
+        p.candidate.vector.insert(id, commit("d"));
+        p.candidate.checks[0].vector.insert(id, commit("d"));
+        let c = p.candidate.changes.get_mut(&id).unwrap();
+        c.commits.push(commit("d"));
+        c.diff = PATCH.replace("+second\n", "").replace("+1,2 @@", "+1 @@");
+        let mut partial = resolution(&p, "-fixed");
+        assert_eq!(p.assess(partial.clone()), Err(Error::InvalidInput));
+        partial.findings = report(&p).findings;
+        let remaining = p.assess(partial).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0].blocking());
+        assert_eq!(remaining[0].evidence, "+first");
+    }
 }

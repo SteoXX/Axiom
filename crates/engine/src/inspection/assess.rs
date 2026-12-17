@@ -257,9 +257,9 @@ impl Finding {
         if prior.is_empty() {
             return repeat.is_none() && repairs.is_some_and(|s| !s.contains('\n'));
         }
-        if prior.len() == 1 && repeat.is_some() {
-            return repairs.is_none();
-        }
+        // Even a single surviving citation must be accounted for. A
+        // different line cannot silently replace it and later be deleted
+        // as proof that the original blocker was fixed.
         let repeated = repeat.map(Self::blocking_citations).unwrap_or_default();
         let mut pending: BTreeSet<_> = prior.difference(&repeated).collect();
         let mut fresh = BTreeSet::new();
