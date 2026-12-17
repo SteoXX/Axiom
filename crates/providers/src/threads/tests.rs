@@ -215,3 +215,38 @@ fn duplicate_or_unknown_fields_are_rejected_in_both_protocol_messages() {
         assert!(decode::<ResultMessage>(data).is_err());
     }
 }
+
+#[tokio::test]
+async fn one_turn_preflight_requires_all_launch_and_observation_flags() {
+    struct Help(&'static str);
+    impl crate::Probe for Help {
+        async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {
+            let flags = match args {
+                ["thread", "show", "--help"] => &["--messages", "--json"][..],
+                ["thread", "start", "--help"] => {
+                    &["--json", "--title", "--option", "--provider", "--model"][..]
+                }
+                _ => panic!("preflight must only read help"),
+            };
+            let mut help = format!("t3 thread {} [flags]\nFLAGS\n", args[1]);
+            for flag in flags.iter().filter(|&&flag| flag != self.0) {
+                help.push_str(&format!("  {flag}\n"));
+            }
+            Ok(Reply::Success(help))
+        }
+    }
+    require_thread_flags(&Help("")).await.unwrap();
+    for missing in [
+        "--messages",
+        "--json",
+        "--title",
+        "--option",
+        "--provider",
+        "--model",
+    ] {
+        assert_eq!(
+            require_thread_flags(&Help(missing)).await,
+            Err(Error::Unavailable)
+        );
+    }
+}

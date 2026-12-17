@@ -1,0 +1,20 @@
+{
+  "project": "41000000-0000-4000-8000-000000000003",
+  "request": "42000000-0000-4000-8000-000000000003",
+  "run": "43000000-0000-4000-8000-000000000003",
+  "brief": "Implement the required new company name format. The mandatory format is still undecided between legal and trading names and needs a user decision first.",
+  "criteria": ["Use the selected format on every display."],
+  "repositories": [
+    {
+      "id": "44000000-0000-4000-8000-000000000003",
+      "project": "41000000-0000-4000-8000-000000000003",
+      "target": "Local",
+      "conventions": "Python formatter and unittest suite live under names. Keep the public signature.",
+      "read": ["names"],
+      "write": ["names"],
+      "capabilities": ["Read", "Write", "Check"],
+      "commands": ["python3 -m unittest names.test_format"]
+    }
+  ],
+  "single_task": true
+}

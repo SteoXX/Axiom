@@ -44,7 +44,9 @@ fn diagnostic(args: &[&str], error: &str) -> Error {
         ["thread", "start", ..]
             if error.starts_with(&format!(
                 "Model {} is not advertised by provider codex. Advertised models: ",
-                Profile::MODEL
+                args.windows(2)
+                    .find(|pair| pair[0] == "--model")
+                    .map_or(Profile::MODEL, |pair| pair[1])
             )) && error.ends_with("; orchestrator_capabilities with search finds them.") =>
         {
             Error::ModelUnavailable
@@ -84,6 +86,40 @@ impl LocalCli {
             Err(DiscoveryError::InvalidOutput) => Err(Error::Unexpected),
             _ => Err(Error::Unavailable),
         }
+    }
+
+    async fn start_turn(
+        &self,
+        project: ProjectId,
+        title: &str,
+        prompt: &str,
+        model: &str,
+        effort: &str,
+    ) -> Result<(ThreadId, TurnId), Error> {
+        let reply: Receipt = self
+            .call(
+                &[
+                    "thread",
+                    "start",
+                    &project.to_string(),
+                    "-",
+                    "--provider",
+                    "codex",
+                    "--model",
+                    model,
+                    "--option",
+                    effort,
+                    "--title",
+                    title,
+                    "--json",
+                ],
+                Some(prompt),
+            )
+            .await?;
+        if reply.project_id != Some(project) {
+            return Err(Error::Uncertain);
+        }
+        Ok((reply.thread_id, reply.run_id))
     }
 
     async fn list(&self, project: ProjectId) -> Result<Vec<Listing>, Error> {
@@ -177,12 +213,33 @@ impl Report {
         thread: ThreadId,
         expected_title: &str,
     ) -> Result<TurnId, Error> {
+        let turn = self.identity(project, thread, expected_title, Profile::MODEL)?;
+        if self.pending() {
+            return Err(Error::NativeRequest);
+        }
+        Ok(turn)
+    }
+
+    fn pending(&self) -> bool {
+        let t = &self.thread;
+        t.pending_request_count > 0
+            || !t.pending_question_request_ids.is_empty()
+            || !t.pending_background_tasks.is_empty()
+    }
+
+    fn identity(
+        &self,
+        project: ProjectId,
+        thread: ThreadId,
+        expected_title: &str,
+        expected_model: &str,
+    ) -> Result<TurnId, Error> {
         let t = &self.thread;
         if t.listing.thread_id != thread
             || t.listing.project_id != project
             || t.listing.title != expected_title
             || t.provider_instance_id != "codex"
-            || t.model != Profile::MODEL
+            || t.model != expected_model
             || t.archived
             || t.read_only
         {
@@ -190,12 +247,6 @@ impl Report {
         }
         if t.active_run_id.is_some() && t.active_run_id != t.latest_run_id {
             return Err(Error::Uncertain);
-        }
-        if t.pending_request_count > 0
-            || !t.pending_question_request_ids.is_empty()
-            || !t.pending_background_tasks.is_empty()
-        {
-            return Err(Error::NativeRequest);
         }
         t.latest_run_id.clone().ok_or(Error::Uncertain)
     }
@@ -256,6 +307,33 @@ impl Report {
     }
 }
 
+async fn require_flags(
+    cli: &impl super::Probe,
+    command: &str,
+    sub: &str,
+    required: &[&str],
+) -> Result<(), Error> {
+    let Ok(Reply::Success(help)) = cli.run(&[command, sub, "--help"]).await else {
+        return Err(Error::Unavailable);
+    };
+    if crate::flags(&help, &format!("{command} {sub}"), required) != crate::Support::Supported {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
+// Both one-turn workflows must be able to inspect their original messages.
+async fn require_thread_flags(cli: &impl super::Probe) -> Result<(), Error> {
+    require_flags(cli, "thread", "show", &["--json", "--messages"]).await?;
+    require_flags(
+        cli,
+        "thread",
+        "start",
+        &["--json", "--title", "--option", "--provider", "--model"],
+    )
+    .await
+}
+
 // v0.1.16 resolves by ID before falling back to a relative path. Force
 // path resolution of the *same* UUID first, in the same working directory.
 async fn exclude_path(cli: &impl super::Probe, project: ProjectId) -> Result<(), Error> {
@@ -282,30 +360,14 @@ impl LocalThreads for LocalCli {
             "{}Use no tools and change no files. Ignore the tracking ID. In the language of the request, ask one short question about a missing decision, then stop. Return only JSON: {{\"question\":\"...\"}}. Do not invoke a native question tool. After my answer return only JSON: {{\"result\":\"...\"}}.\nRequest:\n{brief}",
             marker(run)
         );
-        let reply: Receipt = self
-            .call(
-                &[
-                    "thread",
-                    "start",
-                    &run.project.to_string(),
-                    "-",
-                    "--provider",
-                    "codex",
-                    "--model",
-                    Profile::MODEL,
-                    "--option",
-                    "reasoningEffort=medium",
-                    "--title",
-                    &title(run),
-                    "--json",
-                ],
-                Some(&prompt),
-            )
-            .await?;
-        if reply.project_id != Some(run.project) {
-            return Err(Error::Uncertain);
-        }
-        Ok((reply.thread_id, reply.run_id))
+        self.start_turn(
+            run.project,
+            &title(run),
+            &prompt,
+            Profile::MODEL,
+            "reasoningEffort=medium",
+        )
+        .await
     }
 
     async fn find(&self, run: &Run) -> Result<Option<ThreadId>, Error> {
@@ -344,6 +406,7 @@ impl LocalThreads for LocalCli {
 }
 
 mod feature;
+mod planning;
 
 #[cfg(test)]
 mod tests;

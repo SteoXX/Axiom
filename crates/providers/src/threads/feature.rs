@@ -1,6 +1,6 @@
 //! T3 0.1.16 may resolve an external Git worktree to its sibling project.
 //! Register the exact checkout, then use only that fresh project's UUID.
-use super::{Error, LocalCli, Profile, ProjectId, Receipt, Reply, Report, ThreadId, cli};
+use super::{Error, LocalCli, Profile, ProjectId, Reply, Report, ThreadId, cli};
 use axiom_engine::feature::{AgentStatus, Binding, FeatureThreads, Run};
 use serde::Deserialize;
 
@@ -126,26 +126,8 @@ impl LocalCli {
 impl FeatureThreads for LocalCli {
     async fn preflight(&self, run: &Run) -> Result<(), Error> {
         checkout(run).await?;
-        for (command, sub, required) in [
-            ("project", "add", &["--title"][..]),
-            ("thread", "show", &["--json", "--messages"][..]),
-            (
-                "thread",
-                "start",
-                &["--json", "--title", "--option", "--provider", "--model"][..],
-            ),
-        ] {
-            let Ok(Reply::Success(help)) =
-                cli::execute(&self.0, &[command, sub, "--help"], None).await
-            else {
-                return Err(Error::Unavailable);
-            };
-            if crate::flags(&help, &format!("{command} {sub}"), required)
-                != crate::Support::Supported
-            {
-                return Err(Error::Unavailable);
-            }
-        }
+        super::require_flags(&self.0, "project", "add", &["--title"]).await?;
+        super::require_thread_flags(&self.0).await?;
         self.check_defaults().await?;
         Ok(())
     }
@@ -171,33 +153,19 @@ impl FeatureThreads for LocalCli {
 
     async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, Error> {
         let project = run.project.ok_or(Error::Stale)?;
-        let receipt: Receipt = self
-            .call(
-                &[
-                    "thread",
-                    "start",
-                    &project.to_string(),
-                    "-",
-                    "--provider",
-                    "codex",
-                    "--model",
-                    Profile::MODEL,
-                    "--option",
-                    "reasoningEffort=medium",
-                    "--title",
-                    &title(run),
-                    "--json",
-                ],
-                Some(&prompt(run, brief)),
+        let (thread, turn) = self
+            .start_turn(
+                project,
+                &title(run),
+                &prompt(run, brief),
+                Profile::MODEL,
+                "reasoningEffort=medium",
             )
             .await?;
-        if receipt.project_id != Some(project) {
-            return Err(Error::Uncertain);
-        }
         Ok(Binding {
             project,
-            thread: receipt.thread_id,
-            turn: receipt.run_id,
+            thread,
+            turn,
             status: AgentStatus::Running,
         })
     }

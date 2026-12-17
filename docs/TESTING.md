@@ -111,3 +111,21 @@ The [English implementation form](images/implementation-en.png) at 1,450 px and 
 ## Draft delivery
 
 Run `cargo test --locked -p axiom-infrastructure` for the offline GitHub adapter fixtures and SQLite publication tests. Simulate lost push and create receipts, delayed visibility and restart. Confirm a stale approval or conflicting remote cannot publish. Verify the migration from version 3 grants no delivery permission. Use the [live draft procedure](WORKFLOWS.md#one-github-draft) only with explicit authorization for the selected project. Keep the resulting PR open for inspection.
+
+## Planning
+
+Run `cargo test --locked -p axiom-engine --test planning`, `cargo test --locked -p axiom-infrastructure --test planning` and `cargo test --locked -p axiom-providers threads::planning`. These offline tests cover single and branching graphs, contradictory scopes, missing coverage, unsupported targets, malformed replies, native prompts, competing starts and reopening after a lost receipt.
+
+For a separate live trial, follow the [T3 setup and billing guidance](PROVIDERS.md#local-clarification) with a dedicated, disposable local T3 project and a fresh absolute Axiom profile. Use the existing authorized Codex account only. The prompt forbids tools and edits. T3 may still have full access. The example supplies synthetic permissions and conventions without reading any checkout. Keep its output private. The combined prompt must fit 8,192 bytes.
+
+```sh
+cargo build --locked -p axiom-infrastructure --example plan
+sample=crates/infrastructure/examples/planning/simple.json
+target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" start sol
+target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" inspect sol
+target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" read sol
+```
+
+Use `sol` for `gpt-6.2-sol` with medium effort or explicitly select `astra` for `gpt-6.3-astra` with high effort when authorized and advertised. There is no fallback. Repeat only `inspect` while running. The `read` command works offline. On `NativePending`, inspect the original thread in T3. After a lost receipt keep the same profile, sample, model and project. A duplicate start must fail. An absent or ambiguous thread requires reconciliation.
+
+Expect one task for [simple](../crates/infrastructure/examples/planning/simple.json), a four-task fork and join for [complex](../crates/infrastructure/examples/planning/complex.json) and a blocking question for [ambiguous](../crates/infrastructure/examples/planning/ambiguous.json). Each sample has its own run ID. Confirm one planning turn per run, the same state after restart, coverage of every criterion and no checkout changes. Record the candidate SHA, platform, CLI version, model, result and failures without publishing raw output or identifiers.

@@ -1,0 +1,166 @@
+use super::*;
+use crate::clarification::{Error as ProviderError, ThreadId, TurnId};
+
+/// An explicit, local T3 planning profile. No automatic model selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Model {
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-6.2-sol/medium")]
+    SolMedium,
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-6.3-astra/high")]
+    AstraHigh,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Binding {
+    pub thread: ThreadId,
+    pub turn: TurnId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Launching,
+    Running,
+    NativePending,
+    Interrupted,
+    Failed,
+    Malformed,
+    Invalid(Invalid),
+    NeedsInput { question: String, reason: String },
+    NonExecutable { rationale: String, tasks: Vec<Task> },
+}
+
+impl State {
+    pub fn pending(&self) -> bool {
+        matches!(self, Self::Launching | Self::Running | Self::NativePending)
+    }
+}
+
+/// The plan identity also correlates its one generation operation. Journal
+/// sequence numbers advance independently of the content revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Generation {
+    pub id: PlanId,
+    pub revision: Revision,
+    pub sequence: i64,
+    pub input: Input,
+    pub t3_project: ProjectId,
+    pub model: Model,
+    pub binding: Option<Binding>,
+    pub state: State,
+}
+
+pub enum Response {
+    Running,
+    NativePending,
+    Interrupted,
+    Failed,
+    Malformed,
+    Proposed(Proposal),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    Invalid(Invalid),
+    Storage,
+    Stale,
+    Provider(ProviderError),
+}
+
+impl From<ProviderError> for Error {
+    fn from(error: ProviderError) -> Self {
+        Self::Provider(error)
+    }
+}
+
+pub trait Journal {
+    fn generation(&self, run: RunId) -> impl Future<Output = Result<Option<Generation>, Error>>;
+    fn append(&self, next: &Generation) -> impl Future<Output = Result<(), Error>>;
+}
+
+pub trait PlanningThreads {
+    fn preflight(&self, generation: &Generation)
+    -> impl Future<Output = Result<(), ProviderError>>;
+    fn launch(
+        &self,
+        generation: &Generation,
+    ) -> impl Future<Output = Result<Binding, ProviderError>>;
+    fn inspect(
+        &self,
+        generation: &Generation,
+    ) -> impl Future<Output = Result<(Binding, Response), ProviderError>>;
+}
+
+pub struct Planner<J, P> {
+    pub journal: J,
+    pub threads: P,
+}
+
+impl<J: Journal, P: PlanningThreads> Planner<J, P> {
+    pub async fn start(
+        &self,
+        input: Input,
+        t3_project: ProjectId,
+        model: Model,
+    ) -> Result<Generation, Error> {
+        input.validate().map_err(Error::Invalid)?;
+        ProjectId::parse(&t3_project.to_string())?;
+        if self.journal.generation(input.run).await?.is_some() {
+            return Err(Error::Stale);
+        }
+        let mut generation = Generation {
+            id: PlanId::new(),
+            revision: Revision::FIRST,
+            sequence: 1,
+            input,
+            t3_project,
+            model,
+            binding: None,
+            state: State::Launching,
+        };
+        self.threads.preflight(&generation).await?;
+        // Reserve the run atomically before any provider mutation. A cancelled
+        // future or lost receipt leaves only inspection available.
+        self.journal.append(&generation).await?;
+        generation.binding = Some(self.threads.launch(&generation).await?);
+        generation.state = State::Running;
+        generation.sequence += 1;
+        self.journal.append(&generation).await?;
+        Ok(generation)
+    }
+
+    pub async fn inspect(&self, run: RunId) -> Result<Generation, Error> {
+        let mut generation = self.journal.generation(run).await?.ok_or(Error::Stale)?;
+        if !generation.state.pending() {
+            return Ok(generation);
+        }
+        let (binding, observed) = self.threads.inspect(&generation).await?;
+        if generation.binding.as_ref().is_some_and(|b| b != &binding) {
+            return Err(Error::Stale);
+        }
+        let state = match observed {
+            Response::Running => State::Running,
+            Response::NativePending => State::NativePending,
+            Response::Failed => State::Failed,
+            Response::Interrupted => State::Interrupted,
+            Response::Malformed => State::Malformed,
+            Response::Proposed(proposal) => match proposal.validate(&generation.input) {
+                Err(e) => State::Invalid(e),
+                Ok(()) => match proposal {
+                    Proposal::Clarify { question, reason } => {
+                        State::NeedsInput { question, reason }
+                    }
+                    Proposal::Plan { rationale, tasks } => {
+                        State::NonExecutable { rationale, tasks }
+                    }
+                },
+            },
+        };
+        if generation.state != state {
+            generation.binding = Some(binding);
+            generation.state = state;
+            generation.sequence += 1;
+            self.journal.append(&generation).await?;
+        }
+        Ok(generation)
+    }
+}

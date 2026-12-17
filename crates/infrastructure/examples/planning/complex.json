@@ -1,0 +1,25 @@
+{
+  "project": "41000000-0000-4000-8000-000000000001",
+  "request": "42000000-0000-4000-8000-000000000002",
+  "run": "43000000-0000-4000-8000-000000000002",
+  "brief": "Add the in-stock search filter. First update the shared query contract. Develop API and desktop in parallel against that committed contract, then integrate and verify the full journey.",
+  "criteria": [
+    "Contract accepts an optional boolean inStock.",
+    "API filters results only when requested.",
+    "Desktop sends the checkbox state.",
+    "Checking the box hides sold-out items in the integrated search."
+  ],
+  "repositories": [
+    {
+      "id": "44000000-0000-4000-8000-000000000002",
+      "project": "41000000-0000-4000-8000-000000000001",
+      "target": "Local",
+      "conventions": "One Python monorepo. Contract under schema, backend under api, client under desktop, integration test in journey. Each component may read schema.",
+      "read": ["schema", "api", "desktop", "journey"],
+      "write": ["schema", "api", "desktop", "journey"],
+      "capabilities": ["Read", "Write", "Check"],
+      "commands": ["python3 -m unittest schema.test_query", "python3 -m unittest api.test_search", "python3 -m unittest desktop.test_filter", "python3 -m unittest journey.test_search"]
+    }
+  ],
+  "single_task": false
+}

@@ -1,10 +1,10 @@
 //! A linked target is a T3 reference. An inventory entry never grants execution.
 use crate::provider::DiscoveryError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct EnvironmentId(Uuid);
 
@@ -26,7 +26,7 @@ impl std::fmt::Display for EnvironmentId {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 pub enum Target {
     #[default]
     Local,

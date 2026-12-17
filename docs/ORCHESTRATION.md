@@ -6,6 +6,16 @@ A model proposes a typed plan. Rust validates and schedules it. Each task declar
 
 Reject cycles, unknown repositories, unsupported remote operations, missing checks, unreachable tasks and conflicting permissions before dispatch. Plan edits create revisions and invalidate affected approvals. Keep the rationale for choosing a single worker or a parallel graph.
 
+### Compiling a brief
+
+The [planner](../crates/engine/src/planning.rs) takes a frozen project, request, run, brief, ordered criteria and repository grants. Supply repository conventions and verification commands explicitly. The caller is responsible for binding trusted catalog grants to the selected project, request, run and authorized local T3 destination before generation. The desktop must obtain those grants from the catalog. A proposal cannot supply its own grants. Read-only context may come from a repository with no verification commands. Each check requires the Check capability in its own repository.
+
+A narrow request can require one task with `single_task`. A planning model may either ask a blocking question or suggest a graph with a rationale. Every check identifies its repository, one-based criterion number and an exact allowed command. The containing task owns that check. A required criterion without an owner and check invalidates the plan.
+
+[Validation](../crates/engine/src/planning/validate.rs) allows one to 64 tasks with stable IDs and one final result reachable from every task. Dependencies must order overlapping writes against reads and writes in the same repository. Repository-relative prefixes use forward slashes and `.` for the whole repository. Write access requires matching read scope. A verifier cannot request writes. This route supports only local targets. Structural validation cannot prove semantic agreement between free-text instructions or that a command tests the stated behavior. Review those before approval. Checkout isolation and real path containment remain execution responsibilities.
+
+A valid graph is explicitly `NonExecutable` pending later review and admission. A model clarification becomes `NeedsInput`. Native T3 work remains `NativePending` on the original thread. No outcome launches a worker or runs the proposed commands. See [ADR 009](adr/009-planning.md) for restart behavior and [testing](TESTING.md#planning) for the example.
+
 ## Example
 
 A customer requests a new search filter in an API and a desktop client.
