@@ -144,7 +144,7 @@ pub(crate) fn ProjectInbox(
     discovery: Report,
     project: Option<ProjectId>,
     initial: Option<DecisionId>,
-    open_run: EventHandler<axiom_engine::quality::BudgetDecision>,
+    open_run: EventHandler<crate::inbox::RunTarget>,
 ) -> Element {
     let mut all = use_signal(|| false);
     let scope = if all() { None } else { project };

@@ -5,11 +5,18 @@ use axiom_engine::{
     ids::{RequestId, RunId},
     inspection::Disposition,
     planning::{Journal, Planner},
-    quality::{BudgetDecision, Exhaustion, ProblemId, Resolution},
+    quality::{Exhaustion, ProblemId, Resolution},
 };
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::T3;
 use dioxus::prelude::*;
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct RunTarget {
+    pub project: ProjectId,
+    pub run: RunId,
+    pub task: Option<axiom_engine::planning::TaskId>,
+}
 
 async fn journal() -> Result<SqliteJournal, Error> {
     crate::open_journal(&profile_path().ok_or(Error::Storage)?)
@@ -42,7 +49,7 @@ pub(crate) fn Inbox(
     discovery: Report,
     project: Option<ProjectId>,
     initial: Option<DecisionId>,
-    open_run: EventHandler<BudgetDecision>,
+    open_run: EventHandler<RunTarget>,
 ) -> Element {
     let key = project.map(|p| p.to_string()).unwrap_or_default();
     rsx! { Queue { key: "{key}", language, discovery, project, initial, open_run } }
@@ -60,7 +67,7 @@ fn Queue(
     discovery: Report,
     project: Option<ProjectId>,
     initial: Option<DecisionId>,
-    open_run: EventHandler<BudgetDecision>,
+    open_run: EventHandler<RunTarget>,
 ) -> Element {
     let labels = language.inbox();
     let mut items = use_resource(move || async move { journal().await?.inbox(project).await });
@@ -219,6 +226,7 @@ fn Queue(
                                         {{
                                             let accept=f.key.clone();
                                             let dismiss=f.key.clone();
+                                            let target=RunTarget{project:candidate.input.project,run,task:Some(f.owner.clone())};
                                             rsx! {
                                                 div { class:"inbox-finding", key:"{f.key}", role:"group", aria_label:"{f.path} · {f.description}",
                                                     strong { "{language.severity(f.severity)} · {f.path} · {f.description}" }
@@ -231,6 +239,7 @@ fn Queue(
                                                     }
                                                     if f.unmet { strong {class:"notice","{review_labels.unmet}"} }
                                                     div {class:"inbox-footer",
+                                                        button {class:"budget-run", disabled, onclick: move |_| open_run.call(target.clone()), "{labels.open_run}" }
                                                         button {class:"primary",disabled,onclick:move |_|decide((run,revision,accept.clone(),true)),"{review_labels.confirm}"}
                                                         if !f.unmet {
                                                             button {disabled,onclick:move |_|decide((run,revision,dismiss.clone(),false)),"{review_labels.dismiss}"}
@@ -257,7 +266,7 @@ fn Queue(
                             let manual = stop.clone();
                             let halt = stop.clone();
                             let reason = if stop.task.is_some() { labels.task_attempts } else { language.limit(stop.limit) };
-                            let target = entry.clone();
+                            let target=RunTarget{project:entry.project,run:stop.run,task:stop.task.clone()};
                             rsx! {
                                 section { key: "{id}", class: "inbox-detail budget-decision",
                                     div { class:"inbox-heading",
