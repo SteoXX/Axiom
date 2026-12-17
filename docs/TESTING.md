@@ -71,6 +71,10 @@ The [wide English inspector](images/clarification-en.png) at 1,140 px and [compa
 
 The native smoke test also checks that a missing launcher leaves the linked view unavailable in both languages with no local thread controls. Follow the [linked environment checks](LINKED.md) for synthetic selection, the real two-machine procedure and outstanding gates.
 
+## Local feature isolation
+
+Run `cargo test --locked -p axiom-infrastructure --test feature` with Git on PATH. The [fixture](../crates/infrastructure/tests/feature.rs) creates disposable repositories and SQLite databases, then substitutes a synthetic T3 provider. It compares staged index bytes, tracked and untracked files and HEAD in two dirty checkouts, exercises duplicate requests, collisions and a moving base, and simulates lost receipts. Cancellation, ignored files and replacement of a registered worktree must leave user work intact. Run the [live T3 check](PROVIDERS.md#live-isolation-check) separately.
+
 ## Deterministic suite
 
 | Boundary | Positive case | Failure to induce |

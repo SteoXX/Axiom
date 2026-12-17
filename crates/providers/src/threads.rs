@@ -171,11 +171,16 @@ struct ResultMessage {
 }
 
 impl Report {
-    fn observe(&self, run: &Run, thread: ThreadId) -> Result<Observation, Error> {
+    fn check(
+        &self,
+        project: ProjectId,
+        thread: ThreadId,
+        expected_title: &str,
+    ) -> Result<TurnId, Error> {
         let t = &self.thread;
         if t.listing.thread_id != thread
-            || t.listing.project_id != run.project
-            || t.listing.title != title(run)
+            || t.listing.project_id != project
+            || t.listing.title != expected_title
             || t.provider_instance_id != "codex"
             || t.model != Profile::MODEL
             || t.archived
@@ -192,8 +197,13 @@ impl Report {
         {
             return Err(Error::NativeRequest);
         }
+        t.latest_run_id.clone().ok_or(Error::Uncertain)
+    }
+
+    fn observe(&self, run: &Run, thread: ThreadId) -> Result<Observation, Error> {
+        let turn = self.check(run.project, thread, &title(run))?;
+        let t = &self.thread;
         let answering = run.answer_key.is_some();
-        let turn = t.latest_run_id.clone().ok_or(Error::Uncertain)?;
         let expected = if answering { &run.second } else { &run.first };
         if turn.0.is_empty()
             || expected.as_ref().is_some_and(|id| id != &turn)
@@ -332,6 +342,8 @@ impl LocalThreads for LocalCli {
         Ok(reply.run_id)
     }
 }
+
+mod feature;
 
 #[cfg(test)]
 mod tests;

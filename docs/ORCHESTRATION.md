@@ -34,6 +34,23 @@ Both branches start from the committed contract. The integrated scenario must pr
 4. Save the operation key and intent before launch. Correlate reported events with the original session. Waiting for a human frees active compute capacity once execution has stopped.
 5. Collect artifacts, verify prerequisite revisions and integrate in a reproducible order. Preserve competing changes on conflict. Recheck the integrated result through the [quality policy](QUALITY.md).
 
+### One local feature
+
+[Issue #7](https://github.com/SteoXX/Axiom/issues/7) uses the [local worktree decision](adr/005-local-feature-worktree.md). Supply the absolute checkout root and an existing external directory outside all checkouts. Use one profile and one active feature. Git resolves HEAD to a commit before preparation. Source edits never enter the new worktree. Every fresh request gets a new UUID, branch `axiom/<uuid>` and path `<external directory>/<uuid>`, even for identical briefs.
+
+| Durable phase | Action after restart |
+| --- | --- |
+| Preparing | Verify the original registration, path, branch and private ownership receipt. Leave partial or conflicting work untouched. Cancellation cannot supersede a pending Git creation. |
+| Collision | The path was occupied before Git creation. Leave it untouched and permit a new request with a fresh identity. |
+| Prepared, Registered | Inspect the checkout. No thread launch has been requested. Explicit cleanup is available. |
+| Registering | Keep the checkout. Registration without a verified T3 project UUID requires manual reconciliation. |
+| Launching, Bound | Verify ownership and look up only the original project and thread. Require a matching operation marker and turn before accepting progress. |
+| Rejected | A confirmed model rejection and empty project allow cleanup or a fresh request. Never select another model automatically. |
+| Removing | Confirm absence of both the checkout and its Git registration. Never repeat removal on an uncertain path. |
+| Removed | No further action. The branch and T3 records remain. |
+
+Cancellation is recorded independently of the phase. It never removes files or implies a running provider stopped. Cleanup of a bound run requires a fresh terminal observation. The [Git adapter](../crates/infrastructure/src/git.rs) checks ownership again, refuses staged, unstaged, untracked, ignored and hidden index changes, then uses ordinary `git worktree remove` without force. Keep other writers out of the checkout during cleanup. The original checkout and unrelated worktrees are never cleanup candidates.
+
 ## Run states
 
 | State | Expected behavior |

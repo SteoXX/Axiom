@@ -1,0 +1,322 @@
+//! One local feature at a time. Each mutating operation has a durable intent.
+use crate::clarification::{self, Profile, ProjectId, ThreadId, TurnId, valid_input};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Phase {
+    Preparing,
+    Collision,
+    Prepared,
+    Registering,
+    Registered,
+    Launching,
+    Rejected,
+    Bound,
+    Removing,
+    Removed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum AgentStatus {
+    Running,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Binding {
+    pub project: ProjectId,
+    pub thread: ThreadId,
+    pub turn: TurnId,
+    pub status: AgentStatus,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Run {
+    pub id: Uuid,
+    pub profile: Profile,
+    pub revision: i64,
+    pub repository: PathBuf,
+    pub base: String,
+    pub branch: String,
+    pub path: PathBuf,
+    pub phase: Phase,
+    pub cancelled: bool,
+    pub project: Option<ProjectId>,
+    pub binding: Option<Binding>,
+}
+
+impl Run {
+    fn permits_replacement(&self) -> bool {
+        match self.phase {
+            Phase::Bound => self
+                .binding
+                .as_ref()
+                .is_some_and(|b| b.status != AgentStatus::Running),
+            Phase::Removed | Phase::Rejected | Phase::Collision => true,
+            Phase::Prepared | Phase::Registered => self.cancelled,
+            _ => false,
+        }
+    }
+
+    fn bind(&mut self, next: Binding) -> Result<(), Error> {
+        if self.project != Some(next.project)
+            || self.binding.as_ref().is_some_and(|old| {
+                old.thread != next.thread
+                    || old.turn != next.turn
+                    || (old.status != AgentStatus::Running && old.status != next.status)
+            })
+        {
+            return Err(Error::Stale);
+        }
+        self.binding = Some(next);
+        self.phase = Phase::Bound;
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Error {
+    InvalidInput,
+    Git,
+    Collision,
+    Unowned,
+    Dirty,
+    Storage,
+    Stale,
+    Busy,
+    Uncertain,
+    Provider(clarification::Error),
+}
+
+impl From<clarification::Error> for Error {
+    fn from(error: clarification::Error) -> Self {
+        Self::Provider(error)
+    }
+}
+
+pub trait Journal {
+    fn current(&self) -> impl Future<Output = Result<Option<Run>, Error>>;
+    fn append(&self, next: &Run) -> impl Future<Output = Result<(), Error>>;
+}
+
+/// Resolve the canonical checkout, external worktree root and commit before any write.
+pub struct Location {
+    pub repository: PathBuf,
+    pub root: PathBuf,
+    pub base: String,
+}
+
+pub trait Worktrees {
+    fn resolve(
+        &self,
+        repository: &Path,
+        root: &Path,
+    ) -> impl Future<Output = Result<Location, Error>>;
+    fn create(&self, run: &Run) -> impl Future<Output = Result<(), Error>>;
+    fn verify(&self, run: &Run) -> impl Future<Output = Result<(), Error>>;
+    fn clean(&self, run: &Run) -> impl Future<Output = Result<(), Error>>;
+    fn remove(&self, run: &Run) -> impl Future<Output = Result<(), Error>>;
+    fn removed(&self, run: &Run) -> impl Future<Output = Result<bool, Error>>;
+}
+
+/// Only a dedicated local project at the recorded worktree may receive this turn.
+/// `find` must attest the original launch marker, working directory and identities.
+pub trait FeatureThreads {
+    fn preflight(&self, _run: &Run) -> impl Future<Output = Result<(), clarification::Error>> {
+        std::future::ready(Ok(()))
+    }
+    fn register(&self, run: &Run) -> impl Future<Output = Result<ProjectId, clarification::Error>>;
+    fn before_launch(&self, _run: &Run) -> impl Future<Output = Result<(), clarification::Error>> {
+        std::future::ready(Ok(()))
+    }
+    fn launch(
+        &self,
+        run: &Run,
+        brief: &str,
+    ) -> impl Future<Output = Result<Binding, clarification::Error>>;
+    fn find(
+        &self,
+        run: &Run,
+    ) -> impl Future<Output = Result<Option<Binding>, clarification::Error>>;
+}
+
+pub struct Feature<J, G, P> {
+    pub journal: J,
+    pub git: G,
+    pub threads: P,
+}
+
+impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
+    async fn save(&self, run: &mut Run, phase: Phase) -> Result<(), Error> {
+        run.phase = phase;
+        run.revision += 1;
+        self.journal.append(run).await
+    }
+
+    // A concurrent cancellation can advance exactly one revision while a
+    // reserved effect is in flight. Preserve it when recording the outcome.
+    // Never replay the effect or overwrite a different observation.
+    async fn outcome(&self, run: &mut Run, phase: Phase) -> Result<(), Error> {
+        let mut cancelled = run.clone();
+        match self.save(run, phase).await {
+            Err(Error::Stale) if !cancelled.cancelled => {
+                cancelled.cancelled = true;
+                cancelled.revision += 1;
+                if self.current(cancelled.revision).await? != cancelled {
+                    return Err(Error::Stale);
+                }
+                run.cancelled = true;
+                self.save(run, phase).await
+            }
+            result => result,
+        }
+    }
+
+    async fn current(&self, expected: i64) -> Result<Run, Error> {
+        self.journal
+            .current()
+            .await?
+            .filter(|r| r.revision == expected)
+            .ok_or(Error::Stale)
+    }
+
+    pub async fn start(
+        &self,
+        expected: i64,
+        repository: &Path,
+        root: &Path,
+        brief: &str,
+    ) -> Result<Run, Error> {
+        if !valid_input(brief) {
+            return Err(Error::InvalidInput);
+        }
+        let current = self.journal.current().await?;
+        if expected != current.as_ref().map_or(0, |r| r.revision) {
+            return Err(Error::Stale);
+        }
+        if current.is_some_and(|r| !r.permits_replacement()) {
+            return Err(Error::Busy);
+        }
+        let location = self.git.resolve(repository, root).await?;
+        let id = Uuid::new_v4();
+        let mut run = Run {
+            id,
+            profile: Profile::LocalCodex,
+            revision: expected,
+            repository: location.repository,
+            base: location.base,
+            path: location.root.join(id.to_string()),
+            branch: format!("axiom/{id}"),
+            phase: Phase::Preparing,
+            project: None,
+            binding: None,
+            cancelled: false,
+        };
+        self.save(&mut run, Phase::Preparing).await?;
+        match self.git.create(&run).await {
+            Err(Error::Collision) => {
+                self.outcome(&mut run, Phase::Collision).await?;
+                return Err(Error::Collision);
+            }
+            result => result?,
+        }
+        self.git.verify(&run).await?;
+        self.save(&mut run, Phase::Prepared).await?;
+        self.threads.preflight(&run).await?;
+        self.save(&mut run, Phase::Registering).await?;
+        run.project = Some(self.threads.register(&run).await?);
+        self.save(&mut run, Phase::Registered).await?;
+        // Reserve dispatch only after every read. A concurrent cancellation
+        // changes the revision, so the launch intent cannot then be appended.
+        self.threads.before_launch(&run).await?;
+        self.git.verify(&run).await?;
+        self.save(&mut run, Phase::Launching).await?;
+        let binding = match self.threads.launch(&run, brief).await {
+            Err(clarification::Error::ModelUnavailable) => {
+                // A verified rejection plus an empty dedicated project distinguishes
+                // a known failure from a missing launch acknowledgement.
+                if self.threads.find(&run).await?.is_some() {
+                    return Err(Error::Uncertain);
+                }
+                self.outcome(&mut run, Phase::Rejected).await?;
+                return Err(Error::Provider(clarification::Error::ModelUnavailable));
+            }
+            result => result?,
+        };
+        run.bind(binding)?;
+        self.save(&mut run, Phase::Bound).await?;
+        Ok(run)
+    }
+
+    async fn observe(&self, run: &mut Run) -> Result<(), Error> {
+        let binding = self.threads.find(run).await?.ok_or(Error::Uncertain)?;
+        run.bind(binding)
+    }
+
+    /// Inspect only. A lost project receipt cannot be reconstructed by path.
+    pub async fn reconcile(&self) -> Result<Run, Error> {
+        let previous = self.journal.current().await?.ok_or(Error::Stale)?;
+        let mut run = previous.clone();
+        match run.phase {
+            Phase::Collision | Phase::Removed => return Ok(run),
+            Phase::Removing => {
+                if !self.git.removed(&run).await? {
+                    return Err(Error::Uncertain);
+                }
+                run.phase = Phase::Removed;
+            }
+            phase => {
+                self.git.verify(&run).await?;
+                match phase {
+                    Phase::Preparing => run.phase = Phase::Prepared,
+                    Phase::Registering => return Err(Error::Uncertain),
+                    Phase::Launching | Phase::Bound => self.observe(&mut run).await?,
+                    _ => {}
+                }
+            }
+        }
+        if previous != run {
+            let phase = run.phase;
+            self.save(&mut run, phase).await?;
+        }
+        Ok(run)
+    }
+
+    /// Stop further dispatch. T3 may still be running. Never infer it stopped.
+    pub async fn cancel(&self, expected: i64) -> Result<Run, Error> {
+        let mut run = self.current(expected).await?;
+        if matches!(run.phase, Phase::Removing | Phase::Removed) {
+            return Err(Error::Stale);
+        }
+        if !run.cancelled {
+            run.cancelled = true;
+            let phase = run.phase;
+            self.save(&mut run, phase).await?;
+        }
+        Ok(run)
+    }
+
+    pub async fn cleanup(&self, expected: i64) -> Result<Run, Error> {
+        let mut run = self.current(expected).await?;
+        match run.phase {
+            Phase::Collision | Phase::Removed => return Ok(run),
+            Phase::Bound => {
+                self.observe(&mut run).await?;
+                if !run.permits_replacement() {
+                    return Err(Error::Busy);
+                }
+            }
+            Phase::Prepared | Phase::Registered | Phase::Rejected => {}
+            _ => return Err(Error::Uncertain),
+        }
+        self.git.clean(&run).await?;
+        self.save(&mut run, Phase::Removing).await?;
+        self.git.remove(&run).await?;
+        self.save(&mut run, Phase::Removed).await?;
+        Ok(run)
+    }
+}

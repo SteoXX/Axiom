@@ -1,5 +1,9 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
+mod git;
+pub use git::Git;
+
 use axiom_engine::clarification::{Error, Journal, Run};
+use axiom_engine::feature;
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -38,15 +42,20 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        match version {
-            0 => {
-                sqlx::raw_sql(include_str!("../migrations/0001_clarifications.sql"))
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| Error::Storage)?;
-            }
-            1 => (),
-            _ => return Err(Error::NewerSchema),
+        if version > 2 {
+            return Err(Error::NewerSchema);
+        }
+        if version == 0 {
+            sqlx::raw_sql(include_str!("../migrations/0001_clarifications.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 2 {
+            sqlx::raw_sql(include_str!("../migrations/0002_features.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
         }
         tx.commit().await.map_err(|_| Error::Storage)?;
         Ok(Self(pool))
@@ -89,15 +98,71 @@ impl Journal for SqliteJournal {
     }
 }
 
+impl feature::Journal for SqliteJournal {
+    async fn current(&self) -> Result<Option<feature::Run>, feature::Error> {
+        let row: Option<(i64, String)> =
+            sqlx::query_as("SELECT revision, state FROM features ORDER BY revision DESC LIMIT 1")
+                .fetch_optional(&self.0)
+                .await
+                .map_err(|_| feature::Error::Storage)?;
+        row.map(|(revision, state)| {
+            let run: feature::Run =
+                serde_json::from_str(&state).map_err(|_| feature::Error::Storage)?;
+            if run.revision != revision {
+                return Err(feature::Error::Storage);
+            }
+            Ok(run)
+        })
+        .transpose()
+    }
+
+    async fn append(&self, next: &feature::Run) -> Result<(), feature::Error> {
+        let result = sqlx::query(
+            "INSERT INTO features (revision, state)
+            SELECT ?1, ?2 WHERE ?1 = 1 + (SELECT coalesce(max(revision), 0) FROM features)",
+        )
+        .bind(next.revision)
+        .bind(serde_json::to_string(next).map_err(|_| feature::Error::Storage)?)
+        .execute(&self.0)
+        .await
+        .map_err(|_| feature::Error::Storage)?;
+        if result.rows_affected() != 1 {
+            return Err(feature::Error::Stale);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn upgrade_preserves_clarifications_and_creates_empty_feature_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(
+            "DROP TABLE features; PRAGMA user_version = 1;
+             INSERT INTO clarifications (revision, state) VALUES (1, 'fixture')",
+        )
+        .execute(&db.0)
+        .await
+        .unwrap();
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT state FROM clarifications")
+            .fetch_one(&db.0)
+            .await
+            .unwrap();
+        assert_eq!(state, "fixture");
+        assert!(feature::Journal::current(&db).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 2")
+        sqlx::query("PRAGMA user_version = 3")
             .execute(&db.0)
             .await
             .unwrap();
@@ -109,6 +174,6 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
     }
 }

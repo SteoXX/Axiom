@@ -199,6 +199,8 @@ name = "axiom-infrastructure"
 version = "0.1.0"
 dependencies = [
  "axiom-engine",
+ "dunce",
+ "process-wrap",
  "serde_json",
  "sqlx",
  "tempfile",
