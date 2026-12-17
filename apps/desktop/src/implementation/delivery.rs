@@ -134,7 +134,7 @@ pub(super) fn DeliveryPanel(
                     code { id: "delivery-url", "{url}" }
                 } else {
                     p { id: "delivery-pending-help", "{text.pending_help}" }
-                    button { id: "delivery-reconcile", disabled: !current.can_reconcile(revision) || current.busy(),
+                    button { id: "delivery-reconcile", disabled: !current.can_reconcile(revision) || !current.accepts_delivery(),
                         aria_describedby: "delivery-pending-help",
                         onclick: move |_| begin(selected, state, discovery, Action::ReconcileDelivery(revision)),
                         "{text.reconcile}"
@@ -157,8 +157,9 @@ pub(super) fn DeliveryPanel(
         && !form.base.is_empty()
         && !form.title.is_empty();
     let confirmation = proposal.clone();
-    let submitting = current.activity == Some(Activity::Publishing);
-    let allowed = !current.busy() && approved;
+    let submitting =
+        current.activity == Some(Activity::Publishing) || current.queued_delivery.is_some();
+    let allowed = current.accepts_delivery() && approved;
     rsx! {
         section { class: "implementation-evidence delivery-panel", aria_labelledby: "delivery-heading",
             h2 { id: "delivery-heading", "{text.heading}" }
@@ -176,7 +177,7 @@ pub(super) fn DeliveryPanel(
                     event.prevent_default();
                     let Some(proposal) = &proposal else { return };
                     let current = state.peek();
-                    if current.busy()
+                    if !current.accepts_delivery()
                         || !current.publishable_run().is_some_and(|run| draft.peek().approves(run, proposal))
                     {
                         return;
@@ -252,6 +253,23 @@ mod tests {
             title: "Test a verified change".into(),
             ..Draft::default()
         }
+    }
+
+    #[test]
+    fn background_read_keeps_one_delivery_action_available_and_rechecks_afterwards() {
+        let run = finished_run(task(Stage::Passed, Some(0)));
+        let proposal = new_draft().proposal(&run).unwrap();
+        let mut view = View::default();
+        view.observe(Some(run.clone()));
+        view.activity = Some(Activity::Inspecting);
+        assert!(view.accepts_delivery());
+        view.queued_delivery = Some(Action::Publish(proposal.clone()));
+        assert!(!view.accepts_delivery());
+        let mut stale = run;
+        stale.implementation.as_mut().unwrap().stage = Stage::Stale;
+        view.observe(Some(stale));
+        assert!(view.publishable_run().is_none());
+        assert!(!proposal.matches(view.run.as_ref().unwrap()));
     }
 
     #[test]

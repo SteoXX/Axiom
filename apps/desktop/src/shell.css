@@ -250,12 +250,12 @@ button[aria-pressed="true"] { border-color: #88b9ff; color: #88b9ff; }
 .implementation-evidence li::before { display: none; }
 
 .delivery-revisions {
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
   gap: 0.3rem 0.75rem;
   margin: 0.5rem 0;
   font-size: 0.875rem;
 }
-.delivery-revisions dt { color: #adb3be; font: inherit; }
+.delivery-revisions dt { overflow-wrap: anywhere; color: #adb3be; font: inherit; }
 .delivery-status { font-weight: 600; }
 .delivery-status.warning { color: #ffc66d; }
 .delivery-status.verified { color: #69d8b1; }

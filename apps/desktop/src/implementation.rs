@@ -93,6 +93,7 @@ impl Action {
 pub(crate) struct View {
     run: Option<Run>,
     activity: Option<Activity>,
+    queued_delivery: Option<Action>,
     error: Option<Error>,
     delivery_error: Option<Error>,
     loaded: bool,
@@ -124,6 +125,12 @@ impl View {
                 && run.delivery.is_none()
                 && run.verified_head().is_some()
         })
+    }
+
+    // A background inspection must not disable the focused delivery button.
+    // Accept one explicit click and recheck its approval after the read.
+    fn accepts_delivery(&self) -> bool {
+        matches!(self.activity, None | Some(Activity::Inspecting)) && self.queued_delivery.is_none()
     }
 
     fn can_reconcile(&self, revision: i64) -> bool {
@@ -222,7 +229,7 @@ fn begin(
     let cli = launcher(discovery);
     {
         let current = state.peek();
-        if current.busy()
+        if (current.busy() && !(action.is_delivery() && current.accepts_delivery()))
             || match &action {
                 Action::Inspect => false,
                 Action::Start(..) => cli.is_none() || !current.can_start(),
@@ -239,6 +246,10 @@ fn begin(
     }
     {
         let mut current = state.write();
+        if current.activity == Some(Activity::Inspecting) {
+            current.queued_delivery = Some(action);
+            return;
+        }
         current.activity = Some(action.activity());
         if action.is_delivery() {
             current.delivery_error = None;
@@ -250,7 +261,17 @@ fn begin(
             current.loaded = false;
             current.error = Some(error);
         }
-        state.write().activity = None;
+        let next = {
+            let mut current = state.write();
+            current.activity = None;
+            current
+                .queued_delivery
+                .take()
+                .filter(|_| current.error.is_none())
+        };
+        if let Some(next) = next {
+            begin(selected, state, discovery, next);
+        }
     });
 }
 
