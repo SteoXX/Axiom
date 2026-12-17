@@ -4,7 +4,9 @@ pub mod catalog;
 mod delivery;
 pub use delivery::Github;
 mod git;
+mod history;
 mod planning;
+mod settings;
 pub use git::Git;
 
 use axiom_engine::clarification::{Error, Journal, Run};
@@ -113,7 +115,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 6 {
+        if version > 7 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -147,6 +149,15 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
+        if version < 7 {
+            sqlx::raw_sql(include_str!("../migrations/0007_history.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+            history::upgrade(&mut tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
         tx.commit().await.map_err(|_| Error::Storage)?;
         Ok(Self(pool))
     }
@@ -171,20 +182,29 @@ impl Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &Run) -> Result<(), Error> {
-        // One implicit write transaction combines the revision check and append.
+        let event =
+            axiom_engine::history::Event::clarification(next).map_err(|_| Error::Storage)?;
+        let mut tx = self
+            .0
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
         let result = sqlx::query(
             "INSERT INTO clarifications (revision, state)
             SELECT ?1, ?2 WHERE ?1 = 1 + (SELECT coalesce(max(revision), 0) FROM clarifications)",
         )
         .bind(next.revision)
         .bind(serde_json::to_string(next).map_err(|_| Error::Storage)?)
-        .execute(&self.0)
+        .execute(&mut *tx)
         .await
         .map_err(|_| Error::Storage)?;
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
         }
-        Ok(())
+        history::record(&mut tx, event, None)
+            .await
+            .map_err(|_| Error::Storage)?;
+        tx.commit().await.map_err(|_| Error::Storage)
     }
 }
 
@@ -211,10 +231,17 @@ impl feature::Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &feature::Run) -> Result<(), feature::Error> {
+        let event =
+            axiom_engine::history::Event::feature(next).map_err(|_| feature::Error::Storage)?;
         let snapshot = next.clone();
         let data = tokio::task::spawn_blocking(move || serde_json::to_string(&snapshot))
             .await
             .map_err(|_| feature::Error::Storage)?
+            .map_err(|_| feature::Error::Storage)?;
+        let mut tx = self
+            .0
+            .begin_with("BEGIN IMMEDIATE")
+            .await
             .map_err(|_| feature::Error::Storage)?;
         let result = sqlx::query(
             "INSERT INTO features (revision, state)
@@ -222,13 +249,16 @@ impl feature::Journal for SqliteJournal {
         )
         .bind(next.revision)
         .bind(data)
-        .execute(&self.0)
+        .execute(&mut *tx)
         .await
         .map_err(|_| feature::Error::Storage)?;
         if result.rows_affected() != 1 {
             return Err(feature::Error::Stale);
         }
-        Ok(())
+        history::record(&mut tx, event, None)
+            .await
+            .map_err(|_| feature::Error::Storage)?;
+        tx.commit().await.map_err(|_| feature::Error::Storage)
     }
 }
 
@@ -240,6 +270,10 @@ mod tests {
     async fn upgrade_preserves_clarifications_and_creates_empty_feature_journal() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
+            .execute(&db.0)
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "DROP TABLE features; DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 1;
              INSERT INTO clarifications (revision, state) VALUES (1, 'fixture')",
@@ -298,6 +332,10 @@ mod tests {
     async fn version_two_feature_without_a_brief_remains_readable() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
+            .execute(&db.0)
+            .await
+            .unwrap();
         sqlx::raw_sql(r#"DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 2;
             INSERT INTO features (revision, state) VALUES (1,
               '{"id":"e286e9b4-9a65-448c-ad64-49564c133c76","profile":"local/t3@0.1.16/codex/gpt-6.2-sol/medium",
@@ -313,13 +351,17 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
     }
 
     #[tokio::test]
     async fn upgrade_preserves_pre_delivery_request_without_authorization() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
+            .execute(&db.0)
+            .await
+            .unwrap();
         sqlx::raw_sql(r#"DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 3;
             INSERT INTO features (revision, state) VALUES (1,
               '{"id":"e286e9b4-9a65-448c-ad64-49564c133c76","profile":"local/t3@0.1.16/codex/gpt-6.2-sol/medium",
@@ -339,7 +381,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 7")
+        sqlx::query("PRAGMA user_version = 8")
             .execute(&db.0)
             .await
             .unwrap();
@@ -351,6 +393,6 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
     }
 }

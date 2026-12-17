@@ -1,0 +1,357 @@
+use axiom_engine::{
+    catalog::{Change, Registration, Target},
+    clarification::{self, ProjectId},
+    decisions::Autonomy,
+    feature,
+    history::{Error, Filter, Status, Workflow},
+    ids::{RequestId, RunId},
+    planning::{self, Generation, Journal, Model, PlanId, Revision, State},
+    settings::{Invalid, Limit, Overrides, Scope, Source},
+};
+use axiom_infrastructure::SqliteJournal;
+use std::process::Command;
+
+fn plan(project: ProjectId) -> Generation {
+    let mut input: planning::Input =
+        serde_json::from_str(include_str!("../examples/planning/simple.json")).unwrap();
+    input.project = project;
+    input.run = RunId::new();
+    input.request = RequestId::new();
+    input.repositories[0].project = project;
+    Generation {
+        id: PlanId::new(),
+        revision: Revision::FIRST,
+        sequence: 1,
+        input,
+        t3_project: project,
+        model: Model::SolMedium,
+        binding: None,
+        state: State::Launching,
+    }
+}
+
+async fn projects(db: &SqliteJournal) -> (ProjectId, ProjectId) {
+    db.change_catalog(0, Change::Create("Alpha".into(), None))
+        .await
+        .unwrap();
+    let catalog = db
+        .change_catalog(1, Change::Create("Beta".into(), None))
+        .await
+        .unwrap();
+    (catalog.projects[0].id, catalog.projects[1].id)
+}
+
+#[tokio::test]
+async fn freeze_settings_once_and_keep_requests_and_filters_project_scoped() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = SqliteJournal::open(temp.path()).await.unwrap();
+    let (a, b) = projects(&db).await;
+    let mut prefs = Overrides::default();
+    prefs.limits.insert(Limit::ProjectAgents, 2);
+    db.save_settings(a, 0, Scope::User, prefs.clone())
+        .await
+        .unwrap();
+    prefs.limits.insert(Limit::ProjectAgents, 3);
+    assert_eq!(
+        db.save_settings(a, 0, Scope::Project, prefs.clone()).await,
+        Err(Error::Stale)
+    );
+    let preview = db
+        .save_settings(a, 1, Scope::Project, prefs.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.effective().unwrap().limits[&Limit::ProjectAgents].value,
+        3
+    );
+    prefs.limits.insert(Limit::ProjectAgents, 0);
+    assert_eq!(
+        db.save_settings(a, 2, Scope::User, prefs.clone()).await,
+        Err(Error::Invalid(Invalid::ZeroConcurrency))
+    );
+    prefs.limits.insert(Limit::ProjectAgents, 4);
+    db.save_settings(a, 2, Scope::Ceilings, prefs.clone())
+        .await
+        .unwrap();
+    prefs.limits.insert(Limit::ProjectAgents, 7);
+    prefs.autonomy = Some(Autonomy::Supervised);
+    db.save_settings(a, 3, Scope::NextRun, prefs).await.unwrap();
+    let beta = plan(b);
+    db.append(&beta).await.unwrap();
+    let beta_settings = db.run_settings(beta.input.run).await.unwrap().unwrap();
+    assert_eq!(beta_settings.limits[&Limit::ProjectAgents].value, 2);
+    assert_eq!(beta_settings.autonomy.value, Autonomy::Autonomous);
+    let mut alpha = plan(a);
+    db.append(&alpha).await.unwrap();
+    let first = db.run_settings(alpha.input.run).await.unwrap().unwrap();
+    assert_eq!(first.revision, 4);
+    assert_eq!(first.autonomy.value, Autonomy::Supervised);
+    assert_eq!(first.autonomy.source, Source::Run);
+    assert_eq!(first.limits[&Limit::ProjectAgents].source, Source::Ceiling);
+    assert_eq!(first.limits[&Limit::ProjectAgents].value, 4);
+    assert_eq!(db.settings(a).await.unwrap().next_run, Overrides::default());
+    db.save_settings(a, 5, Scope::Ceilings, Overrides::default())
+        .await
+        .unwrap();
+    alpha.sequence += 1;
+    alpha.state = State::Failed;
+    db.append(&alpha).await.unwrap();
+    let retry = Generation {
+        id: PlanId::new(),
+        input: planning::Input {
+            run: RunId::new(),
+            ..alpha.input.clone()
+        },
+        sequence: 1,
+        state: State::Launching,
+        ..alpha.clone()
+    };
+    db.append(&retry).await.unwrap();
+    let filter = Filter {
+        status: Some(Status::Failed),
+        workflow: Some(Workflow::Planning),
+    };
+    db.save_filter(a, filter).await.unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(temp.path()).await.unwrap();
+    let history = db.history(a).await.unwrap();
+    assert_eq!(history.entries.len(), 2);
+    assert_eq!(history.entries[0].run, retry.input.run);
+    assert_eq!(history.entries[0].request, history.entries[1].request);
+    assert_eq!(
+        history.entries[0].settings.as_ref().unwrap().autonomy.value,
+        Autonomy::Autonomous
+    );
+    assert_eq!(history.filter, filter);
+    assert_eq!(history.visible().count(), 1);
+    let old = history.visible().next().unwrap();
+    assert_eq!(old.run, alpha.input.run);
+    assert_eq!(old.settings, Some(first));
+    let other = db.history(b).await.unwrap();
+    assert_eq!(other.filter, Filter::default());
+    assert_eq!(other.entries.len(), 1);
+    assert_eq!(other.entries[0].run, beta.input.run);
+}
+
+#[tokio::test]
+async fn mismatched_request_rolls_back_planning_intent_and_preserves_next_run_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = SqliteJournal::open(temp.path()).await.unwrap();
+    let (a, b) = projects(&db).await;
+    let first = plan(a);
+    db.append(&first).await.unwrap();
+    let mut second = plan(b);
+    second.input.request = first.input.request;
+    let overrides = Overrides {
+        autonomy: Some(Autonomy::Assisted),
+        ..Overrides::default()
+    };
+    db.save_settings(b, 0, Scope::NextRun, overrides.clone())
+        .await
+        .unwrap();
+    assert!(db.append(&second).await.is_err());
+    assert!(db.generation(second.input.run).await.unwrap().is_none());
+    assert_eq!(db.settings(b).await.unwrap().next_run, overrides);
+    assert!(db.history(b).await.unwrap().entries.is_empty());
+}
+
+#[tokio::test]
+async fn keep_feature_evidence_and_clarification_owner_after_reusing_a_path_and_t3_binding() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let source = dir.join("Città nuova");
+    std::fs::create_dir(&source).unwrap();
+    assert!(
+        Command::new("git")
+            .current_dir(&source)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut old: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/m2-v4.json")).unwrap();
+    let mut run: feature::Run = serde_json::from_value(old["features"].take()).unwrap();
+    run.revision = 1;
+    run.repository = dunce::canonicalize(&source).unwrap();
+    run.implementation
+        .as_mut()
+        .unwrap()
+        .evidence
+        .as_mut()
+        .unwrap()
+        .directory = run.check_path();
+    run.delivery = None;
+    let mut clarification: clarification::Run =
+        serde_json::from_value(old["clarifications"].take()).unwrap();
+    clarification.revision = 1;
+    clarification.phase = clarification::Phase::Completed;
+    let db = SqliteJournal::open(dir).await.unwrap();
+    let a = db
+        .change_catalog(
+            0,
+            Change::Create("Alpha".into(), Some(clarification.project)),
+        )
+        .await
+        .unwrap()
+        .projects[0]
+        .id;
+    let registration = Registration {
+        target: Target::Local(source),
+        base: "main".into(),
+        checks: vec!["test".into()],
+    };
+    db.change_catalog(1, Change::Attach(a, registration.clone()))
+        .await
+        .unwrap();
+    feature::Journal::append(&db, &run).await.unwrap();
+    clarification::Journal::append(&db, &clarification)
+        .await
+        .unwrap();
+    db.change_catalog(2, Change::Remove(a)).await.unwrap();
+    let b = db
+        .change_catalog(
+            3,
+            Change::Create("Beta".into(), Some(clarification.project)),
+        )
+        .await
+        .unwrap()
+        .projects[0]
+        .id;
+    db.change_catalog(4, Change::Attach(b, registration))
+        .await
+        .unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir).await.unwrap();
+    let history = db.history(a).await.unwrap();
+    assert_eq!(history.entries.len(), 2);
+    let check = history.entries[1].evidence.as_ref().unwrap();
+    assert_eq!(Some(&check.head), run.verified_head());
+    assert!(check.passed);
+    assert_eq!(check.exit_code, Some(0));
+    assert!(history.entries[0].request.brief.is_none());
+    assert!(db.history(b).await.unwrap().entries.is_empty());
+}
+
+#[tokio::test]
+async fn real_v6_upgrade_preserves_unfinished_work_without_inventing_ownership_or_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let db = SqliteJournal::open(dir).await.unwrap();
+    let old: serde_json::Value = serde_json::from_str(include_str!("fixtures/m2-v4.json")).unwrap();
+    let mut clarification: clarification::Run =
+        serde_json::from_value(old["clarifications"].clone()).unwrap();
+    clarification.revision = 1;
+    let a = db
+        .change_catalog(0, Change::Create("A".into(), Some(clarification.project)))
+        .await
+        .unwrap()
+        .projects[0]
+        .id;
+    let pending = plan(a);
+    db.append(&pending).await.unwrap();
+    clarification::Journal::append(&db, &clarification)
+        .await
+        .unwrap();
+    db.close().await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!("fixtures/before_v7.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    // v6 keyed operations by run, without enforcing global request identity.
+    let mut other = plan(ProjectId::parse("fee319af-5f2d-4c8a-8d15-fb79c06ee717").unwrap());
+    other.input.request = pending.input.request;
+    other.input.run = clarification.id.try_into().unwrap();
+    other.input.brief = "A different request on a second project".into();
+    sqlx::query("INSERT INTO planning(project_id,run_id,sequence,plan_id,state) VALUES(?,?,1,?,?)")
+        .bind(other.input.project.to_string())
+        .bind(other.input.run.to_string())
+        .bind(other.id.to_string())
+        .bind(serde_json::to_string(&other).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version=6")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let db = SqliteJournal::open(dir).await.unwrap();
+    assert_eq!(
+        db.generation(pending.input.run).await.unwrap(),
+        Some(pending.clone())
+    );
+    assert_eq!(
+        clarification::Journal::current(&db).await.unwrap(),
+        Some(clarification.clone())
+    );
+    let catalog = db.catalog().await.unwrap();
+    assert_eq!(catalog.active.len(), 2);
+    assert_eq!(catalog.unassigned.len(), 1);
+    assert_eq!(catalog.unassigned[0].run, other.input.run);
+    assert_eq!(
+        db.generation(other.input.run).await.unwrap(),
+        Some(other.clone())
+    );
+    let imported = db.history(other.input.project).await.unwrap();
+    assert_eq!(imported.entries.len(), 1);
+    assert_eq!(imported.entries[0].request.id, pending.input.request);
+    assert_eq!(imported.entries[0].run, other.input.run);
+    assert_eq!(
+        imported.entries[0].request.brief.as_ref(),
+        Some(&other.input.brief)
+    );
+    other.sequence += 1;
+    other.state = State::Failed;
+    db.append(&other).await.unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir).await.unwrap();
+    assert_eq!(db.generation(other.input.run).await.unwrap(), Some(other));
+    assert_eq!(
+        db.run_settings(clarification.id.try_into().unwrap())
+            .await
+            .unwrap(),
+        None
+    );
+    let history = db.history(a).await.unwrap();
+    assert_eq!(history.entries.len(), 1);
+    assert_eq!(history.entries[0].run, pending.input.run);
+    assert_eq!(history.entries[0].settings, None);
+}
+
+#[tokio::test]
+async fn racing_starts_consume_one_override_exactly_once_even_across_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let other = SqliteJournal::open(dir.path()).await.unwrap();
+    let (a, _) = projects(&db).await;
+    db.save_settings(
+        a,
+        0,
+        Scope::NextRun,
+        Overrides {
+            autonomy: Some(Autonomy::Assisted),
+            ..Overrides::default()
+        },
+    )
+    .await
+    .unwrap();
+    let first = plan(a);
+    let second = plan(a);
+    let (x, y) = tokio::join!(db.append(&first), other.append(&second));
+    x.unwrap();
+    y.unwrap();
+    let history = db.history(a).await.unwrap();
+    let modes: Vec<_> = history
+        .entries
+        .iter()
+        .map(|e| e.settings.as_ref().unwrap().autonomy.value)
+        .collect();
+    assert_eq!(modes, [Autonomy::Autonomous, Autonomy::Assisted]);
+    assert!(db.settings(a).await.unwrap().next_run.autonomy.is_none());
+}

@@ -59,6 +59,11 @@ impl Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &Generation) -> Result<(), Error> {
+        let mut tx = self
+            .0
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
         let result = sqlx::query(
             "INSERT INTO planning (run_id, sequence, plan_id, state, project_id)
              SELECT ?1, ?2, ?3, ?4, ?5
@@ -72,13 +77,16 @@ impl Journal for SqliteJournal {
         .bind(next.id.to_string())
         .bind(serde_json::to_string(next).map_err(|_| Error::Storage)?)
         .bind(next.input.project.to_string())
-        .execute(&self.0)
+        .execute(&mut *tx)
         .await
         .map_err(|_| Error::Storage)?;
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
         }
-        Ok(())
+        crate::history::record(&mut tx, axiom_engine::history::Event::planning(next), None)
+            .await
+            .map_err(|_| Error::Storage)?;
+        tx.commit().await.map_err(|_| Error::Storage)
     }
 }
 
@@ -90,6 +98,10 @@ mod tests {
     async fn v4_upgrade_preserves_feature_state_without_authorizing_planning() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
+            .execute(&db.0)
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 4;
              INSERT INTO features (revision, state) VALUES (1, 'existing')",

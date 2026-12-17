@@ -1,0 +1,63 @@
+{
+  "features": {
+    "id": "d2f0b484-218d-4020-b80a-c57e48ceb6df",
+    "profile": "local/t3@0.1.16/codex/gpt-6.2-sol/medium",
+    "revision": 12,
+    "repository": "source",
+    "base": "2c772cb84ec9ac68bff7d9cf5a9ed55e350e1487",
+    "branch": "axiom/d2f0b484-218d-4020-b80a-c57e48ceb6df",
+    "path": "checkout",
+    "phase": "Bound",
+    "cancelled": false,
+    "project": "01111111-2222-4333-a444-555555555555",
+    "binding": {
+      "project": "01111111-2222-4333-a444-555555555555",
+      "thread": "d2f0b484-218d-4020-b80a-c57e48ceb6df",
+      "turn": "turn",
+      "status": "Completed"
+    },
+    "implementation": {
+      "request": {
+        "brief": "Add a file",
+        "criteria": "Contains implementation",
+        "command": "python3 -c \"print('private')\""
+      },
+      "stage": "Passed",
+      "candidate": {
+        "sha": "db9be1b1559870336a65c37dd9f9f103b29838b6",
+        "files": [
+          "feature.txt"
+        ],
+        "diff": "diff --git a/feature.txt b/feature.txt\nnew file mode 100644\nindex 0000000..3d692fa\n--- /dev/null\n+++ b/feature.txt\n@@ -0,0 +1 @@\n+implementation\n\\ No newline at end of file\n"
+      },
+      "evidence": {
+        "directory": "verification",
+        "checkout_changed": false,
+        "exit": 0,
+        "duration_ms": 9,
+        "output": "private\n"
+      }
+    },
+    "delivery": {
+      "target": {
+        "repository": "org/repo",
+        "base": "main",
+        "title": "Add feature",
+        "note": ""
+      },
+      "head": "db9be1b1559870336a65c37dd9f9f103b29838b6",
+      "state": "Creating"
+    }
+  },
+  "clarifications": {
+    "profile": "local/t3@0.1.16/codex/gpt-6.2-sol/medium",
+    "revision": 4,
+    "id": "56c83fc9-833e-49f3-864a-d40e3d1e3beb",
+    "project": "01111111-2222-4333-a444-555555555555",
+    "thread": "52222222-2222-4333-a444-555555555555",
+    "first": "turn-1",
+    "answer_key": "d5133feb-0e84-4b92-a186-304712d76f03",
+    "second": null,
+    "phase": "Sending"
+  }
+}

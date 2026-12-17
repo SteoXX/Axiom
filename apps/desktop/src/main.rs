@@ -3,6 +3,7 @@
 mod canvas;
 mod catalog;
 mod discovery;
+mod history;
 mod implementation;
 mod linked;
 mod messages;

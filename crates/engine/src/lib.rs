@@ -18,9 +18,12 @@ impl Engine {
 }
 pub mod catalog;
 pub mod clarification;
+pub mod decisions;
 pub mod delivery;
 pub mod feature;
+pub mod history;
 pub mod ids;
 pub mod implementation;
 pub mod linked;
 pub mod planning;
+pub mod settings;

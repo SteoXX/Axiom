@@ -422,6 +422,9 @@ pub(crate) fn ImplementationPanel(
                 span { "{labels.local_project}" }
                 if let Some(run) = run {
                     span { "{text.branch}" }
+                    if let Ok(id) = axiom_engine::ids::RunId::try_from(run.id) {
+                        crate::history::RecordedSettings { key: "{id}", language, run: id }
+                    }
                     code { "{run.branch}" }
                     span { "{text.base_revision}" }
                     code { "{run.base}" }

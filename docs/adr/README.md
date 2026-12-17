@@ -11,5 +11,6 @@
 | [007 · Publish one reviewed local candidate as a GitHub draft](007-github-draft.md) | Proposed |
 | [008 · Keep registrations separate from execution and checkout ownership](008-project-catalog.md) | Proposed |
 | [009 · One structured planning turn per run](009-planning.md) | Proposed |
+| [010 · Freeze settings and project ownership with the first run intent](010-project-history.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.
