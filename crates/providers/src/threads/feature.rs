@@ -17,12 +17,32 @@ fn project_receipt(text: &str, title: &str, path: &str) -> Result<ProjectId, Err
     Ok(project)
 }
 
-async fn checkout(run: &Run) -> Result<&str, Error> {
-    // A project file can opt into a second, T3-managed worktree.
-    match tokio::fs::symlink_metadata(run.path.join("t3.json")).await {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return Err(Error::ProjectAmbiguous),
+async fn require_absent(path: &std::path::Path) -> Result<(), Error> {
+    match tokio::fs::symlink_metadata(path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(Error::ProjectAmbiguous),
     }
+}
+
+// The host CLI has no force-root flag. Qualify only an explicit, uncustomized
+// profile. Do not read the user's settings, project database or credentials.
+async fn local_defaults(home: &std::path::Path, policy: &str) -> Result<(), Error> {
+    let data = home.join("userdata");
+    if !home.is_absolute()
+        || !tokio::fs::metadata(&data).await.is_ok_and(|m| m.is_dir())
+        || !policy
+            .starts_with("No managed policy on this machine. Every setting belongs to the user.")
+        || !policy
+            .trim_end()
+            .ends_with(") runs without a policy, as installed.")
+    {
+        return Err(Error::ProjectAmbiguous);
+    }
+    require_absent(&data.join("settings.json")).await
+}
+
+async fn checkout(run: &Run) -> Result<&str, Error> {
+    require_absent(&run.path.join("t3.json")).await?;
     run.path
         .to_str()
         .filter(|s| !s.contains(['\n', '\r']))
@@ -92,17 +112,41 @@ fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Bind
     })
 }
 
-impl FeatureThreads for LocalCli {
-    async fn preflight(&self, run: &Run) -> Result<(), Error> {
-        checkout(run).await?;
-        let Ok(Reply::Success(help)) =
-            cli::execute(&self.0, &["project", "add", "--help"], None).await
+impl LocalCli {
+    async fn check_defaults(&self) -> Result<(), Error> {
+        let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
+        let Ok(Reply::Success(policy)) = cli::execute(&self.0, &["policy", "show"], None).await
         else {
             return Err(Error::Unavailable);
         };
-        if crate::flags(&help, "project add", &["--title"]) != crate::Support::Supported {
-            return Err(Error::Unavailable);
+        local_defaults(std::path::Path::new(&home), &policy).await
+    }
+}
+
+impl FeatureThreads for LocalCli {
+    async fn preflight(&self, run: &Run) -> Result<(), Error> {
+        checkout(run).await?;
+        for (command, sub, required) in [
+            ("project", "add", &["--title"][..]),
+            ("thread", "show", &["--json", "--messages"][..]),
+            (
+                "thread",
+                "start",
+                &["--json", "--title", "--option", "--provider", "--model"][..],
+            ),
+        ] {
+            let Ok(Reply::Success(help)) =
+                cli::execute(&self.0, &[command, sub, "--help"], None).await
+            else {
+                return Err(Error::Unavailable);
+            };
+            if crate::flags(&help, &format!("{command} {sub}"), required)
+                != crate::Support::Supported
+            {
+                return Err(Error::Unavailable);
+            }
         }
+        self.check_defaults().await?;
         Ok(())
     }
 
@@ -115,13 +159,18 @@ impl FeatureThreads for LocalCli {
         }
     }
 
-    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, Error> {
+    async fn before_launch(&self, run: &Run) -> Result<(), Error> {
         let project = run.project.ok_or(Error::Stale)?;
         checkout(run).await?;
         super::exclude_path(&self.0, project).await?;
         if !self.list(project).await?.is_empty() {
             return Err(Error::ProjectAmbiguous);
         }
+        self.check_defaults().await
+    }
+
+    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, Error> {
+        let project = run.project.ok_or(Error::Stale)?;
         let receipt: Receipt = self
             .call(
                 &[
@@ -189,6 +238,22 @@ mod tests {
     use axiom_engine::feature::Phase;
     use serde_json::{Value, json};
 
+    #[tokio::test]
+    async fn reject_customized_profiles_before_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("userdata");
+        std::fs::create_dir(&data).unwrap();
+        let policy = "No managed policy on this machine. Every setting belongs to the user.\n\nThe running server (pid 42, started now) runs without a policy, as installed.";
+        assert_eq!(local_defaults(root.path(), policy).await, Ok(()));
+        assert!(local_defaults(root.path(), "managed").await.is_err());
+        std::fs::write(
+            data.join("settings.json"),
+            r#"{"defaultThreadEnvMode":"worktree"}"#,
+        )
+        .unwrap();
+        assert!(local_defaults(root.path(), policy).await.is_err());
+    }
+
     #[test]
     fn registration_requires_an_exact_receipt() {
         let id = "01111111-2222-4333-a444-555555555555";
@@ -216,6 +281,7 @@ mod tests {
         .unwrap();
         let thread = serde_json::from_value(report["thread"]["threadId"].clone()).unwrap();
         let run = Run {
+            profile: Profile::LocalCodex,
             id: "e286e9b4-9a65-448c-ad64-49564c133c76".parse().unwrap(),
             revision: 5,
             repository: "repo".into(),
