@@ -132,7 +132,7 @@ pub(crate) fn dispatch(mut state: Signal<State>, mut count: Signal<usize>, chang
         return;
     }
     let previous = state.peek().draft.project;
-    let creating = matches!(change, Some(Change::Create(..)));
+    let creating = matches!(change, Some(Change::Create(..) | Change::Recover(..)));
     let refresh = change.is_none();
     let revision = state.peek().data.revision;
     state.write().busy = true;
@@ -168,24 +168,17 @@ fn Status(language: Language, target: Target) -> Element {
         let target = target.clone();
         async move { inspect_checkout(&target).await }
     });
-    let tr = |en, it| language.translated(en, it);
+    let copy = language.catalog();
     match status.read().as_ref() {
         Some(Ok(info)) => {
-            let branch = info
-                .branch
-                .as_deref()
-                .unwrap_or(tr("Detached HEAD", "HEAD scollegato"));
-            let dirty = if info.dirty {
-                tr("Local changes", "Modifiche locali")
-            } else {
-                tr("Clean", "Nessuna modifica")
-            };
+            let branch = info.branch.as_deref().unwrap_or(copy.detached);
+            let dirty = if info.dirty { copy.dirty } else { copy.clean };
             rsx! { small { "{branch} · {dirty}" } }
         }
         Some(Err(_)) => {
-            rsx! { small { class: "notice", {tr("Unavailable · Check the path or Git", "Non disponibile · Verifica il percorso o Git")} } }
+            rsx! { small { class: "notice", {copy.unavailable} } }
         }
-        None => rsx! { small { {tr("Checking checkout…", "Verifica del checkout…")} } },
+        None => rsx! { small { {copy.checking} } },
     }
 }
 
@@ -197,7 +190,7 @@ pub(crate) fn Projects(
     reopen: EventHandler<WorkspaceView>,
 ) -> Element {
     let view = state.read();
-    let tr = move |en, it| language.translated(en, it);
+    let copy = language.catalog();
     let draft = &view.draft;
     let selected = draft.project.and_then(|id| view.data.project(id));
     let archived = selected.is_some_and(|p| p.archived);
@@ -215,17 +208,17 @@ pub(crate) fn Projects(
         }
     };
     let title = match (draft.registering, draft.project, draft.repository) {
-        (true, _, Some(_)) => tr("Edit or reattach", "Modifica o ricollega"),
-        (true, _, _) => tr("Attach repository", "Collega repository"),
-        (_, Some(_), _) => tr("Project details", "Dettagli progetto"),
-        _ => tr("New project", "Nuovo progetto"),
+        (true, _, Some(_)) => copy.reattach,
+        (true, _, _) => copy.attach,
+        (_, Some(_), _) => copy.details,
+        _ => copy.new_project,
     };
     rsx! {
         div { class: "canvas catalog",
             section { class: "rail",
                 strong { "{language.messages().projects}" }
                 button { id: "catalog-new", disabled: busy, aria_pressed: draft.project.is_none(),
-                    onclick: move |_| edit(Draft::default()), {tr("New project", "Nuovo progetto")}
+                    onclick: move |_| edit(Draft::default()), {copy.new_project}
                 }
                 for project in &view.data.projects {
                     {{
@@ -235,46 +228,68 @@ pub(crate) fn Projects(
                             button { key: "{id}", class: "catalog-project", disabled: busy, aria_pressed: current,
                                 onclick: move |_| state.write().select(Some(id)),
                                 "{project.name}"
-                                if project.archived { small { {tr("Archived", "Archiviato")} } }
-                                if view.data.busy(id) { small { {tr("Active work", "Lavoro in corso")} } }
+                                if project.archived { small { {copy.archived} } }
+                                if view.data.busy(id) { small { {copy.active} } }
                             }
                         }
                     }}
                 }
                 button { id: "catalog-refresh", disabled: busy, onclick: move |_| dispatch(state, count, None),
-                    {tr("Refresh", "Aggiorna")}
+                    {copy.refresh}
                 }
             }
             section { class: "catalog-center",
+                if selected.is_none() && !view.data.unassigned.is_empty() {
+                    h2 { {copy.unassigned} }
+                    p { {copy.recovery_hint} }
+                    for item in &view.data.unassigned {
+                        {{
+                            let id = item.project;
+                            rsx! {
+                                div { key: "{item.run}",
+                                    code { "{id}" }
+                                    PendingPlan { language, run: item.run }
+                                    button { disabled: busy || draft.name.trim().is_empty() || !draft.t3.is_empty(),
+                                        onclick: move |_| {
+                                            let name = state.peek().draft.name.trim().to_owned();
+                                            send(Change::Recover(id, name));
+                                        },
+                                        {copy.recover}
+                                    }
+                                }
+                            }
+                        }}
+                    }
+                }
                 if let Some(project) = selected {
                     {{
                         let id = project.id;
                         rsx! {
                             h1 { "{project.name}" }
                             button { disabled: busy, onclick: move |_| state.write().select(Some(id)),
-                                {tr("Project details", "Dettagli progetto")}
+                                {copy.details}
                             }
                             if active {
-                                p { class: "notice", {tr("Reopen active work before changing registrations.", "Riapri il lavoro in corso prima di modificare i collegamenti.")} }
+                                p { class: "notice", {copy.busy_hint} }
                                 for item in view.data.active.iter().filter(|a| a.project == id) {
                                     {{
                                         match item.work {
                                             Work::Planning => rsx! { PendingPlan { key: "{item.run}", language, run: item.run } },
                                             Work::Clarification => rsx! {
                                                 button { disabled: busy, onclick: move |_| reopen.call(WorkspaceView::Clarification),
-                                                    {tr("Reopen clarification", "Riapri chiarimento")} small { "{item.run}" }
+                                                    {copy.reopen_clarification} small { "{item.run}" }
                                                 }
                                             },
                                             Work::Implementation(_) => rsx! {
                                                 button { disabled: busy, onclick: move |_| reopen.call(WorkspaceView::Implementation),
-                                                    {tr("Reopen implementation", "Riapri implementazione")} small { "{item.run}" }
+                                                    {copy.reopen_implementation} small { "{item.run}" }
                                                 }
                                             },
                                         }
                                     }}
                                 }
                             }
-                            h2 { {tr("Repositories", "Repository")} " · {project.repositories.len()}" }
+                            h2 { {copy.repositories} " · {project.repositories.len()}" }
                             for repo in &project.repositories {
                                 {{
                                     let entry = repo.clone();
@@ -284,15 +299,15 @@ pub(crate) fn Projects(
                                             aria_pressed: draft.repository == Some(repo.id),
                                             onclick: move |_| edit(Draft::repository(id, Some(&entry))),
                                             if matches!(reg.target, Target::T3(_)) {
-                                                small { {tr("T3 Code · Reference only", "T3 Code · Solo riferimento")} }
+                                                small { {copy.reference_only} }
                                             } else {
                                                 Status { language, target: reg.target.clone() }
                                             }
                                             strong { "{location(&reg.target)}" }
-                                            small { {tr("Base branch", "Branch di base")} " · {reg.base}" }
+                                            small { {copy.base} " · {reg.base}" }
                                             for command in &reg.checks { code { "{command}" } }
                                             if view.data.active.iter().any(|a| a.work == Work::Implementation(repo.id)) {
-                                                small { class: "notice", {tr("Active work", "Lavoro in corso")} }
+                                                small { class: "notice", {copy.active} }
                                             }
                                         }
                                     }
@@ -300,14 +315,14 @@ pub(crate) fn Projects(
                             }
                             if !archived {
                                 button { id: "catalog-attach", disabled: busy, onclick: move |_| edit(Draft::repository(id, None)),
-                                    {tr("Attach repository", "Collega repository")}
+                                    {copy.attach}
                                 }
                             }
                         }
                     }}
                 } else {
-                    h1 { {tr("Set up a project", "Configura un progetto")} }
-                    p { {tr("Group repositories and save the checks for each one. You can work offline.", "Raggruppa i repository e salva le verifiche di ciascuno. Puoi lavorare offline.")} }
+                    h1 { {copy.setup} }
+                    p { {copy.setup_hint} }
                 }
             }
             {rsx! { section { class: "inspector catalog-editor", key: "{generation}",
@@ -315,19 +330,19 @@ pub(crate) fn Projects(
                 if let Some(error) = view.error {
                     p { class: "notice", role: "alert", "{language.catalog_error(error)}" }
                 }
-                if busy { small { role: "status", {tr("Updating…", "Aggiornamento…")} } }
+                if busy { small { role: "status", {copy.updating} } }
                 if draft.registering {
                     RepositoryFields { language, state, disabled: busy || archived || (active && draft.repository.is_some()) }
                 } else {
-                    label { r#for: "catalog-name", {tr("Project name", "Nome progetto")} }
+                    label { r#for: "catalog-name", {copy.name} }
                     input { id: "catalog-name", disabled: busy || archived, initial_value: "{draft.name}",
                         oninput: move |e| state.write().draft.name = e.value()
                     }
-                    label { r#for: "catalog-t3", {tr("Local T3 project ID (optional)", "ID progetto T3 locale (facoltativo)")} }
+                    label { r#for: "catalog-t3", {copy.t3_id} }
                     input { id: "catalog-t3", disabled: busy || archived || active, initial_value: "{draft.t3}",
                         oninput: move |e| state.write().draft.t3 = e.value()
                     }
-                    small { {tr("Use the original T3 ID to find active clarifications.", "Usa l’ID T3 originale per ritrovare i chiarimenti in corso.")} }
+                    small { {copy.t3_hint} }
                 }
                 if !archived {
                     button { class: "primary", id: "catalog-save", disabled: busy || (active && draft.repository.is_some()),
@@ -338,27 +353,27 @@ pub(crate) fn Projects(
                                 Err(error) => state.write().error = Some(error),
                             }
                         },
-                        {tr("Save", "Salva")}
+                        {copy.save}
                     }
                 }
                 if let Some(id) = draft.project {
                     if draft.registering {
-                        button { disabled: busy, onclick: move |_| state.write().select(Some(id)), {tr("Back to project", "Torna al progetto")} }
+                        button { disabled: busy, onclick: move |_| state.write().select(Some(id)), {copy.back} }
                     } else if archived {
                         button { id: "catalog-restore", disabled: busy, onclick: move |_| send(Change::Restore(id)),
-                            {tr("Restore", "Ripristina")} }
+                            {copy.restore} }
                     } else {
                         button { id: "catalog-archive", disabled: busy || active, onclick: move |_| send(Change::Archive(id)),
-                            {tr("Archive", "Archivia")} }
+                            {copy.archive} }
                     }
                     if !draft.registering || (draft.repository.is_some() && !archived) {
                         {{
                             let repository = draft.repository;
-                            let remove = if repository.is_some() { tr("Detach repository", "Scollega repository") } else { tr("Remove project", "Rimuovi progetto") };
+                            let remove = if repository.is_some() { copy.detach } else { copy.remove };
                             rsx! {
                                 if view.confirming {
-                                    p { class: "notice", {tr("Only the catalog entry will be removed. Checkouts and saved work stay in place.", "Verrà rimossa solo la voce del catalogo. I checkout e il lavoro salvato resteranno intatti.")} }
-                                    button { disabled: busy, onclick: move |_| state.write().confirming = false, {tr("Cancel", "Annulla")} }
+                                    p { class: "notice", {copy.confirm} }
+                                    button { disabled: busy, onclick: move |_| state.write().confirming = false, {copy.cancel} }
                                     button { id: "catalog-confirm", disabled: busy || active, onclick: move |_| send(match repository {
                                         Some(repo) => Change::Detach(id, repo),
                                         None => Change::Remove(id),
@@ -380,7 +395,7 @@ pub(crate) fn Projects(
 fn RepositoryFields(language: Language, mut state: Signal<State>, disabled: bool) -> Element {
     let view = state.read();
     let draft = &view.draft;
-    let tr = move |en, it| language.translated(en, it);
+    let copy = language.catalog();
     rsx! {
         if draft.repository.is_none() {
             label { class: "catalog-option",
@@ -391,29 +406,29 @@ fn RepositoryFields(language: Language, mut state: Signal<State>, disabled: bool
                         view.draft.location.clear();
                     }
                 }
-                {tr("T3 Code reference", "Riferimento T3 Code")}
+                {copy.t3_reference}
             }
         }
         label { r#for: "catalog-location",
-            if draft.linked { {tr("Opaque T3 reference", "Riferimento opaco T3")} }
-            else { {tr("Absolute checkout path", "Percorso assoluto del checkout")} }
+            if draft.linked { {copy.opaque} }
+            else { {copy.path} }
         }
         {rsx! { input { id: "catalog-location", key: "{draft.linked}", "data-linked": "{draft.linked}", disabled, initial_value: "{draft.location}",
             oninput: move |event| state.write().draft.location = event.value()
         } }}
         small {
-            if draft.linked { {tr("Stored as supplied. No local access or delegation.", "Salvato come fornito. Nessun accesso locale o delega.")} }
-            else { {tr("Use a trusted Git checkout. If it moved, enter its new path.", "Usa un checkout Git attendibile. Se è stato spostato, inserisci il nuovo percorso.")} }
+            if draft.linked { {copy.opaque_hint} }
+            else { {copy.path_hint} }
         }
-        label { r#for: "catalog-base", {tr("Base branch", "Branch di base")} }
+        label { r#for: "catalog-base", {copy.base} }
         input { id: "catalog-base", disabled, initial_value: "{draft.base}",
             oninput: move |event| state.write().draft.base = event.value()
         }
-        label { r#for: "catalog-checks", {tr("Verification commands", "Comandi di verifica")} }
+        label { r#for: "catalog-checks", {copy.commands} }
         textarea { id: "catalog-checks", rows: 3, disabled, initial_value: "{draft.checks}",
             oninput: move |event| state.write().draft.checks = event.value()
         }
-        small { {tr("One per line. Saving runs no checks. Keep secrets out.", "Uno per riga. Il salvataggio non avvia verifiche. Non inserire segreti.")} }
+        small { {copy.commands_hint} }
     }
 }
 
@@ -423,10 +438,10 @@ fn PendingPlan(language: Language, run: RunId) -> Element {
         let db = SqliteJournal::open(&profile_path()?).await.ok()?;
         db.generation(run).await.ok()?
     });
-    let tr = move |en, it| language.translated(en, it);
+    let copy = language.catalog();
     rsx! {
         details {
-            summary { {tr("Reopen pending plan", "Riapri piano in sospeso")} }
+            summary { {copy.reopen_plan} }
             code { "{run}" }
             match saved.read().as_ref() {
                 Some(Some(plan)) => rsx! {
@@ -435,10 +450,10 @@ fn PendingPlan(language: Language, run: RunId) -> Element {
                     if let Some(binding) = &plan.binding {
                         p { "T3 Code · {binding.thread}" }
                     }
-                    small { {tr("Check the original planning turn in T3 Code.", "Controlla il turno di pianificazione originale in T3 Code.")} }
+                    small { {copy.inspect_plan} }
                 },
                 Some(None) => rsx! { p { class: "notice", "{language.catalog_error(Error::Storage)}" } },
-                None => rsx! { small { {tr("Loading…", "Caricamento…")} } },
+                None => rsx! { small { {copy.loading} } },
             }
         }
     }

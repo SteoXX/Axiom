@@ -348,12 +348,26 @@ async fn v5_plans_survive_upgrade_and_active_planning_blocks_only_its_project() 
     pool.close().await;
     let db = SqliteJournal::open(dir).await.unwrap();
     assert_eq!(db.generation(input.run).await.unwrap(), Some(plan.clone()));
-    let a = db
-        .change_catalog(0, Create("A".into(), None))
+    let original = input.project;
+    let pending = db.catalog().await.unwrap();
+    assert!(pending.active.is_empty());
+    assert_eq!(pending.unassigned[0].run, input.run);
+    let restored = db
+        .change_catalog(0, Recover(original, "A".into()))
         .await
-        .unwrap()
-        .projects[0]
-        .id;
+        .unwrap();
+    assert_eq!(restored.active[0].run, input.run);
+    assert!(restored.unassigned.is_empty());
+    assert_eq!(
+        db.change_catalog(1, Remove(original)).await,
+        Err(Error::Busy)
+    );
+    plan.sequence += 1;
+    plan.state = State::Interrupted;
+    db.append(&plan).await.unwrap();
+    plan.sequence = 1;
+    plan.state = State::Launching;
+    let a = original;
     let b = db
         .change_catalog(1, Create("B".into(), None))
         .await
@@ -379,4 +393,15 @@ async fn v5_plans_survive_upgrade_and_active_planning_blocks_only_its_project() 
     db.append(&plan).await.unwrap();
     db.change_catalog(3, Remove(a)).await.unwrap();
     assert_eq!(db.generation(plan.input.run).await.unwrap(), Some(plan));
+}
+
+#[tokio::test]
+async fn local_changes_remain_visible_when_git_hides_untracked_files() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-b", "main"]);
+    git(dir.path(), &["config", "status.showUntrackedFiles", "no"]);
+    let target = Target::Local(dunce::canonicalize(dir.path()).unwrap());
+    assert!(!inspect_checkout(&target).await.unwrap().dirty);
+    fs::write(dir.path().join("notes"), "unsaved work").unwrap();
+    assert!(inspect_checkout(&target).await.unwrap().dirty);
 }

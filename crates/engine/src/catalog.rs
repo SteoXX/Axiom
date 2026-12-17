@@ -89,6 +89,10 @@ pub struct Catalog {
     pub projects: Vec<Project>,
     #[serde(skip)]
     pub active: Vec<Active>,
+    /// Pending plans from before catalog registration. Never infer ownership
+    /// from a shared T3 project, a matching name or a reused filesystem path.
+    #[serde(skip)]
+    pub unassigned: Vec<Active>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -108,6 +112,7 @@ pub enum Work {
 #[derive(Debug)]
 pub enum Change {
     Create(String, Option<ProjectId>),
+    Recover(ProjectId, String),
     Edit(ProjectId, String, Option<ProjectId>),
     Archive(ProjectId),
     Restore(ProjectId),
@@ -129,6 +134,7 @@ pub enum Error {
     Archived,
     Stale,
     Storage,
+    SavedNeedsRefresh,
     NewerSchema,
 }
 
@@ -189,6 +195,30 @@ impl Catalog {
                         repositories: Vec::new(),
                     });
                 }
+            }
+            Recover(id, name) => {
+                if !label(&name, 160) {
+                    return Err(Error::Name);
+                }
+                if self.projects.iter().any(|p| p.name == name || p.id == id) {
+                    return Err(Error::Duplicate);
+                }
+                if !self.unassigned.iter().any(|a| a.project == id) {
+                    return Err(Error::Stale);
+                }
+                self.projects.push(Project {
+                    id,
+                    name,
+                    local_t3: None,
+                    archived: false,
+                    repositories: Vec::new(),
+                });
+                let (recovered, rest) = self
+                    .unassigned
+                    .into_iter()
+                    .partition::<Vec<_>, _>(|a| a.project == id);
+                self.active.extend(recovered);
+                self.unassigned = rest;
             }
             Restore(id) => {
                 let p = self

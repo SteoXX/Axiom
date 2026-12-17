@@ -84,18 +84,21 @@ impl SqliteJournal {
         .await
         .map_err(|_| Error::Storage)??;
         if planning > 0 {
-            for project in &snapshot.catalog.projects {
-                for generation in self
-                    .generations(project.id)
-                    .await
-                    .map_err(|_| Error::Storage)?
-                {
-                    if generation.state.pending() {
-                        snapshot.catalog.active.push(Active {
-                            project: project.id,
-                            run: generation.input.run,
-                            work: Work::Planning,
-                        });
+            for generation in self
+                .latest_generations(None)
+                .await
+                .map_err(|_| Error::Storage)?
+            {
+                if generation.state.pending() {
+                    let active = Active {
+                        project: generation.input.project,
+                        run: generation.input.run,
+                        work: Work::Planning,
+                    };
+                    if snapshot.catalog.project(active.project).is_some() {
+                        snapshot.catalog.active.push(active);
+                    } else {
+                        snapshot.catalog.unassigned.push(active);
                     }
                 }
             }
@@ -157,7 +160,7 @@ impl SqliteJournal {
         )
         .await?;
         // An attachment or a new T3 binding can reveal pre-existing work.
-        self.catalog().await
+        self.catalog().await.map_err(|_| Error::SavedNeedsRefresh)
     }
 
     async fn append_catalog(
@@ -240,7 +243,8 @@ pub async fn inspect_checkout(target: &Target) -> Result<Checkout, Error> {
             "--porcelain=v2",
             "--branch",
             "-z",
-            "--ignore-submodules=all",
+            "--ignore-submodules=none",
+            "--untracked-files=normal",
         ],
     )
     .await
@@ -262,6 +266,31 @@ pub async fn inspect_checkout(target: &Target) -> Result<Checkout, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_refresh_distinguishes_a_committed_change_from_a_failed_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        // Force a projection read error only after the insert has succeeded.
+        sqlx::raw_sql(
+            "CREATE TRIGGER break_refresh AFTER INSERT ON catalog BEGIN
+               INSERT INTO features(revision,state) VALUES(1,'unreadable');
+             END;",
+        )
+        .execute(&db.0)
+        .await
+        .unwrap();
+        assert_eq!(
+            db.change_catalog(0, Change::Create("Editor".into(), None))
+                .await,
+            Err(Error::SavedNeedsRefresh)
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM catalog")
+            .fetch_one(&db.0)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
 
     #[tokio::test]
     async fn racing_work_intent_invalidates_catalog_append() {
