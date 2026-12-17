@@ -48,7 +48,8 @@ async fn configured_identity(dir: &Path) -> bool {
     true
 }
 
-async fn changes(run: &Run, sha: String) -> Result<Candidate, Error> {
+/// Read only the two supplied commits, even when the checkout has local edits.
+pub(crate) async fn changes(directory: &Path, base: &str, sha: String) -> Result<Candidate, Error> {
     let args = [
         "-c",
         "core.quotePath=false",
@@ -60,12 +61,12 @@ async fn changes(run: &Run, sha: String) -> Result<Candidate, Error> {
         "--ignore-submodules=none",
         "--src-prefix=a/",
         "--dst-prefix=b/",
-        &run.base,
+        base,
         &sha,
     ];
     let mut listing = args.to_vec();
     listing.extend(["--name-only", "-z", "--"]);
-    let names = git(&run.path, &listing).await?;
+    let names = git(directory, &listing).await?;
     let files: Vec<_> = std::str::from_utf8(&names)
         .map_err(|_| Error::InvalidCandidate)?
         .split_terminator('\0')
@@ -76,7 +77,7 @@ async fn changes(run: &Run, sha: String) -> Result<Candidate, Error> {
     }
     let mut patch = args.to_vec();
     patch.push("--");
-    let bytes = git(&run.path, &patch).await?;
+    let bytes = git(directory, &patch).await?;
     if bytes.is_empty() || bytes.len() > 1024 * 1024 {
         return Err(Error::InvalidCandidate);
     }
@@ -236,7 +237,7 @@ impl CandidateOps for Git {
         if !parents.eq([run.base.as_str()]) || message != marker(run) {
             return Err(Error::InvalidCandidate);
         }
-        let candidate = changes(run, sha).await?;
+        let candidate = changes(&run.path, &run.base, sha).await?;
         // Ignored build products are expected. Never accept staged, tracked or
         // untracked differences, including dirty submodules and hidden index flags.
         if !git(

@@ -21,6 +21,7 @@ fn storage<T>(_: T) -> Error {
 
 enum Event {
     Enqueue,
+    Extend,
     Grant(OperationId),
     Control(Control),
     Observe(OperationId, Observation),
@@ -43,6 +44,7 @@ async fn append(
     };
     let (kind, related) = match event {
         Event::Enqueue => ("Enqueue", None),
+        Event::Extend => ("Extend", None),
         Event::Grant(op) => ("Grant", Some(op)),
         Event::Control(Control::Pause) => ("Pause", None),
         Event::Control(Control::Resume) => ("Resume", None),
@@ -90,6 +92,9 @@ async fn append(
             .tasks
             .iter()
             .find(|t| t.operation == Some(op) && t.state == TaskState::Failed)
+        && !crate::inspection::failure::handled(db, s, &task.id)
+            .await
+            .map_err(storage)?
     {
         let attempts = history::run_limits(db, s.run)
             .await
@@ -124,6 +129,14 @@ async fn append(
     Ok(())
 }
 
+pub(super) async fn extend(
+    db: &mut SqliteConnection,
+    schedule: &Schedule,
+    request: RequestId,
+) -> Result<(), Error> {
+    append(db, schedule, request, Event::Extend).await
+}
+
 pub(super) async fn load(
     db: &mut SqliteConnection,
     run: RunId,
@@ -136,7 +149,7 @@ pub(super) async fn load(
          WHERE s.run_id=?",
     )
     .bind(run.to_string())
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await
     .map_err(storage)?;
     let Some((state, plan, scopes)) = row else {
@@ -148,7 +161,7 @@ pub(super) async fn load(
         .map(history::decode)
         .transpose()
         .map_err(storage)?;
-    let g: Generation = history::decode(&plan).map_err(storage)?;
+    let mut g: Generation = history::decode(&plan).map_err(storage)?;
     if s.run != run
         || g.input.run != run
         || s.project != g.input.project
@@ -156,6 +169,7 @@ pub(super) async fn load(
     {
         return Err(Error::Storage);
     }
+    crate::repair::project(db, &mut s, &mut g).await?;
     Ok(Some((s, g)))
 }
 
@@ -527,6 +541,19 @@ impl SqliteJournal {
             .await
             .map_err(storage)?;
         let mut schedule = checked_snapshot(&mut tx, expected).await?;
+        // An invalidated original writer cannot restart the plan while a
+        // review is pending or bypass the reviewer's repair reservation.
+        if matches!(command, Control::Retry(_))
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM review_events WHERE run_id=?)",
+            )
+            .bind(schedule.run.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(storage)?
+        {
+            return Err(Error::Limit);
+        }
         let budget = history::capacity(&mut tx, schedule.run)
             .await
             .map_err(storage)?;

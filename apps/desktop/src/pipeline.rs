@@ -1,4 +1,5 @@
 //! Canvas owns the in-process driver. Navigation only drops its projection.
+mod review;
 use crate::{
     canvas::{launcher, spawn_for_tool},
     discovery::Report,
@@ -33,6 +34,8 @@ use tokio::{
 #[derive(Default)]
 pub(crate) struct Driver {
     working: bool,
+    reviewing: BTreeSet<RunId>,
+    review_failures: BTreeMap<RunId, WorkerError>,
     // These are in-process preflights, never capacity counters. Admission
     // and all durable ownership remain in SQLite.
     starting: BTreeSet<OperationId>,
@@ -102,7 +105,7 @@ fn worker_error(error: WorkerError) -> Error {
 pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Signal<usize>) {
     let driver = use_signal(Driver::default);
     use_context_provider(|| driver);
-    let active = use_memo(move || driver.read().working);
+    let active = use_memo(move || driver.read().working || !driver.read().reviewing.is_empty());
     let mut started = false;
     use_effect(move || {
         if active() {
@@ -117,6 +120,7 @@ pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Sign
 #[derive(Clone, PartialEq)]
 pub(crate) struct Snapshot {
     pub schedule: Option<Schedule>,
+    review: Option<review::View>,
     unavailable: Option<Error>,
     pub operation: Option<axiom_engine::scheduler::OperationId>,
     pub worker: Option<Run>,
@@ -190,7 +194,12 @@ pub(crate) fn use_snapshot(
                 Some(op) => db.integration(op).await.map_err(worker_error)?,
                 None => None,
             };
+            let review = match schedule.as_ref() {
+                Some(_) => Some(review::View::load(&db, run).await.map_err(worker_error)?),
+                None => None,
+            };
             Ok(Snapshot {
+                review,
                 integration,
                 schedule,
                 operation,
@@ -274,12 +283,18 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
         let (Ok(db), Some(cli)) = (result, cli) else {
             return;
         };
-        if driver.peek().working {
-            driver.write().wake = Some(run);
-            driver.peek().admissions.notify_one();
-            return;
-        }
-        driver.write().working = true;
+        wake_workers(db, cli, driver, run);
+    });
+}
+
+fn wake_workers(db: SqliteJournal, cli: WorkerCli, mut driver: Signal<Driver>, run: RunId) {
+    if driver.peek().working {
+        driver.write().wake = Some(run);
+        driver.peek().admissions.notify_one();
+        return;
+    }
+    driver.write().working = true;
+    spawn_for_tool(driver, async move {
         let mut owner = run;
         loop {
             if let Err(error) = coordinate(&db, &cli, driver).await {
@@ -463,12 +478,15 @@ pub(crate) fn Controls(
                             }
                             button {id:"cancel-schedule",onclick:move |_|send.call(Command::Control(cancel.clone(),Control::Cancel)), {l.cancel} }
                         }
-                        if s.state!=State::Cancelled && let Some(id)=failed {
+                        if s.state!=State::Cancelled && s.derived.is_empty() && snapshot.review.as_ref().is_some_and(|v| v.current.is_none()) && let Some(id)=failed {
                             button {id:"retry-schedule",disabled:!online,onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))), {l.retry} }
                         }
                         if active || pending {
                             button {id:"inspect-schedule",disabled:!online,onclick:move |_|send.call(Command::Inspect(inspect.clone())), {l.inspect} }
                         }
+                    }
+                    if has_writer && let Some(view) = snapshot.review {
+                        review::Panel { schedule:s, view, language, discovery, disabled:disabled || !online }
                     }
                 }
             }}

@@ -216,7 +216,7 @@ fn validate_plan(suite: &Suite) -> Result<&Path, Error> {
     Ok(root)
 }
 
-async fn check_copies(suite: &Suite) -> Result<(), Error> {
+pub(crate) async fn check_copies(suite: &Suite) -> Result<(), Error> {
     validate_plan(suite)?;
     for dir in [
         suite.resources.output.clone(),

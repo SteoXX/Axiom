@@ -4,6 +4,7 @@ mod graph;
 mod history;
 mod implementation;
 mod inbox;
+mod inspection;
 pub(crate) mod pipeline;
 mod planning;
 mod workspace;

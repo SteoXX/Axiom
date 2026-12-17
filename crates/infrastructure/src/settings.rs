@@ -111,12 +111,21 @@ impl SqliteJournal {
         let attempts_changed = scope != Scope::NextRun
             && settings.layer(scope).limits.get(&Limit::Attempts)
                 != patch.limits.get(&Limit::Attempts);
+        let repair_changed = scope != Scope::NextRun
+            && (attempts_changed
+                || settings.layer(scope).limits.get(&Limit::RepairCycles)
+                    != patch.limits.get(&Limit::RepairCycles));
         settings.replace(scope, patch);
         settings.effective().map_err(Error::Invalid)?;
         write(&mut tx, project, scope, settings.layer(scope)).await?;
         if attempts_changed {
             let affected = (scope == Scope::Project).then_some(project);
             crate::scheduler::apply_attempt_limits(&mut tx, affected)
+                .await
+                .map_err(storage)?;
+        }
+        if repair_changed {
+            crate::inspection::tighten(&mut tx, (scope == Scope::Project).then_some(project))
                 .await
                 .map_err(storage)?;
         }

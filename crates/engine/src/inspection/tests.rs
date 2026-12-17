@@ -1,0 +1,709 @@
+use super::*;
+use crate::{
+    ids::RequestId,
+    linked::Target,
+    planning::{Capability, Repository},
+};
+use serde_json::json;
+
+const FILE: &str = "src/café au lait";
+const COMMAND: &str = "cargo test";
+const PATCH: &str = "diff --git a/src/café au lait b/src/café au lait
+--- a/src/café au lait
++++ b/src/café au lait
+@@ -1 +1,2 @@
+-old
++first
++second
+diff --git a/src/other b/src/other
+@@ -0,0 +1 @@
++other";
+
+fn commit(letter: &str) -> CommitId {
+    letter.repeat(40).try_into().unwrap()
+}
+
+fn packet() -> Packet {
+    let run = RunId::new();
+    let project = ProjectId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
+    let id = RepositoryId::new();
+    let writer = TaskId::try_from("writer".to_owned()).unwrap();
+    let check = Check {
+        criterion: 1.try_into().unwrap(),
+        repository: id,
+        command: COMMAND.into(),
+    };
+    let capabilities = vec![Capability::Read, Capability::Write, Capability::Check];
+    let input = Input {
+        project,
+        request: RequestId::new(),
+        run,
+        brief: "Merge lists".into(),
+        criteria: vec!["Preserve order".into()],
+        single_task: true,
+        repositories: vec![Repository {
+            id,
+            project,
+            target: Target::Local,
+            conventions: "Use stable sort".into(),
+            read: vec!["src".into()],
+            write: vec!["src".into()],
+            capabilities: capabilities.clone(),
+            commands: vec![COMMAND.into(), "/private/unused".into()],
+        }],
+    };
+    let plan = serde_json::from_value(json!({
+        "rationale":"One writer", "impacts":[], "disposition":"Approved",
+        "endorsements":{"writer":{"revision":1,"verified_head":null}},
+        "tasks":[{"id":writer,"title":"Merge","objective":"Preserve sorting","role":"Developer",
+            "dependencies":[],"project":project,"target":"Local","capabilities":capabilities,
+            "scopes":[{"repository":id,"read":["src"],"write":["src"]}],
+            "outputs":["Merged list"],"checks":[check]}]
+    }))
+    .unwrap();
+    let vector = Vector::from([(id, commit("b"))]);
+    let changes = [(
+        id,
+        Change {
+            base: commit("a"),
+            diff: PATCH.into(),
+            owners: [
+                (FILE.into(), writer.clone()),
+                ("src/other".into(), writer.clone()),
+            ]
+            .into(),
+            commits: vec![commit("b")],
+        },
+    )]
+    .into();
+    let checks = vec![CheckResult {
+        owner: writer.clone(),
+        check,
+        vector: vector.clone(),
+        exit: 0,
+        duration_ms: 10,
+    }];
+    Packet {
+        candidate: Candidate {
+            run,
+            sequence: 4,
+            input,
+            plan,
+            vector,
+            changes,
+            checks,
+            operations: [(writer, OperationId::new())].into(),
+        },
+        prior: vec![],
+        prior_changes: BTreeMap::new(),
+    }
+}
+
+fn report(p: &Packet) -> Report {
+    Report {
+        vector: p.candidate.vector.clone(),
+        criteria: vec![Decision {
+            criterion: 1,
+            met: true,
+            evidence: COMMAND.into(),
+        }],
+        findings: vec![Observation {
+            severity: Severity::High,
+            kind: Kind::Behavior,
+            disputed: false,
+            path: FILE.into(),
+            repository: p.candidate.checks[0].check.repository,
+            description: "Second item drops out at line 2".into(),
+            impact: "Merging two items loses data".into(),
+            evidence: "+first".into(),
+            criterion: Some(1),
+        }],
+        resolutions: vec![],
+    }
+}
+
+fn advance(p: &mut Packet) {
+    p.prior_changes = p.candidate.changes.clone();
+    let c = &mut p.candidate;
+    let id = c.checks[0].check.repository;
+    c.vector.insert(id, commit("c"));
+    c.checks[0].vector.insert(id, commit("c"));
+    let change = c.changes.get_mut(&id).unwrap();
+    change.commits.push(commit("c"));
+    change.diff = PATCH
+        .replace("@@ -1 +1,2", "@@ -8 +8,2")
+        .replace("+second", "+fixed");
+}
+
+#[test]
+fn one_clean_review_needs_all_approved_current_checks_and_decisions() {
+    let p = packet();
+    let mut clean = report(&p);
+    clean.findings.clear();
+    assert_eq!(p.assess(clean.clone()), Ok(vec![]));
+    for mutate in [
+        |c: &mut Candidate| c.checks[0].exit = 1,
+        |c: &mut Candidate| c.checks.clear(),
+        |c: &mut Candidate| {
+            c.checks[0]
+                .vector
+                .values_mut()
+                .for_each(|v| *v = commit("a"))
+        },
+        |c: &mut Candidate| c.checks[0].check.command = "another".into(),
+        |c: &mut Candidate| c.changes.clear(),
+        |c: &mut Candidate| c.plan.endorsements.clear(),
+        |c: &mut Candidate| c.operations.clear(),
+    ] {
+        let mut bad = p.clone();
+        mutate(&mut bad.candidate);
+        assert_eq!(bad.assess(clean.clone()), Err(Error::InvalidCandidate));
+    }
+    for mutate in [
+        |r: &mut Report| r.criteria.clear(),
+        |r: &mut Report| r.criteria.push(r.criteria[0].clone()),
+        |r: &mut Report| r.criteria[0].evidence = "unapproved".into(),
+        |r: &mut Report| r.criteria[0].met = false,
+        |r: &mut Report| r.criteria[0].criterion = 0,
+    ] {
+        let mut bad = clean.clone();
+        mutate(&mut bad);
+        assert_eq!(p.assess(bad), Err(Error::InvalidInput));
+    }
+    clean.vector.clear();
+    assert_eq!(p.assess(clean), Err(Error::Stale));
+}
+
+#[test]
+fn reject_cross_file_or_invented_citations_and_reviewer_authority() {
+    let p = packet();
+    for citation in [
+        "+other",
+        "+invented",
+        "+++",
+        "+++ b/src/café au lait",
+        "first",
+        "",
+    ] {
+        let mut bad = report(&p);
+        bad.findings[0].evidence = citation.into();
+        assert_eq!(p.assess(bad), Err(Error::InvalidInput));
+    }
+    let mut malformed = json!(report(&p));
+    malformed["findings"][0]["owner"] = json!("foreign");
+    assert!(serde_json::from_value::<Report>(malformed).is_err());
+    let mut bad = report(&p);
+    bad.findings[0].path = "src/unmodified".into();
+    assert_eq!(p.assess(bad), Err(Error::InvalidInput));
+}
+
+#[test]
+fn one_stable_problem_across_order_wording_citations_revisions_and_reassignment() {
+    let mut p = packet();
+    let mut r = report(&p);
+    let mut duplicate = r.findings[0].clone();
+    duplicate.description = "Merge truncates the result at line 88".into();
+    duplicate.evidence = "+second".into();
+    duplicate.severity = Severity::Medium;
+    duplicate.disputed = true;
+    r.findings.push(duplicate);
+    let first = p.assess(r.clone()).unwrap();
+    r.findings.reverse();
+    assert_eq!(p.assess(r).unwrap(), first);
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].key, first[1].key);
+    assert_eq!(first[0].severity, Severity::High);
+    assert_eq!(first[0].disposition, Disposition::Confirmed);
+    assert_eq!(first[0].evidence, "+first");
+    assert_eq!(first[1].severity, Severity::Medium);
+    assert_eq!(first[1].disposition, Disposition::Disputed);
+    assert_eq!(first[1].evidence, "+second");
+    assert!(first[1].blocking());
+    assert!(!first[1].actionable(true));
+
+    let mut confirmed = first.clone();
+    decide_finding(&mut confirmed, &first[0].key, true).unwrap();
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(confirmed[0].evidence, "+first\n+second");
+    assert!(confirmed[0].actionable(false));
+
+    p.prior = first.clone();
+    decide_finding(&mut p.prior, &first[0].key, false).unwrap();
+    assert_eq!(p.prior[1].disposition, Disposition::Dismissed);
+    assert!(p.prior[0].blocking() && p.prior[0].actionable(false));
+    assert_eq!(
+        decide_finding(&mut p.prior, &first[0].key, false),
+        Err(Error::Stale)
+    );
+    advance(&mut p);
+    let c = &mut p.candidate;
+    let new_owner = TaskId::try_from("successor".to_owned()).unwrap();
+    c.operations = [(new_owner.clone(), OperationId::new())].into();
+    let endorsement = c.plan.endorsements.pop_first().unwrap().1;
+    c.plan.endorsements.insert(new_owner.clone(), endorsement);
+    c.plan.tasks[0].id = new_owner.clone();
+    c.checks[0].owner = new_owner.clone();
+    for owner in c.changes.values_mut().next().unwrap().owners.values_mut() {
+        *owner = new_owner.clone();
+    }
+    let mut r = report(&p);
+    r.findings[0].description = "Only one entry survives".into();
+    r.findings[0].evidence = "+fixed".into();
+    r.findings[0].severity = Severity::Medium;
+    r.findings[0].disputed = true;
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    r.findings[0].disputed = false;
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    // The reporter can move a citation when the old line actually left
+    // the patch. A new task or wording alone cannot replace live evidence.
+    p.candidate.changes.values_mut().next().unwrap().diff = PATCH.replace("+first", "+fixed");
+    let next = p.assess(r).unwrap();
+    assert_eq!(next[0].severity, Severity::High);
+    assert_eq!(next[0].key, p.prior[0].key);
+    assert_eq!(next[0].owner, new_owner);
+    assert_eq!(next[0].sha, commit("c"));
+
+    p.prior.reverse();
+    let mut resolved = report(&p);
+    resolved.findings.clear();
+    resolved.resolutions.push(Resolution {
+        key: first[0].key.clone(),
+        evidence: "+fixed".into(),
+    });
+    let result = p.assess(resolved).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].disposition, Disposition::Resolved);
+    assert_eq!(result[0].description, first[0].description);
+}
+
+#[test]
+fn every_unmet_criterion_blocks_even_if_cosmetic_or_dismissed() {
+    let p = packet();
+    for severity in [
+        Severity::Cosmetic,
+        Severity::Suggestion,
+        Severity::Low,
+        Severity::Medium,
+        Severity::High,
+        Severity::Critical,
+    ] {
+        let mut r = report(&p);
+        r.findings[0].severity = severity;
+        let f = &p.assess(r.clone()).unwrap()[0];
+        assert_eq!(f.blocking(), severity >= Severity::Medium);
+        assert_eq!(f.actionable(false), f.blocking());
+        assert_eq!(
+            f.actionable(true),
+            severity == Severity::Cosmetic || f.blocking()
+        );
+        r.criteria[0].met = false;
+        let mut f = p.assess(r).unwrap().remove(0);
+        assert!(f.blocking() && f.actionable(false));
+        f.disposition = Disposition::Dismissed;
+        assert!(f.blocking() && !f.actionable(false));
+    }
+}
+
+#[test]
+fn only_explicit_current_resolution_clears_a_blocker() {
+    let mut p = packet();
+    p.prior = p.assess(report(&p)).unwrap();
+    let mut r = report(&p);
+    r.findings.clear();
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: "+second".into(),
+    });
+    assert!(p.assess(r.clone()).is_err());
+    advance(&mut p);
+    r.vector = p.candidate.vector.clone();
+    for citation in ["+first", "+second", "+other"] {
+        r.resolutions[0].evidence = citation.into();
+        assert!(p.assess(r.clone()).is_err());
+    }
+    r.resolutions[0].evidence = "+fixed".into();
+    let resolved = p.assess(r.clone()).unwrap();
+    assert_eq!(resolved[0].disposition, Disposition::Resolved);
+    assert!(!resolved[0].blocking());
+    assert_eq!(resolved[0].sha, commit("c"));
+    r.resolutions.clear();
+    assert!(p.assess(r.clone()).is_err());
+    r.findings = report(&p).findings;
+    r.findings[0].severity = Severity::Suggestion;
+    assert!(p.assess(r).is_err());
+}
+
+#[test]
+fn bounded_prompt_only_exposes_review_context() {
+    let mut packet = packet();
+    packet.prior = packet.assess(report(&packet)).unwrap();
+    advance(&mut packet);
+    let mut job = Job {
+        id: OperationId::new(),
+        project: packet.candidate.input.project,
+        packet,
+    };
+    let prompt = job.prompt().unwrap();
+    assert!(prompt.starts_with(&job.title()));
+    for expected in [
+        "Merge lists",
+        "Preserve order",
+        "Use stable sort",
+        "One writer",
+        "+first",
+        "Second item drops out",
+        COMMAND,
+        &commit("b").to_string(),
+    ] {
+        assert!(prompt.contains(expected));
+    }
+    for private in [
+        job.project.to_string(),
+        job.packet.candidate.run.to_string(),
+        job.packet
+            .candidate
+            .operations
+            .values()
+            .next()
+            .unwrap()
+            .to_string(),
+        "/private/unused".into(),
+        "+second".into(),
+    ] {
+        assert!(!prompt.contains(&private));
+    }
+    job.packet
+        .candidate
+        .changes
+        .values_mut()
+        .next()
+        .unwrap()
+        .diff = "x".repeat(16 * 1024);
+    assert_eq!(job.prompt(), Err(Error::InvalidInput));
+}
+
+#[test]
+fn sibling_edits_and_reused_lines_do_not_verify_a_fix() {
+    let mut p = packet();
+    p.prior = p.assess(report(&p)).unwrap();
+    advance(&mut p);
+    let mut r = report(&p);
+    r.findings.clear();
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: "+second".into(),
+    });
+    let repo = p.prior[0].repository;
+    for patch in [
+        PATCH.replace("+other", "+sibling edit"),
+        PATCH.replace("+first", "+first modified"),
+    ] {
+        p.candidate.changes.get_mut(&repo).unwrap().diff = patch;
+        assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    }
+}
+
+#[test]
+fn distinct_reproductions_survive_one_shared_repair_unit() {
+    let p = packet();
+    let mut r = report(&p);
+    let first = r.findings[0].clone();
+    let second = Observation {
+        description: "Merge duplicate names".into(),
+        impact: "Duplicates get sorted in reverse order".into(),
+        evidence: "+second".into(),
+        severity: Severity::Medium,
+        ..first.clone()
+    };
+    r.findings.extend([second.clone(), first.clone()]);
+    let merged = p.assess(r.clone()).unwrap();
+    assert_eq!(merged.len(), 1);
+    let unit = &merged[0];
+    assert_eq!(unit.severity, Severity::High);
+    assert!(unit.actionable(false));
+    for f in [first, second] {
+        assert_eq!(unit.description.matches(&f.description).count(), 1);
+        assert!(unit.impact.contains(&f.impact));
+        assert_eq!(
+            unit.evidence
+                .lines()
+                .filter(|line| *line == f.evidence)
+                .count(),
+            1
+        );
+    }
+    r.findings.reverse();
+    assert_eq!(p.assess(r).unwrap(), merged);
+}
+
+fn grouped(first: Severity, second: Severity) -> Packet {
+    let mut p = packet();
+    let mut r = report(&p);
+    r.findings[0].severity = first;
+    r.findings.push(Observation {
+        severity: second,
+        description: "Merge duplicate names".into(),
+        impact: "Duplicates get sorted in reverse order".into(),
+        evidence: "+second".into(),
+        ..r.findings[0].clone()
+    });
+    p.prior = p.assess(r).unwrap();
+    advance(&mut p);
+    p
+}
+
+fn resolution(p: &Packet, citation: &str) -> Report {
+    let mut r = report(p);
+    r.findings.clear();
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: citation.into(),
+    });
+    r
+}
+
+#[test]
+fn grouped_instructions_preserve_earlier_launch_receipts() {
+    let packet = grouped(Severity::High, Severity::High);
+    let mut job = Job {
+        id: OperationId::new(),
+        project: packet.candidate.input.project,
+        packet,
+    };
+    let prompt = job.prompt().unwrap();
+    assert!(prompt.contains("distinct repair line per fixed blocker"));
+    job.packet.prior[0].blocking_evidence.clear();
+    let legacy = job.prompt().unwrap();
+    assert!(!legacy.contains("blocking_evidence"));
+    assert!(legacy.contains("No extra fields.\nPacket:\n"));
+}
+
+#[test]
+fn shared_blockers_need_independent_repairs_even_after_restart() {
+    let mut p = grouped(Severity::High, Severity::High);
+    let repo = p.prior[0].repository;
+    p.candidate.changes.get_mut(&repo).unwrap().diff =
+        PATCH.replace("+first\n", "").replace("+1,2 @@", "+1 @@");
+    let partial = resolution(&p, "-first");
+    assert_eq!(p.assess(partial.clone()), Err(Error::InvalidInput));
+    let mut old = json!(p);
+    old["prior"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("blocking_evidence");
+    let legacy: Packet = serde_json::from_value(old).unwrap();
+    assert_eq!(legacy.assess(partial.clone()), Err(Error::InvalidInput));
+
+    let mut remaining = report(&p);
+    remaining.findings[0].evidence = "+second".into();
+    assert_eq!(p.assess(remaining.clone()), Err(Error::InvalidInput));
+    remaining.resolutions = partial.resolutions;
+    remaining.criteria[0].met = false;
+    let active = p.assess(remaining).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].key, p.prior[0].key);
+    assert_eq!(active[0].evidence, "+second");
+    assert!(active[0].actionable(false));
+
+    p.candidate.changes.get_mut(&repo).unwrap().diff = PATCH
+        .replace("+first\n+second", "+fixed")
+        .replace("+1,2 @@", "+1 @@");
+    for bad in [
+        "-first",
+        "+fixed",
+        "-first\n-first",
+        "+fixed\n+fixed",
+        "-first\n+other",
+    ] {
+        assert_eq!(p.assess(resolution(&p, bad)), Err(Error::InvalidInput));
+    }
+    for evidence in ["-first\n-second", "+fixed\n-second"] {
+        let resolved = p.assess(resolution(&p, evidence)).unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].disposition, Disposition::Resolved);
+        assert_eq!(resolved[0].evidence, evidence);
+    }
+}
+
+#[test]
+fn a_repeat_cannot_drop_or_downgrade_a_shared_blocker() {
+    let mut p = grouped(Severity::High, Severity::High);
+    let repo = p.prior[0].repository;
+    p.candidate.changes.get_mut(&repo).unwrap().diff = PATCH.into();
+    let mut r = report(&p);
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    r.findings.push(Observation {
+        description: "Reworded first issue".into(),
+        ..r.findings[0].clone()
+    });
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    r.findings[1].evidence = "+second".into();
+    r.findings[1].severity = Severity::Low;
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    r.findings[1].severity = Severity::Medium;
+    let active = p.assess(r).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].blocking_evidence.len(), 2);
+    assert_eq!(active[0].severity, Severity::High);
+}
+
+#[test]
+fn informational_lines_and_rewording_do_not_add_blockers() {
+    let mut p = grouped(Severity::Cosmetic, Severity::High);
+    assert_eq!(
+        p.prior[0].blocking_evidence,
+        BTreeSet::from(["+second".into()])
+    );
+    assert!(p.assess(resolution(&p, "-second")).is_ok());
+    p.candidate.changes.values_mut().next().unwrap().diff =
+        PATCH.replace("+first\n", "").replace("+1,2 @@", "+1 @@");
+    assert_eq!(p.assess(resolution(&p, "-first")), Err(Error::InvalidInput));
+
+    let mut p = packet();
+    let mut r = report(&p);
+    r.findings.push(Observation {
+        description: "Reworded first issue".into(),
+        ..r.findings[0].clone()
+    });
+    p.prior = p.assess(r).unwrap();
+    advance(&mut p);
+    assert!(p.assess(resolution(&p, "+fixed")).is_ok());
+}
+
+#[test]
+fn deletion_only_fix_must_remove_the_unique_cited_addition_in_this_file() {
+    let mut p = packet();
+    p.prior = p.assess(report(&p)).unwrap();
+    advance(&mut p);
+    let mut r = report(&p);
+    r.findings.clear();
+    let repo = p.prior[0].repository;
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: "-first".into(),
+    });
+    let removed = PATCH.replace("+first\n", "").replace("+1,2 @@", "+1 @@");
+    p.candidate.changes.get_mut(&repo).unwrap().diff = removed.clone();
+    let verified = p.assess(r.clone()).unwrap();
+    assert_eq!(verified[0].disposition, Disposition::Resolved);
+    assert_eq!(verified[0].evidence, "-first");
+    for patch in [
+        PATCH.to_owned(),
+        PATCH.replace("+other", "+sibling edit"),
+        PATCH.replace("+first", " first"),
+        PATCH.replace("+second", "+first"),
+    ] {
+        p.candidate.changes.get_mut(&repo).unwrap().diff = patch;
+        assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    }
+    p.candidate.changes.get_mut(&repo).unwrap().diff = removed;
+    p.prior_changes.get_mut(&repo).unwrap().diff = PATCH.replace("+second", "+first");
+    assert_eq!(p.assess(r), Err(Error::InvalidInput));
+}
+
+#[test]
+fn reverted_repository_needs_its_own_current_check_and_the_remaining_patch() {
+    let mut p = packet();
+    let c = &mut p.candidate;
+    let original = c.checks[0].check.repository;
+    let other = RepositoryId::new();
+    let mut repo = c.input.repositories[0].clone();
+    repo.id = other;
+    repo.commands = vec!["cargo check".into()];
+    c.input.repositories.push(repo);
+    c.input.single_task = false;
+
+    let mut task = c.plan.tasks[0].clone();
+    task.dependencies = vec![task.id.clone()];
+    task.id = "sibling".to_owned().try_into().unwrap();
+    task.scopes[0].repository = other;
+    task.checks[0].repository = other;
+    task.checks[0].command = "cargo check".into();
+    c.operations.insert(task.id.clone(), OperationId::new());
+    c.plan.endorsements.insert(
+        task.id.clone(),
+        c.plan.endorsements[&task.dependencies[0]].clone(),
+    );
+    c.vector.insert(other, commit("d"));
+    let mut patch = c.changes[&original].clone();
+    patch.commits = vec![commit("d")];
+    patch
+        .owners
+        .values_mut()
+        .for_each(|owner| *owner = task.id.clone());
+    c.changes.insert(other, patch);
+    c.checks.push(CheckResult {
+        owner: task.id.clone(),
+        check: task.checks[0].clone(),
+        vector: [(other, commit("d"))].into(),
+        exit: 0,
+        duration_ms: 10,
+    });
+    c.plan.tasks.push(task);
+    p.prior = p.assess(report(&p)).unwrap();
+    advance(&mut p);
+    let reverted = p.candidate.changes.get_mut(&original).unwrap();
+    reverted.owners.clear();
+    reverted.diff.clear();
+
+    let mut r = report(&p);
+    r.findings.clear();
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: COMMAND.into(),
+    });
+    let resolved = p.assess(r.clone()).unwrap();
+    assert_eq!(resolved[0].sha, commit("c"));
+    assert_eq!(resolved[0].disposition, Disposition::Resolved);
+    for evidence in ["cargo check", "-first"] {
+        let mut bad = r.clone();
+        bad.resolutions[0].evidence = evidence.into();
+        assert_eq!(p.assess(bad), Err(Error::InvalidInput));
+    }
+    let mut stale = p.clone();
+    stale.candidate.checks[0]
+        .vector
+        .insert(original, commit("b"));
+    assert_eq!(stale.assess(r.clone()), Err(Error::InvalidCandidate));
+    let mut missing = p.clone();
+    missing.candidate.changes.remove(&original);
+    assert_eq!(missing.assess(r.clone()), Err(Error::InvalidCandidate));
+    let unchanged = p.candidate.changes.get_mut(&other).unwrap();
+    unchanged.commits.insert(0, commit("e"));
+    unchanged.owners.clear();
+    unchanged.diff.clear();
+    assert_eq!(p.assess(r), Err(Error::InvalidCandidate));
+}
+
+#[test]
+fn dropping_a_replacement_citation_cannot_clear_a_surviving_blocker() {
+    for mut p in [grouped(Severity::High, Severity::Cosmetic), {
+        let mut p = packet();
+        p.prior = p.assess(report(&p)).unwrap();
+        advance(&mut p);
+        p
+    }] {
+        let id = p.prior[0].repository;
+        let mut r = report(&p);
+        r.findings[0].evidence = "+fixed".into();
+        r.findings[0].description = "Different reproduction at another site".into();
+        assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+        // Repeating both is valid. Removing only the new one on the
+        // second pass must still leave the first one blocking.
+        r.findings.push(report(&p).findings.remove(0));
+        p.prior = p.assess(r).unwrap();
+        p.prior_changes = p.candidate.changes.clone();
+        p.candidate.vector.insert(id, commit("d"));
+        p.candidate.checks[0].vector.insert(id, commit("d"));
+        let c = p.candidate.changes.get_mut(&id).unwrap();
+        c.commits.push(commit("d"));
+        c.diff = PATCH.replace("+second\n", "").replace("+1,2 @@", "+1 @@");
+        let mut partial = resolution(&p, "-fixed");
+        assert_eq!(p.assess(partial.clone()), Err(Error::InvalidInput));
+        partial.findings = report(&p).findings;
+        let remaining = p.assess(partial).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0].blocking());
+        assert_eq!(remaining[0].evidence, "+first");
+    }
+}

@@ -111,3 +111,5 @@
 .inbox-footer small { flex: 1 1 17rem; }
 .inbox .inbox-item[aria-pressed=true] { color: #f2f4f7; }
 .inbox .budget-decision { margin-top: 1rem; }
+.inbox-finding { display:grid; gap:.45rem; border-top:1px solid #454951; padding-top:.8rem; }
+.inbox-finding code { white-space:pre-wrap; }

@@ -394,6 +394,7 @@ mod review_tests {
     mod graph;
     mod limits;
     mod quality;
+    mod repair;
     mod scheduler;
     mod worker;
     use super::*;

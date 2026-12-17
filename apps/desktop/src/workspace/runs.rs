@@ -14,12 +14,17 @@ struct Snapshot {
     plans: Vec<Generation>,
     decisions: Vec<Decision>,
     stops: Vec<BudgetDecision>,
+    disputes: Vec<axiom_infrastructure::inspection::Review>,
 }
 
 async fn load(id: ProjectId) -> Result<Snapshot, Error> {
     let db = journal().await?;
     Ok(Snapshot {
         history: db.history(id).await?,
+        disputes: db
+            .disputed_reviews(Some(id))
+            .await
+            .map_err(|_| Error::Storage)?,
         plans: db.generations(id).await.map_err(|_| Error::Storage)?,
         decisions: db.inbox(Some(id)).await.map_err(|_| Error::Storage)?,
         stops: db.budget_inbox(Some(id)).await?,
@@ -120,12 +125,39 @@ fn Overview(
         .filter_map(|e| e.evidence.as_ref()?.draft.as_ref().map(|url| (e, url)))
         .take(5)
         .collect();
-    let pending = data.decisions.len() + data.stops.len();
+    let pending = data.decisions.len()
+        + data.stops.len()
+        + data
+            .disputes
+            .iter()
+            .map(|r| r.dispute_count())
+            .sum::<usize>();
     let inbox = language.inbox();
     rsx! {
         if pending > 0 {
             h2 { "{copy.waiting}" small { class: "badge", "{pending}" } }
             div { class: "decision-cards",
+                for review in &data.disputes {
+                    {{
+                        let run=review.candidate().run;
+                        let title=language.inspection().decision;
+                        rsx! {
+                            button { key: "{review.job.id}", class: "decision-card",
+                                onclick: move |_| {
+                                    focus.write().decision = None;
+                                    navigate.call(WorkspaceView::Inbox);
+                                },
+                                Icon { view: WorkspaceView::Inbox }
+                                span {
+                                    code { "{short(run)} · {inbox.title}" }
+                                    strong { "{title}" }
+                                    small { "{review.candidate().input.brief}" }
+                                }
+                                span { aria_hidden: "true", "→" }
+                            }
+                        }
+                    }}
+                }
                 for entry in &data.stops {
                     {{
                         let stop = &entry.stop;

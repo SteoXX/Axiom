@@ -25,6 +25,7 @@ pub mod feature;
 pub mod history;
 pub mod ids;
 pub mod implementation;
+pub mod inspection;
 pub mod linked;
 pub mod parallel;
 pub mod planning;

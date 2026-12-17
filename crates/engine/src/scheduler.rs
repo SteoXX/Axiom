@@ -1,5 +1,6 @@
 //! Admission for the approved, local planning graph. A lease is a reservation
 //! for the entire controlled worker tree, including while its fate is unknown.
+mod extension;
 pub use crate::ids::OperationId;
 use crate::{
     clarification::ProjectId,
@@ -8,6 +9,7 @@ use crate::{
     ids::{RepositoryId, RunId},
     planning::{self, Capability, Generation, Scope, Task, TaskId, review::Disposition},
 };
+pub use extension::Extension;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -264,6 +266,14 @@ pub struct Schedule {
     pub project: ProjectId,
     pub state: State,
     pub tasks: Vec<ScheduledTask>,
+    /// Unstarted tasks withdrawn from a partially authorized repair batch.
+    /// Their original IDs remain in the append-only extension journal.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    retired: BTreeSet<TaskId>,
+    /// Execution-only additions point to their original approved task.
+    /// Rebuild from the append-only extensions when reopening a schedule.
+    #[serde(skip)]
+    pub derived: BTreeMap<TaskId, TaskId>,
     /// Read only from the enqueue event, never from a later projection.
     #[serde(skip)]
     pub approved_scopes: Option<BTreeMap<TaskId, Vec<Scope>>>,
@@ -539,6 +549,8 @@ impl Schedule {
             plan_sequence: g.sequence,
             project: g.input.project,
             state: State::Running,
+            retired: BTreeSet::new(),
+            derived: BTreeMap::new(),
             approved_scopes: Some(
                 plan.tasks
                     .iter()
@@ -607,6 +619,9 @@ impl Schedule {
                     }
                 }
             }
+            // The complete predecessor set is frozen when review appends
+            // work. Replacing any operation would invalidate that reservation.
+            Control::Retry(_) if !self.derived.is_empty() => return Err(Error::Limit),
             Control::Retry(id) => {
                 let t = self
                     .tasks
@@ -672,7 +687,11 @@ impl Schedule {
         match &self.approved_scopes {
             Some(original) if original.get(&task.id) == Some(&task.scopes) => ScopeStatus::Verified,
             Some(_) => ScopeStatus::Invalid,
-            None if g.plan().is_some_and(|p| p.validate(&g.input).is_ok()) => ScopeStatus::Legacy,
+            None if self.derived.is_empty()
+                && g.plan().is_some_and(|p| p.validate(&g.input).is_ok()) =>
+            {
+                ScopeStatus::Legacy
+            }
             None => ScopeStatus::Invalid,
         }
     }

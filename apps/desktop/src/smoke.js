@@ -454,13 +454,18 @@ if (shell.querySelector("#approve-plan,#continue-plan,#edit-task")) {
 }
 dioxus.send("overview");
 (await waitFor("#overview:enabled")).click();
-const stop = await waitFor('.decision-cards [data-budget]:enabled');
+// Wait for one connected Overview snapshot. A concurrent Inbox count
+// refresh can replace the decision card between independent awaits.
+const stop = await until(() => shell.querySelector(".overview-grid")
+    && shell.querySelector('.decision-cards [data-budget]:enabled'), () => "Missing budget card");
 if (!stop.textContent.includes("step-2") || !stop.textContent.includes("2 / 2")
-    || !(stop.compareDocumentPosition(await waitFor(".overview-grid")) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+    || !(stop.compareDocumentPosition(shell.querySelector(".overview-grid")) & Node.DOCUMENT_POSITION_FOLLOWING)) {
     throw new Error("Missing exhausted retry before active work");
 }
 stop.click();
-(await waitFor(".budget-decision .inbox-footer .primary:enabled")).click();
+await waitFor(".inbox-heading h1");
+(await until(() => shell.querySelector(".budget-decision .inbox-footer .primary:enabled"),
+    () => "Budget decision did not load in Inbox", 6000)).click();
 await until(() => shell.querySelector(".inbox-heading h1")?.textContent.endsWith("· 0")
     && !shell.querySelector(".budget-decision"), () => "Budget stop was not answered");
 (await waitFor("#overview:enabled")).click();

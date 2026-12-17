@@ -1,0 +1,115 @@
+//! Schedule extensions share the reviewer's write lock and rollback boundary.
+//! The immutable planning row remains the source of every worker permission.
+use crate::{history, planning, scheduler};
+use axiom_engine::{
+    feature::Error,
+    ids::{RequestId, RunId},
+    inspection::Finding,
+    planning::{Generation, TaskId},
+    scheduler::{Error as ScheduleError, Extension, Schedule},
+};
+use sqlx::{Sqlite, SqliteConnection, Transaction};
+use std::collections::BTreeSet;
+
+fn failure(error: ScheduleError) -> Error {
+    match error {
+        ScheduleError::Storage => Error::Storage,
+        ScheduleError::Stale | ScheduleError::Unapproved => Error::Stale,
+        ScheduleError::Limit => Error::Provider(axiom_engine::clarification::Error::Limit),
+        _ => Error::InvalidInput,
+    }
+}
+
+pub(super) async fn project(
+    db: &mut SqliteConnection,
+    schedule: &mut Schedule,
+    generation: &mut Generation,
+) -> Result<(), ScheduleError> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM schedule_extensions WHERE run_id=? AND sequence<=? ORDER BY sequence",
+    )
+    .bind(schedule.run.to_string())
+    .bind(schedule.sequence)
+    .fetch_all(db)
+    .await
+    .map_err(|_| ScheduleError::Storage)?;
+    for state in rows {
+        let extension: Extension = history::decode(&state).map_err(|_| ScheduleError::Storage)?;
+        extension.project(schedule, generation)?;
+    }
+    let tasks = &generation.plan().ok_or(ScheduleError::Storage)?.tasks;
+    if tasks
+        .iter()
+        .map(|t| &t.id)
+        .ne(schedule.tasks.iter().map(|t| &t.id))
+    {
+        return Err(ScheduleError::Storage);
+    }
+    Ok(())
+}
+
+pub(super) async fn append(
+    db: &mut Transaction<'_, Sqlite>,
+    run: RunId,
+    expected_sequence: i64,
+    request: RequestId,
+    findings: &[Finding],
+) -> Result<(), Error> {
+    extend(db, run, expected_sequence, request, |s, g| {
+        Extension::repair(s, g, findings)
+    })
+    .await
+}
+
+pub(super) async fn verify(
+    db: &mut Transaction<'_, Sqlite>,
+    run: RunId,
+    expected_sequence: i64,
+    request: RequestId,
+    missing: &BTreeSet<TaskId>,
+) -> Result<(), Error> {
+    extend(db, run, expected_sequence, request, |_, _| {
+        Extension::verify(missing)
+    })
+    .await
+}
+
+async fn extend(
+    db: &mut SqliteConnection,
+    run: RunId,
+    expected_sequence: i64,
+    request: RequestId,
+    build: impl FnOnce(&Schedule, &Generation) -> Result<Extension, ScheduleError>,
+) -> Result<(), Error> {
+    let (mut schedule, mut generation) = scheduler::load(db, run)
+        .await
+        .map_err(failure)?
+        .ok_or(Error::Stale)?;
+    let pinned: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM schedule_pins WHERE run_id=?)")
+            .bind(run.to_string())
+            .fetch_one(&mut *db)
+            .await
+            .map_err(|_| Error::Storage)?;
+    if schedule.sequence != expected_sequence || !pinned {
+        return Err(Error::Stale);
+    }
+    planning::guard(db, &generation)
+        .await
+        .map_err(|_| Error::Stale)?;
+    let extension = build(&schedule, &generation).map_err(failure)?;
+    extension
+        .enqueue(&mut schedule, &mut generation)
+        .map_err(failure)?;
+    scheduler::extend(db, &schedule, request)
+        .await
+        .map_err(failure)?;
+    sqlx::query("INSERT INTO schedule_extensions(run_id,sequence,state) VALUES(?,?,?)")
+        .bind(run.to_string())
+        .bind(schedule.sequence)
+        .bind(history::encode(&extension).map_err(|_| Error::Storage)?)
+        .execute(db)
+        .await
+        .map_err(|_| Error::Storage)?;
+    Ok(())
+}

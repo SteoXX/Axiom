@@ -9,7 +9,7 @@ use axiom_engine::{
     feature::{Error, Feature, Journal, Phase, Run, Worktrees},
     ids::{RequestId, RunId},
     implementation::{CandidateOps, Stage, candidate_is_current},
-    planning::{Error as PlanError, Generation, Journal as PlanJournal, Task},
+    planning::{Error as PlanError, Generation, Task},
     scheduler::{Error as ScheduleError, Launch, Observation, OperationId},
 };
 use std::path::Path;
@@ -50,17 +50,14 @@ impl SqliteJournal {
     }
 
     async fn verify_worker_evidence(&self, id: RunId, op: OperationId) -> Result<bool, Error> {
-        let g = self
-            .generation(id)
+        // A correction's inputs can include earlier corrections and
+        // detached checks, which are absent from the immutable approval.
+        let mut tx = self.pool.begin().await.map_err(|_| Error::Storage)?;
+        let (_, g) = crate::scheduler::load(&mut tx, id)
             .await
-            .map_err(|error| match error {
-                PlanError::Stale => Error::Stale,
-                PlanError::Storage => Error::Storage,
-                PlanError::Provider(e) => Error::Provider(e),
-                PlanError::Invalid(_) => Error::InvalidInput,
-                PlanError::Limit => Error::Provider(ProviderError::Limit),
-            })?
+            .map_err(journal_error)?
             .ok_or(Error::Stale)?;
+        tx.commit().await.map_err(|_| Error::Storage)?;
         let valid = if let Some(record) = self.integration(op).await? {
             graph::verify(self, &g, &record).await?
         } else {

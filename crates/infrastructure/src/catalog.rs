@@ -17,6 +17,7 @@ struct WorkRevisions {
     feature: i64,
     planning: i64,
     scheduling: i64,
+    reviews: i64,
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -43,6 +44,10 @@ impl SqliteJournal {
             .await
             .map_err(|_| Error::Storage)?;
         let scheduling: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM schedules")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| Error::Storage)?;
+        let reviews: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM review_events")
             .fetch_one(&self.pool)
             .await
             .map_err(|_| Error::Storage)?;
@@ -87,6 +92,7 @@ impl SqliteJournal {
                 catalog,
                 revisions: WorkRevisions {
                     scheduling,
+                    reviews,
                     planning,
                     clarification: clarification.map_or(0, |r| r.revision),
                     feature: feature.map_or(0, |r| r.revision),
@@ -125,6 +131,18 @@ impl SqliteJournal {
                     });
                 }
             }
+        }
+        let pending: Vec<(String, String)> =
+            sqlx::query_as("SELECT project_id,run_id FROM active_reviews")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| Error::Storage)?;
+        for (project, run) in pending {
+            snapshot.catalog.active.push(Active {
+                project: clarification::ProjectId::parse(&project).map_err(|_| Error::Storage)?,
+                run: axiom_engine::ids::RunId::parse(&run).map_err(|_| Error::Storage)?,
+                work: Work::Planning,
+            });
         }
         Ok(snapshot)
     }
@@ -192,7 +210,8 @@ impl SqliteJournal {
              AND ?3 = (SELECT coalesce(max(revision), 0) FROM clarifications)
              AND ?4 = (SELECT coalesce(max(revision), 0) FROM features)
              AND ?5 = (SELECT coalesce(max(rowid), 0) FROM planning)
-             AND ?6 = (SELECT coalesce(max(id), 0) FROM schedules)",
+             AND ?6 = (SELECT coalesce(max(id), 0) FROM schedules)
+             AND ?7 = (SELECT coalesce(max(id),0) FROM review_events)",
         )
         .bind(expected)
         .bind(state)
@@ -200,6 +219,7 @@ impl SqliteJournal {
         .bind(revisions.feature)
         .bind(revisions.planning)
         .bind(revisions.scheduling)
+        .bind(revisions.reviews)
         .execute(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
@@ -443,6 +463,7 @@ mod tests {
                         clarification,
                         feature,
                         planning: 0,
+                        reviews: 0,
                         scheduling: 0
                     },
                     "stale"

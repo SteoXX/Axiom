@@ -1,0 +1,523 @@
+//! Review runs outside the worker tree. Its intent holds a profile slot until
+//! the original turn reaches an observable terminal state.
+pub(crate) mod candidate;
+pub(crate) mod failure;
+mod journal;
+use crate::{SqliteJournal, history, quality, repair, scheduler};
+use axiom_engine::{
+    clarification::ProjectId,
+    feature::{Error, LaunchError},
+    ids::{OperationId, RequestId, RunId},
+    inspection::{
+        Candidate, Disposition, Finding, Job, Packet, Report, ReviewResult, ReviewThreads,
+    },
+    planning::{Binding, Capability},
+    quality::{ProblemId, RepairOutcome},
+    settings::Flag,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::{Sqlite, Transaction};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Stage {
+    Launching,
+    Running,
+    Unsent,
+    Failed,
+    Stale,
+    Reviewed,
+    Repairing,
+    Exhausted,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Review {
+    pub revision: i64,
+    pub job: Job,
+    pub binding: Option<Binding>,
+    #[serde(default)]
+    pub requested_route: Option<axiom_engine::clarification::Profile>,
+    /// The T3 selection verified by inspection, not provider usage or billing.
+    #[serde(default)]
+    pub observed_route: Option<axiom_engine::clarification::Profile>,
+    pub stage: Stage,
+    pub report: Option<Report>,
+    pub findings: Vec<Finding>,
+    #[serde(default)]
+    pub stopped: BTreeSet<ProblemId>,
+    pub cycle: u16,
+    capacity: u16,
+    cosmetics: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub cycles: u16,
+    pub attempts: u16,
+    settings_revision: i64,
+}
+
+impl Limits {
+    async fn read(db: &mut sqlx::SqliteConnection, run: RunId) -> Result<Self, Error> {
+        let limits = history::run_limits(db, run).await.map_err(storage)?;
+        // A temporary tightening ends consent even after the value is restored.
+        // Another project's preferences and NextRun do not apply to this run.
+        let settings_revision = sqlx::query_scalar(
+            "SELECT coalesce(max(revision),0) FROM preferences
+             WHERE scope IN ('user','ceilings')
+             OR (scope='project' AND owner=(SELECT project_id FROM current_schedules WHERE run_id=?))",
+        )
+        .bind(run.to_string())
+        .fetch_one(db)
+        .await
+        .map_err(storage)?;
+        Ok(Self {
+            cycles: limits.cycles,
+            attempts: limits.attempts,
+            settings_revision,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Consent {
+    pub request: RequestId,
+    pub sequence: i64,
+    pub revision: Option<i64>,
+    pub limits: Limits,
+}
+
+impl Review {
+    pub fn dispute_count(&self) -> usize {
+        self.findings
+            .iter()
+            .filter(|f| f.disposition == Disposition::Disputed)
+            .count()
+    }
+
+    /// Only a proven pre-dispatch failure permits a second explicit
+    /// request for the same candidate. Unknown outcomes keep the first lease.
+    pub fn can_start(&self, sequence: i64) -> bool {
+        !self.pending()
+            && self.stage != Stage::Exhausted
+            && (self.candidate().sequence < sequence
+                || (self.stage == Stage::Unsent && self.candidate().sequence == sequence))
+    }
+
+    pub fn pending(&self) -> bool {
+        matches!(self.stage, Stage::Launching | Stage::Running)
+    }
+
+    pub fn candidate(&self) -> &Candidate {
+        &self.job.packet.candidate
+    }
+
+    pub fn clear(&self) -> bool {
+        matches!(self.stage, Stage::Reviewed | Stage::Exhausted)
+            && self.report.is_some()
+            && !self.findings.iter().any(Finding::blocking)
+    }
+
+    pub fn disputed(&self) -> bool {
+        self.stage == Stage::Reviewed
+            && self
+                .findings
+                .iter()
+                .any(|f| f.disposition == Disposition::Disputed)
+    }
+
+    fn eligible(&self, f: &Finding) -> bool {
+        !self.stopped.contains(&f.key) && f.actionable(self.cosmetics)
+    }
+
+    pub fn repairable(&self) -> bool {
+        self.stage == Stage::Reviewed
+            && !self.disputed()
+            && self.findings.iter().any(|f| self.eligible(f))
+    }
+}
+
+fn storage<T>(_: T) -> Error {
+    Error::Storage
+}
+
+impl SqliteJournal {
+    pub async fn review_limits(&self, run: RunId) -> Result<Limits, Error> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        let limits = Limits::read(&mut tx, run).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(limits)
+    }
+
+    pub async fn review(&self, run: RunId) -> Result<Option<Review>, Error> {
+        journal::latest(&mut *self.pool.acquire().await.map_err(storage)?, run).await
+    }
+
+    pub async fn disputed_reviews(&self, project: Option<ProjectId>) -> Result<Vec<Review>, Error> {
+        let rows: Vec<String>=sqlx::query_scalar("SELECT r.state FROM current_reviews r JOIN current_schedules s
+            USING(run_id) WHERE s.sequence=r.schedule_sequence AND (?1 IS NULL OR s.project_id=?1)
+            AND json_extract(r.state,'$.stage')='Reviewed' AND EXISTS(
+              SELECT 1 FROM json_each(r.state,'$.findings') f WHERE json_extract(f.value,'$.disposition')='Disputed') ORDER BY r.id")
+            .bind(project.map(|id|id.to_string())).fetch_all(&self.pool).await.map_err(storage)?;
+        rows.iter()
+            .map(|s| history::decode(s).map_err(storage))
+            .collect()
+    }
+
+    /// Explicit admission for a completed run. None means final-vector checks
+    /// were queued first. The ordinary driver can execute those without AI.
+    pub async fn start_review(
+        &self,
+        run: RunId,
+        cli: &impl ReviewThreads,
+    ) -> Result<Option<Review>, Error> {
+        let limits = self.review_limits(run).await?;
+        let revision = self.review(run).await?.map(|r| r.revision);
+        let sequence = sqlx::query_scalar("SELECT sequence FROM current_schedules WHERE run_id=?")
+            .bind(run.to_string())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(storage)?;
+        self.start_review_at(
+            run,
+            cli,
+            Consent {
+                request: RequestId::new(),
+                limits,
+                revision,
+                sequence,
+            },
+        )
+        .await
+    }
+
+    pub async fn start_review_at(
+        &self,
+        run: RunId,
+        cli: &impl ReviewThreads,
+        consent: Consent,
+    ) -> Result<Option<Review>, Error> {
+        let previous = self.review(run).await?;
+        if previous.as_ref().is_some_and(Review::pending) {
+            return Err(Error::Busy);
+        }
+        let (candidate, missing) = candidate::build(self, run).await?;
+        if candidate.sequence != consent.sequence
+            || previous.as_ref().map(|r| r.revision) != consent.revision
+        {
+            return Err(Error::Stale);
+        }
+        if previous.as_ref().is_some_and(|p| {
+            !p.can_start(candidate.sequence)
+                || (p.stage == Stage::Unsent && p.candidate() != &candidate)
+        }) {
+            return Err(Error::Stale);
+        }
+        let revision = previous.as_ref().map_or(0, |p| p.revision);
+        let g = journal::guard(
+            &mut *self.pool.acquire().await.map_err(storage)?,
+            &candidate,
+        )
+        .await?;
+        if !missing.is_empty() {
+            let mut tx = self.review_tx(run, revision).await?;
+            journal::guard(&mut tx, &candidate).await?;
+            journal::check_limits(&mut tx, run, consent.limits).await?;
+            repair::verify(&mut tx, run, candidate.sequence, consent.request, &missing).await?;
+            tx.commit().await.map_err(storage)?;
+            return Ok(None);
+        }
+        candidate.validate()?;
+        let (prior, prior_changes) = previous
+            .map(|p| {
+                if p.stage == Stage::Unsent {
+                    (p.job.packet.prior, p.job.packet.prior_changes)
+                } else {
+                    (p.findings, p.job.packet.candidate.changes)
+                }
+            })
+            .unwrap_or_default();
+        let job = Job {
+            id: OperationId::new(),
+            project: g.t3_project,
+            packet: Packet {
+                candidate,
+                prior,
+                prior_changes,
+            },
+        };
+        let provider = cli.preflight(&job).await?;
+        if !provider.controlled
+            || !provider.permitted
+            || !provider.paid_usage_allowed_or_unused
+            || !provider.capabilities.contains(&Capability::Read)
+        {
+            return Err(Error::Provider(axiom_engine::clarification::Error::Denied));
+        }
+        // Discovery may take seconds. Do not spend a turn if the original
+        // writer, detached copy or source changed during that interval.
+        if !self.matches_candidate(&job.packet.candidate).await {
+            return Err(Error::Stale);
+        }
+        let mut tx = self.review_tx(run, revision).await?;
+        journal::check_limits(&mut tx, run, consent.limits).await?;
+        let current = journal::guard(&mut tx, &job.packet.candidate).await?;
+        if current.t3_project != job.project {
+            return Err(Error::Stale);
+        }
+        let cosmetics = current
+            .workspace
+            .as_ref()
+            .ok_or(Error::Stale)?
+            .settings
+            .flags
+            .get(&Flag::CosmeticFixes)
+            .is_some_and(|v| v.value);
+        let mut review = Review {
+            revision,
+            stage: Stage::Launching,
+            binding: None,
+            requested_route: cli.review_route(),
+            observed_route: None,
+            report: None,
+            findings: job.packet.prior.clone(),
+            stopped: BTreeSet::new(),
+            cycle: quality::budget(&mut tx, run).await.map_err(storage)?.cycles,
+            job,
+            capacity: provider.capacity,
+            cosmetics,
+        };
+        journal::command(&mut tx, &mut review, consent.request).await?;
+        if !history::within_capacity(&mut tx, run, &provider)
+            .await
+            .map_err(storage)?
+        {
+            return Err(Error::Busy);
+        }
+        tx.commit().await.map_err(storage)?;
+        match cli.launch(&review.job, &provider).await {
+            Err(LaunchError::PossiblySent(e)) => return Err(e.into()),
+            Err(LaunchError::Unsent(e)) => {
+                review.stage = Stage::Unsent;
+                self.save_review(&mut review).await?;
+                return Err(e.into());
+            }
+            Ok(binding) => {
+                review.binding = Some(binding);
+                review.stage = Stage::Running;
+                self.save_review(&mut review).await?;
+            }
+        }
+        Ok(Some(review))
+    }
+
+    /// Never issues a second start, including when a start receipt was lost.
+    pub async fn inspect_review(
+        &self,
+        run: RunId,
+        cli: &impl ReviewThreads,
+    ) -> Result<Review, Error> {
+        let revision = self.review(run).await?.ok_or(Error::Stale)?.revision;
+        self.inspect_review_at(run, cli, RequestId::new(), revision)
+            .await
+    }
+
+    pub async fn inspect_review_at(
+        &self,
+        run: RunId,
+        cli: &impl ReviewThreads,
+        request: RequestId,
+        revision: i64,
+    ) -> Result<Review, Error> {
+        let mut review = self
+            .review(run)
+            .await?
+            .filter(|r| r.pending() && r.revision == revision)
+            .ok_or(Error::Stale)?;
+        let route = cli.review_route();
+        if review.requested_route.is_some_and(|r| Some(r) != route)
+            || review.observed_route.is_some_and(|r| Some(r) != route)
+        {
+            return Err(Error::Stale);
+        }
+        let (binding, result) = cli.inspect(&review.job, review.binding.as_ref()).await?;
+        if review
+            .binding
+            .as_ref()
+            .is_some_and(|saved| *saved != binding)
+        {
+            return Err(Error::Uncertain);
+        }
+        if result == ReviewResult::Running
+            && review.binding.is_some()
+            && review.observed_route == route
+        {
+            return Ok(review);
+        }
+        review.observed_route = route;
+        review.binding = Some(binding);
+        match result {
+            ReviewResult::Running => review.stage = Stage::Running,
+            ReviewResult::Failed => review.stage = Stage::Failed,
+            ReviewResult::Completed(report) => {
+                let assessed = review.job.packet.assess(report.clone());
+                let fresh = self.matches_candidate(review.candidate()).await;
+                let mut tx = self.review_tx(run, review.revision).await?;
+                if !fresh || journal::guard(&mut tx, review.candidate()).await.is_err() {
+                    review.stage = Stage::Stale;
+                } else if !journal::independent(&mut tx, &review).await? {
+                    review.stage = Stage::Failed;
+                } else if let Ok(findings) = assessed {
+                    review.report = Some(report);
+                    review.findings = findings;
+                    review.stage = Stage::Reviewed;
+                    journal::verified(&mut tx, &review).await?;
+                    journal::exhausted(&mut tx, &mut review, false).await?;
+                } else {
+                    review.stage = Stage::Failed;
+                }
+                journal::command(&mut tx, &mut review, request).await?;
+                tx.commit().await.map_err(storage)?;
+                return Ok(review);
+            }
+        }
+        let mut tx = self.review_tx(run, revision).await?;
+        journal::command(&mut tx, &mut review, request).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(review)
+    }
+
+    async fn matches_candidate(&self, candidate: &Candidate) -> bool {
+        candidate::build(self, candidate.run)
+            .await
+            .is_ok_and(|(current, missing)| missing.is_empty() && &current == candidate)
+    }
+
+    async fn current_report(&self, run: RunId, revision: i64) -> Result<Review, Error> {
+        let review = self
+            .review(run)
+            .await?
+            .filter(|r| r.revision == revision && r.stage == Stage::Reviewed)
+            .ok_or(Error::Stale)?;
+        if !self.matches_candidate(review.candidate()).await {
+            return Err(Error::Stale);
+        }
+        Ok(review)
+    }
+
+    pub async fn decide_finding(
+        &self,
+        request: RequestId,
+        run: RunId,
+        revision: i64,
+        key: &ProblemId,
+        confirm: bool,
+    ) -> Result<Review, Error> {
+        let mut review = self.current_report(run, revision).await?;
+        axiom_engine::inspection::decide_finding(&mut review.findings, key, confirm)?;
+        let mut tx = self.review_tx(run, revision).await?;
+        journal::guard(&mut tx, review.candidate()).await?;
+        journal::exhausted(&mut tx, &mut review, false).await?;
+        journal::command(&mut tx, &mut review, request).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(review)
+    }
+
+    /// Charge the entire batch and append the scoped tasks under one lock.
+    pub async fn repair_review(&self, run: RunId, revision: i64) -> Result<Review, Error> {
+        let limits = self.review_limits(run).await?;
+        self.repair_review_at(RequestId::new(), run, revision, limits)
+            .await
+    }
+
+    pub async fn repair_review_at(
+        &self,
+        request: RequestId,
+        run: RunId,
+        revision: i64,
+        limits: Limits,
+    ) -> Result<Review, Error> {
+        let mut review = self.current_report(run, revision).await?;
+        if !review.repairable() {
+            return Err(Error::InvalidInput);
+        }
+        let fixes: Vec<_> = review
+            .findings
+            .iter()
+            .filter(|f| review.eligible(f))
+            .cloned()
+            .collect();
+        let mut tx = self.review_tx(run, revision).await?;
+        journal::guard(&mut tx, review.candidate()).await?;
+        journal::check_limits(&mut tx, run, limits).await?;
+        let problems = fixes.iter().map(|f| f.key.clone()).collect();
+        match quality::reserve_repair(&mut tx, run, OperationId::new(), problems)
+            .await
+            .map_err(storage)?
+        {
+            RepairOutcome::Granted { cycle } => {
+                repair::append(&mut tx, run, review.candidate().sequence, request, &fixes).await?;
+                review.cycle = cycle;
+                review.stage = Stage::Repairing;
+            }
+            RepairOutcome::Decision(_) => review.stage = Stage::Exhausted,
+            RepairOutcome::AlreadyGranted { .. } => return Err(Error::Stale),
+        }
+        journal::command(&mut tx, &mut review, request).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(review)
+    }
+}
+
+/// A cap can be tightened while a previously authorized batch waits for
+/// capacity. Retire that work atomically so a later relaxation cannot start it.
+pub(super) async fn tighten(
+    tx: &mut Transaction<'_, Sqlite>,
+    project: Option<ProjectId>,
+) -> Result<(), Error> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT r.state FROM current_reviews r JOIN current_schedules s
+        USING(run_id) WHERE (?1 IS NULL OR s.project_id=?1)
+        AND json_extract(r.state,'$.stage') IN ('Reviewed','Repairing','Exhausted')",
+    )
+    .bind(project.map(|id| id.to_string()))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    for row in rows {
+        let mut review: Review = history::decode(&row).map_err(storage)?;
+        let run = review.candidate().run;
+        let charged = matches!(review.stage, Stage::Repairing | Stage::Exhausted);
+        let (mut schedule, g) = scheduler::load(tx, run)
+            .await
+            .map_err(storage)?
+            .ok_or(Error::Stale)?;
+        if charged && !schedule.has_queued_repair(&g) {
+            continue;
+        }
+        let previous = review.stopped.clone();
+        journal::exhausted(tx, &mut review, charged).await?;
+        if review.stopped != previous {
+            if charged {
+                let owners = review
+                    .findings
+                    .iter()
+                    .filter(|f| review.stopped.contains(&f.key) && !previous.contains(&f.key))
+                    .map(|f| f.owner.clone())
+                    .collect();
+                if schedule
+                    .retire_repairs(&g, review.candidate(), &owners)
+                    .map_err(storage)?
+                {
+                    review.stage = Stage::Repairing;
+                }
+                scheduler::extend(tx, &schedule, RequestId::new())
+                    .await
+                    .map_err(storage)?;
+            }
+            journal::append(tx, &mut review).await?;
+        }
+    }
+    Ok(())
+}
