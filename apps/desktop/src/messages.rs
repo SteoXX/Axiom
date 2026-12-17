@@ -7,6 +7,7 @@ mod inbox;
 mod inspection;
 pub(crate) mod pipeline;
 mod planning;
+mod publication;
 mod workspace;
 
 use axiom_engine::linked::{Access, Link, LinkError, Status};

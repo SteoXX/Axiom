@@ -2,7 +2,7 @@
 //! the original turn reaches an observable terminal state.
 pub(crate) mod candidate;
 pub(crate) mod failure;
-mod journal;
+pub(crate) mod journal;
 use crate::{SqliteJournal, history, quality, repair, scheduler};
 use axiom_engine::{
     clarification::ProjectId,

@@ -1,5 +1,7 @@
-//! One explicit authorization for one reviewed commit, destination and draft.
+//! Standalone draft delivery and [publication] of integrated candidates.
 //! A missing receipt is resolved by reading the original destination.
+pub mod publication;
+
 use crate::{
     feature::{Error, Journal, Run},
     implementation::{CandidateOps, CommitId, Stage, inspect_local},

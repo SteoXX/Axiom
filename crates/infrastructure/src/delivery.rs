@@ -1,4 +1,6 @@
-//! One GitHub.com destination, one new branch, one draft. No merge operation.
+//! GitHub.com delivery for standalone drafts and reviewed graph publication.
+mod publication;
+
 use crate::git::{OwnedChild, executable, git, head, line, local_command};
 use axiom_engine::{
     delivery::{Delivery, Forge, Remote, State},
@@ -155,10 +157,36 @@ fn reconcile(
 }
 
 async fn api(run: &Run, delivery: &Delivery, input: Option<Vec<u8>>) -> Result<Value, Error> {
-    let gh = tool(&run.path, "gh").await?;
-    let mut command = local_command(&run.path, &gh);
     let slug = delivery.target.repository();
     let (owner, _) = slug.split_once('/').ok_or(Error::Destination)?;
+    // Two results already establish ambiguity. Include closed PRs so a
+    // closed operation can never authorize a replacement.
+    let head = format!("head={owner}:{}", run.branch);
+    let list = ["-f", "state=all", "-f", &head, "-f", "per_page=2"];
+    let (method, args) = if input.is_some() {
+        ("POST", &[][..])
+    } else {
+        ("GET", &list[..])
+    };
+    request(
+        &run.path,
+        method,
+        &format!("repos/{slug}/pulls"),
+        args,
+        input,
+    )
+    .await
+}
+
+async fn request(
+    dir: &Path,
+    method: &str,
+    endpoint: &str,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+) -> Result<Value, Error> {
+    let gh = tool(dir, "gh").await?;
+    let mut command = local_command(dir, &gh);
     command
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -171,22 +199,12 @@ async fn api(run: &Run, delivery: &Delivery, input: Option<Vec<u8>>) -> Result<V
             "--hostname",
             "github.com",
             "--method",
-            if input.is_some() { "POST" } else { "GET" },
+            method,
+            endpoint,
         ])
-        .arg(format!("repos/{slug}/pulls"));
+        .args(args);
     if input.is_some() {
         command.args(["--input", "-"]).stdin(Stdio::piped());
-    } else {
-        // Two results already establish ambiguity. Include closed PRs so a
-        // closed operation can never authorize a replacement.
-        command.args([
-            "-f",
-            "state=all",
-            "-f",
-            &format!("head={owner}:{}", run.branch),
-            "-f",
-            "per_page=2",
-        ]);
     }
     let mut child = OwnedChild::spawn(command).map_err(|_| Error::Forge)?;
     let stdout = child.0.stdout().take().ok_or(Error::Forge)?;

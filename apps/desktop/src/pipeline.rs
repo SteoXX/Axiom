@@ -1,4 +1,5 @@
 //! Canvas owns the in-process driver. Navigation only drops its projection.
+mod publication;
 mod review;
 use crate::{
     canvas::{launcher, spawn_for_tool},
@@ -103,6 +104,7 @@ fn worker_error(error: WorkerError) -> Error {
 }
 
 pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Signal<usize>) {
+    publication::provide();
     let driver = use_signal(Driver::default);
     use_context_provider(|| driver);
     let active = use_memo(move || driver.read().working || !driver.read().reviewing.is_empty());
@@ -486,7 +488,23 @@ pub(crate) fn Controls(
                         }
                     }
                     if has_writer && let Some(view) = snapshot.review {
-                        review::Panel { schedule:s, view, language, discovery, disabled:disabled || !online }
+                        {{
+                            let run=s.run;
+                            let sequence=s.sequence;
+                            let finished=s.status()==axiom_engine::history::Status::Finished;
+                            let revision=view.current.as_ref().map_or(0,|r|r.revision);
+                            let reviewing=driver.read().reviewing.contains(&run);
+                            rsx!{
+                                review::Panel { schedule:s, view, language, discovery, disabled:disabled || !online }
+                                for key in [(run,sequence,revision)] {
+                                    publication::Panel {
+                                        key:"{key:?}", run, sequence, finished, language,
+                                        registrations:g.workspace.as_ref().map(|w|w.registrations.clone()).unwrap_or_default(),
+                                        disabled:disabled || reviewing
+                                    }
+                                }
+                            }
+                        }}
                     }
                 }
             }}
