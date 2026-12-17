@@ -29,3 +29,5 @@ Run the [offline publication checks](../TESTING.md#graph-publication). Verify re
 For an authorized update, bind the PR number even when the first observation of that PR is at the previous leased head. A refreshed old head does not establish publication of the current candidate. A matching merged head settles the original operation after branch deletion.
 
 Before a review exists, a failed read-only verification added by **Run missing checks** can use the normal explicit retry command. The scheduler retains its attempt count and verifies predecessor inputs again on the next grant. The exception excludes writers and any schedule containing corrective work.
+
+After local reconstruction and the journal grant check, compare the remote snapshot again immediately before dispatch. A change during reconstruction prevents the write. GitHub creates PRs from branch names and offers no expected head field for that operation. A change after the final observation can still race creation. Read back the exact PR head before recording success or considering a merge.

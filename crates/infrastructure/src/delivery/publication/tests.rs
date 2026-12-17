@@ -255,3 +255,42 @@ async fn pin_uses_original_branch_and_objects_without_touching_a_dirty_checkout(
     assert_eq!(local(&root, &dest).await, Err(Error::Stale));
     assert_eq!(std::fs::read(root.join("dirty")).unwrap(), b"mine");
 }
+
+#[tokio::test]
+async fn head_moving_during_local_reconstruction_prevents_the_create_post() {
+    use std::cell::Cell;
+    let dest = destination();
+    let mut before = inspect(&fixture(&dest), &dest).unwrap();
+    before.pull = None;
+    let Action::Api { method: "POST", .. } = prepare(&dest, &before, Effect::Create).unwrap()
+    else {
+        panic!("expected PR creation");
+    };
+    for moved in [true, false] {
+        let rebuilt = Cell::new(false);
+        let posts = Cell::new(0);
+        let result = dispatch_current(
+            &before,
+            async {
+                tokio::task::yield_now().await;
+                rebuilt.set(true);
+                Ok(())
+            },
+            async {
+                assert!(rebuilt.get());
+                let mut current = before.clone();
+                if moved {
+                    current.branch = Some("c".repeat(40).try_into().unwrap());
+                }
+                Ok(current)
+            },
+            async {
+                posts.set(posts.get() + 1);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(result, if moved { Err(Error::Stale) } else { Ok(()) });
+        assert_eq!(posts.get(), usize::from(!moved));
+    }
+}
