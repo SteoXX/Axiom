@@ -41,17 +41,50 @@ const nextLanguage = initialLanguage === "en" ? "it" : "en";
 languageButton.click();
 await verifyMetadata(nextLanguage);
 await verifySetup(nextLanguage);
-// The smoke harness sets a missing CLI override. Linked mode must stay
-// selected on failure and expose no local action in either language.
 async function waitFor(selector) {
     for (let attempt = 0; attempt < 60; attempt++) {
         const element = shell.querySelector(selector);
         if (element) return element;
         await new Promise(resolve => setTimeout(resolve, 50));
     }
-    throw new Error(`Missing linked view element ${selector}`);
+    throw new Error(`Missing desktop element ${selector}`);
 }
 
+// Exercise the real implementation form after offline recovery. A complete
+// draft still cannot start a task when the CLI is missing.
+(await waitFor("#implementation:enabled")).click();
+await waitFor("#implementation-heading");
+const repositoryPath = navigator.userAgent.includes("Windows") ? "C:\\Axiom Smoke\\fixture" : "/tmp/axiom-smoke-fixture";
+for (const language of [nextLanguage, initialLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    await verifySetup(language);
+    for (const [id, value] of [
+        ["repository", repositoryPath],
+        ["brief", "Add a date filter"],
+        ["criteria", "Respect both boundaries"],
+        ["command", "test"],
+    ]) {
+        const input = await waitFor(`#implementation-${id}:enabled`);
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    const heading = shell.querySelector("#implementation-heading");
+    const start = shell.querySelector("#implementation-start");
+    const expected = language === "it" ? ["Implementazione", "Avvia implementazione"] : ["Implementation", "Start implementation"];
+    const billing = language === "it" ? "Fatturazione non verificata" : "Billing unverified";
+    const checkout = language === "it" ? "copia locale pulita" : "clean local copy";
+    if (heading.textContent.trim() !== expected[0]
+        || start?.textContent.trim() !== expected[1]
+        || !start.disabled
+        || !shell.querySelector("#implementation-billing")?.textContent.includes(billing)
+        || !shell.querySelector("#implementation-command-help")?.textContent.includes(checkout)
+        || shell.querySelector("#send, #start, #implementation-verify")) {
+        throw new Error("Missing CLI did not leave the localized implementation form unavailable");
+    }
+}
+
+// Linked mode stays selected on failure and exposes no local action.
 (await waitFor("#linked:enabled")).click();
 (await waitFor("#check-links")).click();
 await waitFor(".links .notice");
@@ -59,9 +92,9 @@ for (const language of [nextLanguage, initialLanguage]) {
     if (language !== shell.lang) languageButton.click();
     await verifyMetadata(language);
     const expected = language === "it" ? "Percorso CLI non valido" : "Invalid CLI path";
-    if (shell.querySelector("#start, #send, #inspect, .link")
+    if (shell.querySelector("#start, #send, #inspect, #implementation-start, .link")
         || !shell.querySelector(".links .notice")?.textContent.includes(expected)) {
         throw new Error("Missing CLI did not leave the linked view unavailable");
     }
 }
-return `${width}x${height}, Axiom, T3 setup and blocked links, ${initialLanguage} -> ${nextLanguage}`;
+return `${width}x${height}, Axiom, T3 setup, blocked implementation and links, ${initialLanguage} -> ${nextLanguage}`;

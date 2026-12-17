@@ -2,10 +2,12 @@
 
 mod canvas;
 mod discovery;
+mod implementation;
 mod linked;
 mod messages;
 
 use std::env::{self, consts};
+use std::path::PathBuf;
 
 use axiom_engine::{Engine, WorkspaceSnapshot};
 use canvas::Canvas;
@@ -41,7 +43,7 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
 
     rsx! {
         style { {include_str!("shell.css")} }
-        main { lang: messages.code,
+        main { lang: messages.code, onmounted: smoke_test_heading,
             header {
                 strong { "Axiom" }
                 span { "{messages.projects} · {workspace.project_count}" }
@@ -58,6 +60,12 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
             Canvas { language: language() }
         }
     }
+}
+
+fn profile_path() -> Option<PathBuf> {
+    env::var_os("AXIOM_DATA_DIR")
+        .map(Into::into)
+        .or_else(|| dirs::data_local_dir().map(|dir| dir.join("Axiom")))
 }
 
 // Query the real WebView for the workspace heading before closing its window.

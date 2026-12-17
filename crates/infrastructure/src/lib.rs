@@ -1,4 +1,5 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
+mod candidate;
 mod git;
 pub use git::Git;
 
@@ -9,6 +10,68 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use std::path::Path;
+
+// A v1/v2 journal may predate private implementation evidence. Tighten the
+// application file without changing the permissions of a caller's directory.
+#[cfg(unix)]
+async fn private_database(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use tokio::fs::{OpenOptions, symlink_metadata};
+    if symlink_metadata(path).await.is_ok_and(|m| !m.is_file()) {
+        return Err(Error::Storage);
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .await
+        .map_err(|_| Error::Storage)?;
+    let meta = file.metadata().await.map_err(|_| Error::Storage)?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(Error::Storage);
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
+    Ok(())
+}
+
+fn directory_builder(recursive: bool) -> tokio::fs::DirBuilder {
+    let mut builder = tokio::fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
+}
+
+/// Older profiles may be traversable. Protect both checkouts without
+/// changing permissions on any directory supplied by the caller.
+pub async fn worktree_root(profile: &Path) -> Result<std::path::PathBuf, feature::Error> {
+    let root = profile.join("worktrees");
+    if let Err(e) = directory_builder(false).create(&root).await
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(feature::Error::Storage);
+    }
+    let metadata = tokio::fs::symlink_metadata(&root)
+        .await
+        .map_err(|_| feature::Error::Storage)?;
+    if !metadata.is_dir() {
+        return Err(feature::Error::Storage);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(feature::Error::Storage);
+        }
+    }
+    Ok(root)
+}
 
 #[derive(Clone)]
 pub struct SqliteJournal(SqlitePool);
@@ -22,14 +85,18 @@ impl SqliteJournal {
         if !directory.is_absolute() {
             return Err(Error::Storage);
         }
-        tokio::fs::create_dir_all(directory)
+        directory_builder(true)
+            .create(directory)
             .await
             .map_err(|_| Error::Storage)?;
+        let database = directory.join("clarifications.sqlite3");
+        #[cfg(unix)]
+        private_database(&database).await?;
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
                 SqliteConnectOptions::new()
-                    .filename(directory.join("clarifications.sqlite3"))
+                    .filename(database)
                     .create_if_missing(true),
             )
             .await
@@ -42,7 +109,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 2 {
+        if version > 3 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -53,6 +120,13 @@ impl SqliteJournal {
         }
         if version < 2 {
             sqlx::raw_sql(include_str!("../migrations/0002_features.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 3 {
+            // Older engines must not drop implementation data on their next append.
+            sqlx::query("PRAGMA user_version = 3")
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -105,24 +179,33 @@ impl feature::Journal for SqliteJournal {
                 .fetch_optional(&self.0)
                 .await
                 .map_err(|_| feature::Error::Storage)?;
-        row.map(|(revision, state)| {
-            let run: feature::Run =
-                serde_json::from_str(&state).map_err(|_| feature::Error::Storage)?;
-            if run.revision != revision {
-                return Err(feature::Error::Storage);
-            }
-            Ok(run)
+        tokio::task::spawn_blocking(move || {
+            row.map(|(revision, state)| {
+                let run: feature::Run =
+                    serde_json::from_str(&state).map_err(|_| feature::Error::Storage)?;
+                if run.revision != revision {
+                    return Err(feature::Error::Storage);
+                }
+                Ok(run)
+            })
+            .transpose()
         })
-        .transpose()
+        .await
+        .map_err(|_| feature::Error::Storage)?
     }
 
     async fn append(&self, next: &feature::Run) -> Result<(), feature::Error> {
+        let snapshot = next.clone();
+        let data = tokio::task::spawn_blocking(move || serde_json::to_string(&snapshot))
+            .await
+            .map_err(|_| feature::Error::Storage)?
+            .map_err(|_| feature::Error::Storage)?;
         let result = sqlx::query(
             "INSERT INTO features (revision, state)
             SELECT ?1, ?2 WHERE ?1 = 1 + (SELECT coalesce(max(revision), 0) FROM features)",
         )
         .bind(next.revision)
-        .bind(serde_json::to_string(next).map_err(|_| feature::Error::Storage)?)
+        .bind(data)
         .execute(&self.0)
         .await
         .map_err(|_| feature::Error::Storage)?;
@@ -158,11 +241,70 @@ mod tests {
         assert!(feature::Journal::current(&db).await.unwrap().is_none());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_and_reopened_journals_are_private() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let file = profile.join("clarifications.sqlite3");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        SqliteJournal::open(&profile).await.unwrap().close().await;
+        assert_eq!(mode(&profile), 0o700);
+        assert_eq!(mode(&file), 0o600);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        SqliteJournal::open(&profile).await.unwrap().close().await;
+        assert_eq!(mode(&file), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn older_profile_protects_checkout_contents_without_changing_parent() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let root = worktree_root(dir).await.unwrap();
+        assert_eq!(
+            fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(worktree_root(dir).await.unwrap(), root);
+        fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(worktree_root(dir).await, Err(feature::Error::Storage));
+    }
+
+    #[tokio::test]
+    async fn version_two_feature_without_a_brief_remains_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(r#"PRAGMA user_version = 2;
+            INSERT INTO features (revision, state) VALUES (1,
+              '{"id":"e286e9b4-9a65-448c-ad64-49564c133c76","profile":"local/t3@0.1.16/codex/gpt-6.2-sol/medium",
+                "revision":1,"repository":"source","base":"abc","branch":"fixture","path":"checkout",
+                "phase":"Preparing","cancelled":false,"project":null,"binding":null}')"#)
+            .execute(&db.0).await.unwrap();
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let run = feature::Journal::current(&db).await.unwrap().unwrap();
+        assert_eq!(run.phase, feature::Phase::Preparing);
+        assert!(run.implementation.is_none());
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&db.0)
+            .await
+            .unwrap();
+        assert_eq!(version, 3);
+    }
+
     #[tokio::test]
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 3")
+        sqlx::query("PRAGMA user_version = 4")
             .execute(&db.0)
             .await
             .unwrap();
@@ -174,6 +316,6 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
     }
 }

@@ -1,13 +1,13 @@
 use crate::{
     discovery::{DiscoveryPanel, Report},
+    implementation::{self, ImplementationPanel},
     linked::{LinkedPanel, Targets},
     messages::Language,
-    smoke_test_heading,
+    profile_path,
 };
 use axiom_engine::clarification::{
     Clarification, Error, Journal, Phase, Profile, ProjectId, Run, valid_input,
 };
-use axiom_engine::linked::Target;
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::{LocalCli, T3};
 use dioxus::prelude::*;
@@ -63,20 +63,33 @@ enum Action {
     Answer(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkspaceView {
+    Clarification,
+    Implementation,
+    Linked,
+}
+
 async fn journal() -> Result<SqliteJournal, Error> {
-    let dir = std::env::var_os("AXIOM_DATA_DIR")
-        .map(Into::into)
-        .or_else(|| dirs::data_local_dir().map(|dir| dir.join("Axiom")))
-        .ok_or(Error::Storage)?;
+    let dir = profile_path().ok_or(Error::Storage)?;
     SqliteJournal::open(&dir).await
 }
 
-fn launcher(discovery: Report) -> Option<LocalCli> {
+pub(crate) fn launcher(discovery: Report) -> Option<LocalCli> {
     discovery.read().as_ref()?.as_ref().ok()?.1.clone()
 }
 
-fn begin(mut view: Signal<View>, targets: Signal<Targets>, discovery: Report, action: Action) {
+fn begin(
+    mut view: Signal<View>,
+    selected: Signal<WorkspaceView>,
+    targets: Signal<Targets>,
+    discovery: Report,
+    action: Action,
+) {
     // Recheck the live target even for queued events from the local editor.
+    if *selected.peek() != WorkspaceView::Clarification {
+        return;
+    }
     let Some(cli) = targets.peek().target.local_adapter(|| launcher(discovery)) else {
         return;
     };
@@ -158,46 +171,95 @@ async fn drive(
     Err(Error::Timeout)
 }
 
+// A discovery result received in another tab needs one local inspection
+// on return. Ordinary navigation must preserve unsent answers.
+#[derive(Default)]
+struct Hydration {
+    pending: bool,
+}
+
+impl Hydration {
+    fn on_discovery(&mut self, selected: WorkspaceView) -> bool {
+        self.pending = true;
+        self.on_entry(selected)
+    }
+
+    fn on_entry(&mut self, selected: WorkspaceView) -> bool {
+        selected == WorkspaceView::Clarification && std::mem::take(&mut self.pending)
+    }
+}
+
 #[component]
 pub fn Canvas(language: Language) -> Element {
     let discovery = use_resource(|| async { T3.local().await });
     let view = use_signal(View::default);
+    let mut selected = use_signal(|| WorkspaceView::Clarification);
     let mut targets = use_signal(Targets::default);
+    let mut implementation = use_signal(implementation::View::default);
+    let implementation_draft = use_signal(implementation::Draft::default);
     let mut project = use_signal(String::new);
     let mut brief = use_signal(String::new);
     let mut answer = use_signal(AnswerDraft::default);
     let mut inspect = move || {
         answer.write().reset();
-        begin(view, targets, discovery, Action::Inspect);
+        begin(view, selected, targets, discovery, Action::Inspect);
     };
+    let mut hydration = use_signal(Hydration::default);
     use_effect(move || {
-        if discovery.read().is_some() {
+        if discovery.read().is_some() && hydration.write().on_discovery(*selected.peek()) {
             inspect();
         }
     });
     let data = view.read();
     let labels = language.messages();
-    let local = targets.read().target == Target::Local;
     let run = data.run.as_ref();
     let phase = run.map(|run| run.phase);
+    let current = selected();
+    let locked = data.busy || implementation.read().busy();
+    let mut select = move |next: WorkspaceView| {
+        if *selected.peek() == next
+            || view.peek().busy
+            || implementation.peek().busy()
+            || (next == WorkspaceView::Linked && discovery.peek().is_none())
+        {
+            return;
+        }
+        if *selected.peek() == WorkspaceView::Clarification {
+            answer.write().detach();
+        }
+        if next == WorkspaceView::Implementation {
+            implementation.write().require_observation();
+        }
+        targets.write().show_linked(next == WorkspaceView::Linked);
+        selected.set(next);
+        if hydration.write().on_entry(next) {
+            inspect();
+        }
+    };
+    let implement = language.implementation_messages().tab;
     let tabs = rsx! {
         nav {
-            button { id: "local", aria_pressed: local, onclick: move |_| targets.set(Targets::default()),
+            button { id: "local", aria_pressed: current == WorkspaceView::Clarification,
+                disabled: locked, onclick: move |_| select(WorkspaceView::Clarification),
                 "{labels.local_project}"
             }
-            button { id: "linked", aria_pressed: !local,
-                disabled: data.busy || discovery.read().is_none(),
-                onclick: move |_| {
-                    if targets.peek().target == Target::Local && !view.peek().busy {
-                        answer.write().detach();
-                        targets.set(Targets::linked());
-                    }
-                },
+            button { id: "implementation", aria_pressed: current == WorkspaceView::Implementation,
+                disabled: locked, onclick: move |_| select(WorkspaceView::Implementation),
+                "{implement}"
+            }
+            button { id: "linked", aria_pressed: current == WorkspaceView::Linked,
+                disabled: locked || discovery.read().is_none(), onclick: move |_| select(WorkspaceView::Linked),
                 "{labels.linked}"
             }
         }
     };
-    if !local {
+    if current == WorkspaceView::Implementation {
+        return rsx! {
+            {tabs}
+            ImplementationPanel { language, selected, discovery, state: implementation, draft: implementation_draft }
+        };
+    }
+    if current == WorkspaceView::Linked {
         return rsx! {
             {tabs}
             if let Some(run) = run {
@@ -250,7 +312,7 @@ pub fn Canvas(language: Language) -> Element {
                 }
             }
             div { class: "inspector",
-                h1 { onmounted: smoke_test_heading, "{labels.decision}" }
+                h1 { "{labels.decision}" }
                 span { "Codex · {model} · {labels.effort}" }
                 div { role: "status", id: "status",
                     if let Some(phase) = phase { strong { "{language.phase(phase)}" } }
@@ -272,7 +334,7 @@ pub fn Canvas(language: Language) -> Element {
                                 if generation == answer.peek().generation {
                                     let text = answer.peek().for_revision(revision).to_owned();
                                     answer.write().reset();
-                                    begin(view, targets, discovery, Action::Answer(text));
+                                    begin(view, selected, targets, discovery, Action::Answer(text));
                                 }
                             },
                             "{labels.send}"
@@ -290,7 +352,7 @@ pub fn Canvas(language: Language) -> Element {
                     button { class: "primary", id: "start",
                         disabled: disabled || ProjectId::parse(&project()).is_err() || !valid_input(&brief()),
                         onclick: move |_| {
-                            begin(view, targets, discovery, Action::Start(project(), brief()));
+                            begin(view, selected, targets, discovery, Action::Start(project(), brief()));
                         },
                         "{labels.start}"
                     }
@@ -310,6 +372,19 @@ pub fn Canvas(language: Language) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_while_implementing_hydrates_local_once_on_return() {
+        use WorkspaceView::*;
+        let mut hydration = Hydration::default();
+        assert!(!hydration.on_discovery(Implementation));
+        assert!(!hydration.on_entry(Linked));
+        assert!(hydration.on_entry(Clarification));
+        assert!(!hydration.on_entry(Implementation));
+        assert!(!hydration.on_entry(Clarification));
+        assert!(hydration.on_discovery(Clarification));
+        assert!(!hydration.on_entry(Clarification));
+    }
 
     #[test]
     fn leaving_the_local_editor_preserves_only_the_current_revision() {

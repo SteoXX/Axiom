@@ -1,6 +1,7 @@
 use axiom_engine::{
     clarification::{Error as ProviderError, Profile, ProjectId, ThreadId, TurnId},
     feature::*,
+    implementation::{Request, Stage, inspect_local},
 };
 use axiom_infrastructure::{Git, SqliteJournal};
 use std::{
@@ -127,7 +128,14 @@ impl FeatureThreads for &Fake {
     }
 
     async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, ProviderError> {
-        assert_eq!(brief, "synthetic request");
+        if let Some(task) = &run.implementation {
+            assert!(brief.contains(&task.request.brief));
+            assert!(brief.contains(&task.request.criteria));
+            assert!(!brief.contains(&task.request.command));
+            fs::write(run.path.join("feature.txt"), "implementation").unwrap();
+        } else {
+            assert_eq!(brief, "synthetic request");
+        }
         assert_eq!(run.phase, Phase::Launching);
         assert_eq!(run.project, Some(project()));
         assert_eq!(git(&run.path, &["rev-parse", "HEAD"]), run.base);
@@ -588,4 +596,213 @@ async fn collision_before_creation_keeps_foreign_path_and_allows_a_fresh_request
     assert_ne!(first.id, next.id);
     assert_eq!(fs::read(first.path.join("user")).unwrap(), b"keep");
     assert_eq!(fake.launches.get(), 1);
+}
+
+fn request(script: &str) -> Request {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    Request {
+        brief: "Add a file".into(),
+        criteria: "Contains implementation".into(),
+        command: format!("{python} -c \"{script}\""),
+    }
+}
+
+#[tokio::test]
+async fn only_current_independent_test_evidence_survives_restart_as_passed() {
+    for (script, stage, exit) in [
+        ("print('verified')", Stage::Passed, 0),
+        ("print('failed'); exit(3)", Stage::Failed, 3),
+        ("open('feature.txt','w').write('edited')", Stage::Stale, 0),
+    ] {
+        let repo = Repo::new();
+        let fake = Fake::default();
+        let engine = repo.feature(&fake).await;
+        let worker = engine
+            .implement(0, &repo.main, &repo.root, request(script))
+            .await
+            .unwrap();
+        assert_eq!(worker.implementation.as_ref().unwrap().stage, Stage::Worker);
+        let done = engine.verify_candidate(worker.revision).await.unwrap();
+        let result = done.implementation.as_ref().unwrap();
+        assert_eq!(result.stage, stage);
+        assert_eq!(result.evidence.as_ref().unwrap().exit, Some(exit));
+        let candidate = result.candidate.as_ref().unwrap();
+        assert_eq!(
+            candidate.sha.as_str(),
+            git(&done.path, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(candidate.files, ["feature.txt"]);
+        assert!(candidate.diff.contains("+implementation"));
+        engine.journal.close().await;
+        let engine = repo.feature(&fake).await;
+        let restored = inspect_local(&engine.journal, &Git).await.unwrap().unwrap();
+        assert_eq!(restored, done);
+        assert_eq!(
+            engine.verify_candidate(done.revision).await,
+            Err(Error::Busy)
+        );
+        if stage == Stage::Passed {
+            fs::write(done.path.join("other"), "new").unwrap();
+            let changed = inspect_local(&engine.journal, &Git).await.unwrap().unwrap();
+            assert_eq!(changed.implementation.unwrap().stage, Stage::Stale);
+            fs::remove_file(done.path.join("other")).unwrap();
+            let again = inspect_local(&engine.journal, &Git).await.unwrap().unwrap();
+            assert_eq!(again.implementation.unwrap().stage, Stage::Stale);
+        }
+        assert_eq!(fake.launches.get(), 1);
+        assert!(!repo.main.join("feature.txt").exists());
+    }
+}
+
+#[tokio::test]
+async fn missing_command_or_unavailable_executable_cannot_pass() {
+    let repo = Repo::new();
+    let fake = Fake::default();
+    let engine = repo.feature(&fake).await;
+    let mut input = request("");
+    input.command.clear();
+    assert_eq!(
+        engine
+            .implement(0, &repo.main, &repo.root, input.clone())
+            .await,
+        Err(Error::InvalidInput)
+    );
+    assert_eq!(fake.launches.get(), 0);
+    input.command = "axiom-missing-executable-9d8db".into();
+    let run = engine
+        .implement(0, &repo.main, &repo.root, input)
+        .await
+        .unwrap();
+    assert_eq!(
+        engine.verify_candidate(run.revision).await,
+        Err(Error::TestUnavailable)
+    );
+    let state = inspect_local(&engine.journal, &Git)
+        .await
+        .unwrap()
+        .unwrap()
+        .implementation
+        .unwrap();
+    assert_eq!(state.stage, Stage::Failed);
+    assert!(state.evidence.is_none());
+}
+
+struct LostCheck(SqliteJournal, Stage);
+
+impl Journal for LostCheck {
+    async fn current(&self) -> Result<Option<Run>, Error> {
+        self.0.current().await
+    }
+    async fn append(&self, run: &Run) -> Result<(), Error> {
+        if run
+            .implementation
+            .as_ref()
+            .is_some_and(|task| task.stage == self.1)
+        {
+            return Err(Error::Storage);
+        }
+        self.0.append(run).await
+    }
+}
+
+#[tokio::test]
+async fn lost_commit_or_test_ack_never_replays_a_write_on_reopen() {
+    for lost in [Stage::Committed, Stage::Passed] {
+        let repo = Repo::new();
+        let fake = Fake::default();
+        let engine = Feature {
+            journal: LostCheck(repo.feature(&fake).await.journal, lost),
+            git: Git,
+            threads: &fake,
+        };
+        let run = engine
+            .implement(
+                0,
+                &repo.main,
+                &repo.root,
+                request("open('private','a').write('check')"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            engine.verify_candidate(run.revision).await,
+            Err(Error::Storage)
+        );
+        let head = git(&run.path, &["rev-parse", "HEAD"]);
+        assert_ne!(head, run.base);
+        engine.journal.0.close().await;
+        let engine = repo.feature(&fake).await;
+        let restored = inspect_local(&engine.journal, &Git).await.unwrap().unwrap();
+        assert_eq!(restored.binding, run.binding);
+        assert_eq!(
+            inspect_local(&engine.journal, &Git).await.unwrap(),
+            Some(restored.clone())
+        );
+        let task = restored.implementation.unwrap();
+        assert_eq!(task.candidate.unwrap().sha.as_str(), head);
+        assert!(task.evidence.is_none());
+        if lost == Stage::Committed {
+            assert_eq!(task.stage, Stage::Committed);
+            assert!(!run.check_path().join("private").exists());
+            engine.verify_candidate(restored.revision).await.unwrap();
+        } else {
+            assert_eq!(task.stage, Stage::Testing);
+            assert_eq!(
+                engine.verify_candidate(restored.revision).await,
+                Err(Error::Busy)
+            );
+        }
+        assert_eq!(
+            fs::read(run.check_path().join("private")).unwrap(),
+            b"check"
+        );
+        assert_eq!(fake.launches.get(), 1);
+        assert_eq!(git(&run.path, &["rev-parse", "HEAD"]), head);
+        if lost == Stage::Passed {
+            let abandoned = engine.cancel(restored.revision).await.unwrap();
+            assert!(abandoned.cancelled && abandoned.permits_replacement());
+            assert_eq!(
+                engine.cleanup(abandoned.revision).await,
+                Err(Error::Uncertain)
+            );
+            assert_eq!(
+                engine.verify_candidate(abandoned.revision).await,
+                Err(Error::Busy)
+            );
+            let fresh = engine
+                .implement(
+                    abandoned.revision,
+                    &repo.main,
+                    &repo.root,
+                    request("print(1)"),
+                )
+                .await
+                .unwrap();
+            assert_ne!(fresh.path, run.path);
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelled_worker_completion_does_not_authorize_a_commit_or_check() {
+    let repo = Repo::new();
+    let fake = Fake::default();
+    fake.running.set(true);
+    let engine = repo.feature(&fake).await;
+    let run = engine
+        .implement(0, &repo.main, &repo.root, request("print('unreachable')"))
+        .await
+        .unwrap();
+    let cancelled = engine.cancel(run.revision).await.unwrap();
+    assert!(!cancelled.permits_replacement());
+    fake.running.set(false);
+    let observed = engine.reconcile().await.unwrap();
+    assert!(observed.cancelled && observed.permits_replacement());
+    assert_eq!(
+        engine.verify_candidate(observed.revision).await,
+        Err(Error::Busy)
+    );
+    assert_eq!(git(&run.path, &["rev-parse", "HEAD"]), run.base);
+    assert!(!run.check_path().exists());
+    assert!(run.path.join("feature.txt").exists());
 }

@@ -7,5 +7,6 @@
 | [003 · Evidence and bounded repairs](003-evidence.md) | Accepted |
 | [004 · Persist clarification intent before invoking T3](004-clarification-journal.md) | Proposed |
 | [005 · One Git worktree per local feature](005-local-feature-worktree.md) | Proposed |
+| [006 · Record the authorized implementation and its independent check](006-implementation-evidence.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.

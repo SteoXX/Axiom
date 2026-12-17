@@ -99,3 +99,11 @@ Use temporary Git repositories, a controllable clock, scoped synthetic provider 
 - M12 covers Ubuntu x64, Windows 11 x64 and macOS arm64 with native builds, launch, clean installation, upgrade and removal. macOS Intel is optional pending evidence. Record OS, architecture, toolchain, package, signing status, checksums and screenshots.
 
 Use artifacts without personal data, raw conversations or credentials. Record failed trials as well as successes. See the [benchmark protocol](BENCHMARKS.md).
+
+## Desktop implementation checks
+
+Run `cargo test --locked -p axiom-infrastructure --test feature --test candidate`. The real Git and SQLite fixtures use a synthetic worker. A missing command blocks the request. A missing binary, nonzero exit, timeout or a modified checkout never passes. The interruption tests lose each acknowledgement separately and compare the candidate and test side effects after two inspections.
+
+Follow the [implementation workflow](WORKFLOWS.md#one-local-implementation) for live qualification. Use a disposable repository with existing behavior, a request to change it, regression tests and an independent external foreground checker. Save the original repository status and SHA. Start from the desktop and verify a single worker, a direct child of the original base, the changed files, a readable patch and the independent command's exit, duration and output. Reopen with the same profile. Check the same thread, SHA and result, count launches and test effects, then edit a tracked file in the disposable checkout. Expect the previous result to become stale. Never publish a profile, real thread reference, machine path or raw conversation.
+
+The [English implementation form](images/implementation-en.png) at 1,450 px and [Italian compact layout](images/implementation-it.png) at 590 px use synthetic input in the Linux WebView. Tab moved through the repository, request, criteria and command in order. Switching languages and narrowing the window preserved the draft.
