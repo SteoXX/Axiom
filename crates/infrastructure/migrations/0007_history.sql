@@ -19,6 +19,8 @@ CREATE INDEX preference_scope ON preferences(scope, owner, revision);
 
 -- Retain historical owners even when their catalog registration is removed.
 -- Null owner identifies work with no proven local project association.
+-- request_id is the index key. A conflicting pre-v7 intent gets a
+-- run-qualified key. The public RequestId always comes from intent.
 CREATE TABLE requests (
     request_id TEXT PRIMARY KEY,
     project_id TEXT,

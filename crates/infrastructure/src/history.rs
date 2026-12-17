@@ -65,17 +65,18 @@ pub(super) async fn record(
     legacy_date: Option<&str>,
 ) -> Result<(), Error> {
     let run = event.run.to_string();
-    let request = event.request.id.to_string();
+    let mut request = event.request.id.to_string();
     let intent = encode(&event.request)?;
-    let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT request_id,intent FROM runs JOIN requests USING(request_id) WHERE run_id=?",
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT intent FROM runs JOIN requests USING(request_id) WHERE run_id=?",
     )
     .bind(&run)
     .fetch_optional(&mut *db)
     .await
     .map_err(storage)?;
-    if let Some((previous, original)) = existing {
-        if previous != request || original != intent {
+    if let Some(original) = existing {
+        // The serialized intent includes the original typed RequestId.
+        if original != intent {
             return Err(Error::Stale);
         }
     } else {
@@ -87,11 +88,19 @@ pub(super) async fn record(
                 .fetch_optional(&mut *db)
                 .await
                 .map_err(storage)?;
-        if let Some((prior_owner, original)) = previous {
-            if prior_owner != project_id || original != intent {
+        let conflict = previous.as_ref().is_some_and(|(prior_owner, original)| {
+            prior_owner != &project_id || original != &intent
+        });
+        if conflict {
+            if legacy_date.is_none() {
                 return Err(Error::Stale);
             }
-        } else {
+            // Before v7 the caller could reuse one RequestId for different
+            // intents. Disambiguate only the index key. Both the workflow
+            // journal and the history projection keep the original ID.
+            request = format!("legacy/{request}/{run}");
+        }
+        if previous.is_none() || conflict {
             sqlx::query("INSERT INTO requests(request_id,project_id,intent) VALUES(?,?,?)")
                 .bind(&request)
                 .bind(project_id)

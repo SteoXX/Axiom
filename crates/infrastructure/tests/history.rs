@@ -263,6 +263,18 @@ async fn real_v6_upgrade_preserves_unfinished_work_without_inventing_ownership_o
         .execute(&pool)
         .await
         .unwrap();
+    // v6 keyed operations by run, without enforcing global request identity.
+    let mut other = plan(ProjectId::parse("fee319af-5f2d-4c8a-8d15-fb79c06ee717").unwrap());
+    other.input.request = pending.input.request;
+    other.input.brief = "A different request on a second project".into();
+    sqlx::query("INSERT INTO planning(project_id,run_id,sequence,plan_id,state) VALUES(?,?,1,?,?)")
+        .bind(other.input.project.to_string())
+        .bind(other.input.run.to_string())
+        .bind(other.id.to_string())
+        .bind(serde_json::to_string(&other).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA user_version=6")
         .execute(&pool)
         .await
@@ -277,7 +289,24 @@ async fn real_v6_upgrade_preserves_unfinished_work_without_inventing_ownership_o
         clarification::Journal::current(&db).await.unwrap(),
         Some(clarification.clone())
     );
-    assert_eq!(db.catalog().await.unwrap().active.len(), 2);
+    assert_eq!(db.catalog().await.unwrap().active.len(), 3);
+    assert_eq!(
+        db.generation(other.input.run).await.unwrap(),
+        Some(other.clone())
+    );
+    let imported = db.history(other.input.project).await.unwrap();
+    assert_eq!(imported.entries.len(), 1);
+    assert_eq!(imported.entries[0].request.id, pending.input.request);
+    assert_eq!(
+        imported.entries[0].request.brief.as_ref(),
+        Some(&other.input.brief)
+    );
+    other.sequence += 1;
+    other.state = State::Failed;
+    db.append(&other).await.unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir).await.unwrap();
+    assert_eq!(db.generation(other.input.run).await.unwrap(), Some(other));
     assert_eq!(
         db.run_settings(clarification.id.try_into().unwrap())
             .await

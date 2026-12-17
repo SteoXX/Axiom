@@ -196,6 +196,26 @@ fn option<T: Copy>(values: &[T], value: &str) -> Option<T> {
 }
 
 #[component]
+pub(crate) fn RecordedSettings(language: Language, run: RunId) -> Element {
+    let saved = use_resource(move || async move { journal().await?.run_settings(run).await });
+    let text = language.history();
+    rsx! {
+        details {
+            summary { "{text.settings}" }
+            match saved.read().as_ref() {
+                None => rsx! { small { "{language.catalog().loading}" } },
+                Some(Ok(None)) => rsx! { small { "{text.legacy}" } },
+                Some(Ok(Some(values))) => rsx! {
+                    small { "{text.policy} {values.revision}" }
+                    Effective { language, settings: values.clone() }
+                },
+                Some(Err(error)) => rsx! { small { role: "alert", "{language.history_error(*error)}" } },
+            }
+        }
+    }
+}
+
+#[component]
 fn Effective(language: Language, settings: EffectiveSettings) -> Element {
     rsx! {
         dl { class: "effective",

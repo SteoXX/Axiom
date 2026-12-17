@@ -10,13 +10,13 @@ use axiom_engine::{
 };
 use sqlx::SqliteConnection;
 
-fn binding(scope: Scope, project: Option<ProjectId>) -> (&'static str, String) {
-    match scope {
+fn binding(scope: Scope, project: Option<ProjectId>) -> Option<(&'static str, String)> {
+    Some(match scope {
         Scope::User => ("user", String::new()),
         Scope::Ceilings => ("ceilings", String::new()),
-        Scope::Project => ("project", project.unwrap().to_string()),
-        Scope::NextRun => ("next", project.unwrap().to_string()),
-    }
+        Scope::Project => ("project", project?.to_string()),
+        Scope::NextRun => ("next", project?.to_string()),
+    })
 }
 
 pub(super) async fn read(
@@ -31,10 +31,9 @@ pub(super) async fn read(
         ..Settings::default()
     };
     for scope in [Scope::User, Scope::Ceilings, Scope::Project, Scope::NextRun] {
-        if project.is_none() && matches!(scope, Scope::Project | Scope::NextRun) {
+        let Some((scope_name, owner)) = binding(scope, project) else {
             continue;
-        }
-        let (scope_name, owner) = binding(scope, project);
+        };
         let value: Option<String> = sqlx::query_scalar(
             "SELECT overrides FROM preferences WHERE scope=? AND owner=? ORDER BY revision DESC LIMIT 1"
         ).bind(scope_name).bind(owner).fetch_optional(&mut *db).await.map_err(storage)?;
@@ -51,7 +50,7 @@ async fn write(
     scope: Scope,
     patch: &Overrides,
 ) -> Result<(), Error> {
-    let (scope, owner) = binding(scope, Some(project));
+    let (scope, owner) = binding(scope, Some(project)).ok_or(Error::Missing)?;
     sqlx::query("INSERT INTO preferences(scope,owner,overrides) VALUES(?,?,?)")
         .bind(scope)
         .bind(owner)

@@ -56,7 +56,7 @@ impl Language {
             reset: self.translated("Clear overrides", "Rimuovi eccezioni"),
             saved: self.translated("Saved", "Salvato"),
             invalid: self.translated("Enter whole numbers from 0 to 65535.", "Inserisci numeri interi da 0 a 65535."),
-            guardrails: self.translated("Paid fallback is off. Publishing still requires an authorized destination. Saving settings starts no work.", "Il passaggio a servizi a pagamento è disattivato. La pubblicazione richiede una destinazione autorizzata. Salvare non avvia attività."),
+            guardrails: self.translated("Application policy · Paid fallback is off. Publishing requires an authorized destination. Saving settings starts no work.", "Regole applicative · Il passaggio a servizi a pagamento è disattivato. La pubblicazione richiede una destinazione autorizzata. Salvare non avvia attività."),
             evidence: self.translated("Recorded evidence", "Verifiche registrate"),
             passed: self.translated("Passed at this revision", "Superata su questa revisione"),
             unverified: self.translated("No valid pass at this revision", "Nessuna verifica valida su questa revisione"),

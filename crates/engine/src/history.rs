@@ -121,7 +121,7 @@ impl Event {
             status: match run.phase {
                 Waiting => Status::Waiting,
                 Completed => Status::Finished,
-                Rejected | InvalidReply | Interrupted | Failed => Status::Failed,
+                phase if phase.terminal() => Status::Failed,
                 _ => Status::Active,
             },
             evidence: None,

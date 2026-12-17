@@ -316,6 +316,9 @@ pub fn Canvas(language: Language, count: Signal<usize>) -> Element {
                 span { "{labels.local_project}" }
                 if let Some(run) = run {
                     code { "{run.project}" }
+                    if let Ok(id) = axiom_engine::ids::RunId::try_from(run.id) {
+                        crate::history::RecordedSettings { key: "{id}", language, run: id }
+                    }
                     if run.phase != Phase::Rejected { span { "Thread" } }
                     if let Some(thread) = run.thread {
                         code { id: "thread", "{thread}" }
