@@ -38,8 +38,39 @@ impl TestCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct CommitId(String);
+
+impl TryFrom<String> for CommitId {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if matches!(value.len(), 40 | 64)
+            && value.bytes().all(|c| c.is_ascii_hexdigit())
+            && value.bytes().any(|c| c != b'0')
+        {
+            Ok(Self(value))
+        } else {
+            Err("invalid full commit ID")
+        }
+    }
+}
+
+impl CommitId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for CommitId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
-    pub sha: String,
+    pub sha: CommitId,
     pub files: Vec<String>,
     pub diff: String,
 }
@@ -75,7 +106,7 @@ pub struct Implementation {
 pub trait CandidateOps {
     fn commit(&self, run: &Run) -> impl Future<Output = Result<Candidate, Error>>;
     fn inspect(&self, run: &Run) -> impl Future<Output = Result<Candidate, Error>>;
-    fn check_copy(&self, run: &Run, sha: &str) -> impl Future<Output = Result<(), Error>>;
+    fn check_copy(&self, run: &Run, sha: &CommitId) -> impl Future<Output = Result<(), Error>>;
     fn test(
         &self,
         run: &Run,
@@ -239,6 +270,15 @@ impl<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads> Feature<J, G, P
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_full_object_ids_identify_a_candidate() {
+        for invalid in ["main".into(), "a".repeat(7), "0".repeat(40), "x".repeat(64)] {
+            assert!(CommitId::try_from(invalid).is_err());
+        }
+        for width in [40, 64] {
+            assert!(CommitId::try_from("b".repeat(width)).is_ok());
+        }
+    }
     #[test]
     fn accept_explicit_argv_and_reject_missing_or_ambiguous_commands() {
         let command =

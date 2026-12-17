@@ -273,10 +273,7 @@ async fn execute(
     let revision = state.peek().run.as_ref().map_or(0, |run| run.revision);
     let run = match action {
         Action::Start(repository, request) => {
-            let root = profile.join("worktrees");
-            tokio::fs::create_dir_all(&root)
-                .await
-                .map_err(|_| Error::Storage)?;
+            let root = axiom_infrastructure::worktree_root(profile).await?;
             let run = engine
                 .implement(revision, &repository, &root, request)
                 .await?;
@@ -660,7 +657,7 @@ mod tests {
             },
             stage,
             candidate: Some(Candidate {
-                sha: "candidate".to_owned(),
+                sha: "a".repeat(40).try_into().unwrap(),
                 files: vec!["file".to_owned()],
                 diff: "diff".to_owned(),
             }),

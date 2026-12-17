@@ -5,7 +5,7 @@ use crate::git::{
 };
 use axiom_engine::{
     feature::{Error, Run, Worktrees},
-    implementation::{Candidate, CandidateOps, Evidence, TestCommand},
+    implementation::{Candidate, CandidateOps, CommitId, Evidence, TestCommand},
 };
 use std::{path::Path, time::Duration};
 use tokio::{
@@ -79,7 +79,11 @@ async fn changes(run: &Run, sha: String) -> Result<Candidate, Error> {
         return Err(Error::InvalidCandidate);
     }
     let diff = String::from_utf8(bytes).map_err(|_| Error::InvalidCandidate)?;
-    Ok(Candidate { sha, files, diff })
+    Ok(Candidate {
+        sha: sha.try_into().map_err(|_| Error::InvalidCandidate)?,
+        files,
+        diff,
+    })
 }
 
 async fn prepare_copy(run: &Run, sha: &str) -> Result<(), Error> {
@@ -164,8 +168,8 @@ async fn validate_copy(run: &Run, sha: &str, pristine: bool) -> Result<(), Error
 }
 
 impl CandidateOps for Git {
-    async fn check_copy(&self, run: &Run, sha: &str) -> Result<(), Error> {
-        validate_copy(run, sha, false).await
+    async fn check_copy(&self, run: &Run, sha: &CommitId) -> Result<(), Error> {
+        validate_copy(run, sha.as_str(), false).await
     }
 
     async fn commit(&self, run: &Run) -> Result<Candidate, Error> {
@@ -211,7 +215,7 @@ impl CandidateOps for Git {
         )
         .await?;
         let candidate = self.inspect(run).await.map_err(|_| Error::Uncertain)?;
-        if candidate.sha != sha {
+        if candidate.sha.as_str() != sha {
             return Err(Error::Uncertain);
         }
         Ok(candidate)
@@ -248,7 +252,7 @@ impl CandidateOps for Git {
         {
             return Err(Error::Dirty);
         }
-        if checked_head(run).await? != candidate.sha {
+        if checked_head(run).await? != candidate.sha.as_str() {
             return Err(Error::InvalidCandidate);
         }
         Ok(candidate)
@@ -263,7 +267,7 @@ impl CandidateOps for Git {
         {
             return Err(Error::InvalidCandidate);
         }
-        prepare_copy(run, &current.sha).await?;
+        prepare_copy(run, current.sha.as_str()).await?;
         let directory = run.check_path();
         let program = executable(&directory, &command.program)
             .await

@@ -627,7 +627,10 @@ async fn only_current_independent_test_evidence_survives_restart_as_passed() {
         assert_eq!(result.stage, stage);
         assert_eq!(result.evidence.as_ref().unwrap().exit, Some(exit));
         let candidate = result.candidate.as_ref().unwrap();
-        assert_eq!(candidate.sha, git(&done.path, &["rev-parse", "HEAD"]));
+        assert_eq!(
+            candidate.sha.as_str(),
+            git(&done.path, &["rev-parse", "HEAD"])
+        );
         assert_eq!(candidate.files, ["feature.txt"]);
         assert!(candidate.diff.contains("+implementation"));
         engine.journal.close().await;
@@ -736,7 +739,7 @@ async fn lost_commit_or_test_ack_never_replays_a_write_on_reopen() {
             Some(restored.clone())
         );
         let task = restored.implementation.unwrap();
-        assert_eq!(task.candidate.unwrap().sha, head);
+        assert_eq!(task.candidate.unwrap().sha.as_str(), head);
         assert!(task.evidence.is_none());
         if lost == Stage::Committed {
             assert_eq!(task.stage, Stage::Committed);

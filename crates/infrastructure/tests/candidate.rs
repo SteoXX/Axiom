@@ -112,7 +112,10 @@ async fn recover_commit_from_interrupted_journal_without_rewriting_source_or_can
     assert_eq!(candidate.files, ["nuova città", "tracked"]);
     assert!(candidate.diff.contains("-before\n+after"));
     assert!(candidate.diff.contains("+new"));
-    assert_eq!(git(&run.path, &["rev-parse", "HEAD"]), candidate.sha);
+    assert_eq!(
+        git(&run.path, &["rev-parse", "HEAD"]),
+        candidate.sha.as_str()
+    );
     assert_eq!(git(&run.path, &["rev-parse", "HEAD^"]), run.base);
     assert_eq!(git(&run.path, &["log", "-1", "--format=%an"]), "Test User");
     assert!(git(&run.path, &["status", "--porcelain"]).is_empty());
@@ -288,7 +291,7 @@ async fn ignored_worker_input_cannot_supply_a_missing_dependency_in_the_check_co
     assert!(result.output.contains("FileNotFoundError"));
     assert_eq!(
         git(&result.directory, &["rev-parse", "HEAD"]),
-        candidate.sha
+        candidate.sha.as_str()
     );
     assert!(git(&result.directory, &["remote"]).is_empty());
     assert_eq!(

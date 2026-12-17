@@ -40,6 +40,34 @@ async fn private_database(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Older profiles may be traversable. Protect both checkouts without
+/// changing permissions on any directory supplied by the caller.
+pub async fn worktree_root(profile: &Path) -> Result<std::path::PathBuf, feature::Error> {
+    let root = profile.join("worktrees");
+    let mut builder = tokio::fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    if let Err(e) = builder.create(&root).await
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(feature::Error::Storage);
+    }
+    let metadata = tokio::fs::symlink_metadata(&root)
+        .await
+        .map_err(|_| feature::Error::Storage)?;
+    if !metadata.is_dir() {
+        return Err(feature::Error::Storage);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(feature::Error::Storage);
+        }
+    }
+    Ok(root)
+}
+
 #[derive(Clone)]
 pub struct SqliteJournal(SqlitePool);
 
@@ -226,6 +254,27 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         SqliteJournal::open(&profile).await.unwrap().close().await;
         assert_eq!(mode(&file), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn older_profile_protects_checkout_contents_without_changing_parent() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let root = worktree_root(dir).await.unwrap();
+        assert_eq!(
+            fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(worktree_root(dir).await.unwrap(), root);
+        fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(worktree_root(dir).await, Err(feature::Error::Storage));
     }
 
     #[tokio::test]
