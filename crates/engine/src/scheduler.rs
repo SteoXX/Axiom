@@ -46,11 +46,23 @@ impl Requirements {
     }
 }
 
+/// Opaque identity of the qualified provider process. Only a fresh start
+/// needs it. Inspection always follows the durable thread and turn instead.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PoolIdentity(pub String);
+
+impl std::fmt::Debug for PoolIdentity {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("PoolIdentity(..)")
+    }
+}
+
 /// One local T3 pool. Capacity includes existing Axiom turns, not free slots.
 /// A provider that cannot bound delegation must leave controlled false.
 #[derive(Clone, Debug, Default)]
 pub struct Provider {
     pub capacity: u16,
+    pub instance: Option<PoolIdentity>,
     pub capabilities: BTreeSet<Capability>,
     pub permitted: bool,
     pub paid_usage_allowed_or_unused: bool,
@@ -64,6 +76,7 @@ impl Provider {
         use Capability::*;
         Self {
             capacity,
+            instance: None,
             capabilities: [Read, Write, Check].into(),
             permitted: true,
             paid_usage_allowed_or_unused: true,
@@ -148,9 +161,14 @@ pub struct Launch {
     // This is deliberately absent from the durable lease. Reopening or
     // inspecting an operation cannot reconstitute the original start grant.
     start: Option<OperationId>,
+    instance: Option<PoolIdentity>,
 }
 
 impl Launch {
+    pub fn instance(&self) -> Option<&PoolIdentity> {
+        self.instance.as_ref()
+    }
+
     pub fn may_start(&self) -> bool {
         self.start == Some(self.lease.operation)
     }
@@ -655,6 +673,7 @@ impl Schedule {
             task: task.clone(),
             lease,
             start: None,
+            instance: None,
             requirements: t.requirements.clone(),
         })
     }
@@ -684,6 +703,7 @@ impl Schedule {
             self.advance()?;
             let mut launch = self.launch(g, &self.tasks[i], lease)?;
             launch.start = Some(lease.operation);
+            launch.instance = provider.instance.clone();
             return Ok(Some(launch));
         }
         Ok(None)

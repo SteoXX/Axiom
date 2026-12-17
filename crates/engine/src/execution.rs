@@ -9,6 +9,12 @@ use crate::{
 };
 use std::path::Path;
 
+/// A scheduled adapter binds every start to the pool that supplied the
+/// grant. An ordinary local feature adapter has no such launch authority.
+pub trait WorkerThreads: FeatureThreads {
+    fn for_grant(self, launch: &Launch) -> Self;
+}
+
 /// One checked writer. A graph with prerequisites needs an integration adapter.
 pub fn local_writer(g: &Generation) -> Option<(&Task, &Registration)> {
     let [task] = g.plan()?.tasks.as_slice() else {

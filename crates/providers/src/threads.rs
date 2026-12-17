@@ -4,6 +4,7 @@ use axiom_engine::{
     clarification::{
         Error, LocalThreads, Observation, Profile, ProjectId, Run, Status, ThreadId, TurnId,
     },
+    feature::LaunchError,
     provider::{Discovery, DiscoveryError, Operation, Readiness},
 };
 use serde::Deserialize;
@@ -103,28 +104,47 @@ impl LocalCli {
         model: &str,
         effort: &str,
     ) -> Result<(ThreadId, TurnId), Error> {
-        let reply: Receipt = self
-            .call(
-                &[
-                    "thread",
-                    "start",
-                    &project.to_string(),
-                    "-",
-                    "--provider",
-                    "codex",
-                    "--model",
-                    model,
-                    "--option",
-                    effort,
-                    "--title",
-                    title,
-                    "--json",
-                ],
-                Some(prompt),
-            )
-            .await?;
+        self.start_turn_tracked(project, title, prompt, model, effort)
+            .await
+            .map_err(|failure| match failure {
+                LaunchError::Unsent(error) | LaunchError::PossiblySent(error) => error,
+            })
+    }
+
+    async fn start_turn_tracked(
+        &self,
+        project: ProjectId,
+        title: &str,
+        prompt: cli::Input<'_>,
+        model: &str,
+        effort: &str,
+    ) -> Result<(ThreadId, TurnId), LaunchError> {
+        let args = [
+            "thread",
+            "start",
+            &project.to_string(),
+            "-",
+            "--provider",
+            "codex",
+            "--model",
+            model,
+            "--option",
+            effort,
+            "--title",
+            title,
+            "--json",
+        ];
+        let result = cli::execute_start(&self.0, &args, prompt).await;
+        let unsent = matches!(result, Err(cli::InvocationError::NotStarted(_)));
+        let reply: Receipt = Self::decode_reply(&args, result.map_err(cli::InvocationError::cause))
+            .await
+            .map_err(if unsent {
+                LaunchError::Unsent
+            } else {
+                LaunchError::PossiblySent
+            })?;
         if reply.project_id != Some(project) {
-            return Err(Error::Uncertain);
+            return Err(LaunchError::PossiblySent(Error::Uncertain));
         }
         Ok((reply.thread_id, reply.run_id))
     }
@@ -419,3 +439,72 @@ mod planning;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    async fn start(cli: &LocalCli, text: &str) -> Result<(ThreadId, TurnId), LaunchError> {
+        cli.start_turn_tracked(
+            ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap(),
+            "worker",
+            cli::Input::Standard(text),
+            Profile::MODEL,
+            "reasoningEffort=medium",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn invalid_path_and_oversized_input_are_unsent() {
+        let cli = LocalCli(PathBuf::from("relative"));
+        assert_eq!(
+            start(&cli, "brief").await,
+            Err(LaunchError::Unsent(Error::Unavailable))
+        );
+        assert_eq!(
+            start(&cli, &"x".repeat(cli::MAX_INPUT + 1)).await,
+            Err(LaunchError::Unsent(Error::Unexpected))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_failed_spawn_is_unsent_even_when_receipts_are_missing() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let cli = LocalCli(dir.path().join("t3"));
+        fs::write(
+            &cli.0,
+            "#!/bin/sh\ncat >/dev/null\necho started >> calls\ncat receipt\n",
+        )
+        .unwrap();
+        fs::set_permissions(&cli.0, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            start(&cli, "brief").await,
+            Err(LaunchError::Unsent(Error::Denied))
+        );
+        assert!(!dir.path().join("calls").exists());
+        fs::set_permissions(&cli.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let wrong_project = r#"{"projectId":"01111111-2222-4333-a444-555555555556","threadId":"mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28","runId":"turn"}"#;
+        for (receipt, cause) in [
+            ("", Error::Unexpected),
+            ("malformed", Error::Unexpected),
+            (&"x".repeat(65537), Error::Unexpected),
+            (wrong_project, Error::Uncertain),
+        ] {
+            fs::write(dir.path().join("receipt"), receipt).unwrap();
+            assert_eq!(
+                start(&cli, "brief").await,
+                Err(LaunchError::PossiblySent(cause))
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            4
+        );
+    }
+}

@@ -173,15 +173,14 @@ impl FeatureThreads for LocalCli {
     async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, LaunchError> {
         let project = run.project.ok_or(LaunchError::Unsent(Error::Stale))?;
         let (thread, turn) = self
-            .start_turn(
+            .start_turn_tracked(
                 project,
                 &title(run),
                 cli::Input::Standard(&prompt(run, brief)),
                 Profile::MODEL,
                 "reasoningEffort=medium",
             )
-            .await
-            .map_err(LaunchError::PossiblySent)?;
+            .await?;
         Ok(Binding {
             project,
             thread,
@@ -220,14 +219,44 @@ impl FeatureThreads for LocalCli {
     }
 }
 
+use axiom_engine::{
+    execution::WorkerThreads,
+    scheduler::{Launch, PoolIdentity},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorkerPool {
+    instance: PoolIdentity,
+    capacity: u16,
+}
+
 /// Only the dedicated, process-bound worker profile may start scheduled turns.
 /// Ordinary T3 profiles retain the M2 controls and can still be inspected.
 #[derive(Clone)]
-pub struct WorkerCli(pub(super) LocalCli);
+pub struct WorkerCli {
+    cli: LocalCli,
+    admitted: Option<WorkerPool>,
+}
 
 impl LocalCli {
     pub fn worker(&self) -> WorkerCli {
-        WorkerCli(self.clone())
+        WorkerCli {
+            cli: self.clone(),
+            admitted: None,
+        }
+    }
+}
+
+impl WorkerThreads for WorkerCli {
+    fn for_grant(mut self, launch: &Launch) -> Self {
+        self.admitted = launch
+            .instance()
+            .filter(|_| launch.may_start())
+            .map(|instance| WorkerPool {
+                capacity: launch.lease.provider_capacity,
+                instance: instance.clone(),
+            });
+        self
     }
 }
 
@@ -297,13 +326,13 @@ impl WorkerCli {
         }
     }
 
-    async fn qualified(&self) -> Result<u16, Error> {
+    async fn qualified(&self) -> Result<WorkerPool, Error> {
         if !cfg!(target_os = "linux") {
             return Err(Error::Unavailable);
         }
         let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
         let home = std::path::Path::new(&home);
-        let Ok(Reply::Success(policy)) = cli::execute(&self.0.0, &["policy", "show"], None).await
+        let Ok(Reply::Success(policy)) = cli::execute(&self.cli.0, &["policy", "show"], None).await
         else {
             return Err(Error::Unavailable);
         };
@@ -311,7 +340,28 @@ impl WorkerCli {
             return Err(Error::Unavailable);
         }
         local_defaults(home, &policy).await?;
-        worker_receipt(home, &policy).await
+        let capacity = worker_receipt(home, &policy).await?;
+        // The verified policy includes the running server PID and start time.
+        // Keep this opaque marker in the one-shot grant, never in SQLite.
+        Ok(WorkerPool {
+            instance: PoolIdentity(policy.trim_end().to_owned()),
+            capacity,
+        })
+    }
+
+    fn check_grant(&self, current: &WorkerPool) -> Result<(), Error> {
+        let expected = self.admitted.as_ref().ok_or(Error::ProjectAmbiguous)?;
+        if current.capacity != expected.capacity {
+            return Err(Error::Limit);
+        }
+        if current.instance != expected.instance {
+            return Err(Error::ProjectAmbiguous);
+        }
+        Ok(())
+    }
+
+    async fn require_grant(&self) -> Result<(), Error> {
+        self.check_grant(&self.qualified().await?)
     }
 
     /// The caller has separately authorized the approved plan, its commands
@@ -322,7 +372,10 @@ impl WorkerCli {
         use axiom_engine::scheduler::{Error as Admission, Provider};
         self.qualified()
             .await
-            .map(Provider::local)
+            .map(|pool| Provider {
+                instance: Some(pool.instance),
+                ..Provider::local(pool.capacity)
+            })
             .map_err(|e| match e {
                 Error::Unavailable if cfg!(target_os = "linux") => Admission::Offline,
                 _ => Admission::Profile,
@@ -332,28 +385,59 @@ impl WorkerCli {
 
 impl FeatureThreads for WorkerCli {
     async fn preflight(&self, run: &Run) -> Result<(), Error> {
-        self.qualified().await?;
-        self.0.preflight(run).await
+        self.require_grant().await?;
+        self.cli.preflight(run).await
     }
     async fn register(&self, run: &Run) -> Result<ProjectId, Error> {
-        self.0.register(run).await
+        self.cli.register(run).await
     }
     async fn before_launch(&self, run: &Run) -> Result<(), Error> {
-        self.0.before_launch(run).await?;
-        self.qualified().await.map(|_| ())
+        self.cli.before_launch(run).await?;
+        self.require_grant().await
     }
     async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, LaunchError> {
-        self.qualified().await.map_err(LaunchError::Unsent)?;
-        self.0.launch(run, brief).await
+        self.require_grant().await.map_err(LaunchError::Unsent)?;
+        self.cli.launch(run, brief).await
     }
     async fn find(&self, run: &Run) -> Result<Option<Binding>, Error> {
-        self.0.find(run).await
+        self.cli.find(run).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_worker_pool_cannot_spend_an_earlier_reservation() {
+        let first = WorkerPool {
+            instance: PoolIdentity("pid 4, started now".into()),
+            capacity: 2,
+        };
+        let mut cli = LocalCli("unused".into()).worker();
+        assert_eq!(cli.check_grant(&first), Err(Error::ProjectAmbiguous));
+        cli.admitted = Some(first.clone());
+        assert_eq!(cli.check_grant(&first), Ok(()));
+        let restarted = WorkerPool {
+            instance: PoolIdentity("pid 4, started later".into()),
+            capacity: 1,
+        };
+        assert_eq!(cli.check_grant(&restarted), Err(Error::Limit));
+        assert_eq!(
+            cli.check_grant(&WorkerPool {
+                capacity: 2,
+                ..restarted
+            }),
+            Err(Error::ProjectAmbiguous)
+        );
+        assert_eq!(
+            cli.check_grant(&WorkerPool {
+                capacity: 1,
+                ..first
+            }),
+            Err(Error::Limit)
+        );
+    }
 
     #[test]
     fn worker_receipt_expires_when_t3_restarts() {
@@ -467,12 +551,10 @@ mod tests {
                 Error::Unavailable | Error::ProjectAmbiguous
             ))
         ));
-        // Once the adapter enters thread start it no longer has proof that
-        // a generic CLI failure was a pre-dispatch failure.
-        assert!(matches!(
+        assert_eq!(
             cli.launch(&run, "brief").await,
-            Err(LaunchError::PossiblySent(_))
-        ));
+            Err(LaunchError::Unsent(Error::Unavailable))
+        );
     }
 
     #[test]

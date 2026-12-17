@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 pub(super) fn provider() -> Provider {
     Provider {
         capacity: 8,
+        instance: None,
         capabilities: [Capability::Read, Capability::Write, Capability::Check].into(),
         permitted: true,
         paid_usage_allowed_or_unused: true,

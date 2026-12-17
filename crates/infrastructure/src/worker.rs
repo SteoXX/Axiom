@@ -4,8 +4,8 @@ use crate::{Git, SqliteJournal, git};
 use axiom_engine::{
     catalog::Target,
     clarification::Error as ProviderError,
-    execution::{self, permitted_files},
-    feature::{Error, Feature, FeatureThreads, Journal, Phase, Run},
+    execution::{self, WorkerThreads, permitted_files},
+    feature::{Error, Feature, Journal, Phase, Run},
     ids::{RequestId, RunId},
     implementation::{Stage, candidate_is_current},
     planning::{Error as PlanError, Generation, Journal as PlanJournal, Task},
@@ -186,7 +186,7 @@ pub enum Step<'a> {
 pub async fn drive(
     db: &SqliteJournal,
     launch: &Launch,
-    threads: impl FeatureThreads,
+    threads: impl WorkerThreads,
     step: Step<'_>,
 ) -> Result<Observation, Error> {
     if matches!(step, Step::Start(_)) && !launch.may_start() {
@@ -204,9 +204,15 @@ pub async fn drive(
     if saved.generation != launch.generation
         || saved.task != launch.task
         || saved.requirements != launch.requirements
+        || saved.lease.provider_capacity != launch.lease.provider_capacity
+        || saved.lease.slots != launch.lease.slots
     {
         return Err(Error::Stale);
     }
+    let threads = match step {
+        Step::Start(_) => threads.for_grant(launch),
+        Step::Inspect => threads,
+    };
     let launch = &saved;
     let worker = Feature {
         journal: Attempt { db, launch },

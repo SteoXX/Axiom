@@ -99,6 +99,12 @@ impl Default for Threads {
     }
 }
 
+impl axiom_engine::execution::WorkerThreads for &Threads {
+    fn for_grant(self, _: &Launch) -> Self {
+        self
+    }
+}
+
 impl FeatureThreads for &Threads {
     async fn preflight(&self, _: &Run) -> Result<(), ProviderError> {
         self.preflight_error.map_or(Ok(()), Err)
@@ -650,4 +656,132 @@ async fn missing_base_before_commit_keeps_capacity_until_the_provider_stops() {
             .candidate
             .is_none()
     );
+}
+
+/// Exercise the production CLI adapter in a child test process, with its own
+/// disposable home and launcher. No mutation of the test runner environment.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stale_pool_grants_cannot_launch_on_the_restarted_server() {
+    use super::scheduler::{graph, project};
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "AXIOM_TEST_POOL_RESTART_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("synthetic-t3");
+        fs::create_dir(home.path().join("userdata")).unwrap();
+        fs::write(
+            &cli,
+            r#"#!/bin/sh
+case "$*" in
+  --version) echo 't3 v0.1.16';;
+  --help) printf 'SUBCOMMANDS\n  thread\n';;
+  'thread --help') printf 'SUBCOMMANDS\n  start\n  list\n  send\n  show\n';;
+  'thread '*" --help") printf 't3 thread %s [flags]\nFLAGS\n  --json\n  --project\n' "$2";;
+  'thread list --project 00000000-0000-0000-0000-000000000000 --json') echo '[]';;
+  'policy show') cat "$T3CODE_HOME/current";;
+  *) echo unexpected >> "$T3CODE_HOME/effects"; exit 1;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "review_tests::worker::stale_pool_grants_cannot_launch_on_the_restarted_server",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("AXIOM_T3_PATH", &cli)
+            .env("T3CODE_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(home.path().join("verified").is_file());
+        assert!(!home.path().join("effects").exists());
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("T3CODE_HOME").unwrap());
+    assert_eq!(
+        std::env::var_os("AXIOM_T3_PATH").unwrap(),
+        home.join("synthetic-t3")
+    );
+    let restart = |pid, slots| {
+        let policy = format!(
+            "No managed policy on this machine. Every setting belongs to the user.\n\nThe running server (pid {pid}, started now) runs without a policy, as installed."
+        );
+        fs::write(home.join("current"), &policy).unwrap();
+        fs::write(
+            home.join("axiom-worker-policy"),
+            format!("axiom-single-worker-v2\n{slots}\n{policy}\n"),
+        )
+        .unwrap();
+    };
+    restart(1, 2);
+    let worker = axiom_providers::T3
+        .local()
+        .await
+        .unwrap()
+        .1
+        .unwrap()
+        .worker();
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let b = project(dir.path(), db, "Other").await;
+    for pr in [&a, &b] {
+        let Target::Local(source) = &pr.repositories[0].registration.target else {
+            unreachable!()
+        };
+        git(source, &["commit", "--allow-empty", "-m", "base"]);
+        let g = graph(&p, pr, &request, &["src"]).await;
+        db.enqueue(RequestId::new(), &g, Default::default(), false)
+            .await
+            .unwrap();
+    }
+    let old = worker.pool().await.unwrap();
+    assert_eq!(old.capacity, 2);
+    restart(2, 1);
+    let grants = [
+        db.reserve(&old).await.unwrap().unwrap(),
+        db.reserve(&old).await.unwrap().unwrap(),
+    ];
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    let current = worker.pool().await.unwrap();
+    assert_eq!(current.capacity, 1);
+    for grant in &grants {
+        assert_eq!(grant.instance(), old.instance.as_ref());
+        assert_ne!(grant.instance(), current.instance.as_ref());
+        assert_eq!(
+            drive(db, grant, worker.clone(), Step::Start(&root)).await,
+            Err(feature::Error::Provider(ProviderError::Limit))
+        );
+        let snapshot = db
+            .schedule(grant.generation.input.run, &current)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.tasks[0].state, TaskState::Failed);
+        db.control(
+            RequestId::new(),
+            &snapshot,
+            Control::Retry(grant.task.id.clone()),
+        )
+        .await
+        .unwrap();
+    }
+    assert!(db.active().await.unwrap().is_empty());
+    assert_eq!(
+        db.reserve(&current).await.unwrap().unwrap().instance(),
+        current.instance.as_ref()
+    );
+    assert!(db.reserve(&current).await.unwrap().is_none());
+    fs::write(home.join("verified"), "one slot").unwrap();
 }
