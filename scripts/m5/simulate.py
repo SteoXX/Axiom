@@ -64,6 +64,13 @@ if (args.Length == 2)
     return source, worker, consumer
 
 
+def normalize(intervals):
+    origin = min(interval["start_ns"] for interval in intervals)
+    for interval in intervals:
+        interval["start_ns"] -= origin
+        interval["end_ns"] -= origin
+
+
 def parallel(*workers):
     ready = threading.Barrier(len(workers), timeout=120)
 
@@ -77,10 +84,7 @@ def parallel(*workers):
     with ThreadPoolExecutor(max_workers=len(workers)) as executor:
         futures = [executor.submit(measured, *worker) for worker in workers]
         results, intervals = zip(*(future.result() for future in futures))
-    origin = min(interval["start_ns"] for interval in intervals)
-    for interval in intervals:
-        interval["start_ns"] -= origin
-        interval["end_ns"] -= origin
+    normalize(intervals)
     return results, intervals
 
 
@@ -122,10 +126,7 @@ def concurrent_failure(root, backend, client, sibling):
     require((backend_sha, client_sha, sibling_sha) ==
             (clean_revision(backend), clean_revision(client), clean_revision(sibling)),
             "A candidate changed during overlapping checks")
-    service_origin = min(interval["start_ns"] for interval in services.values())
-    for interval in services.values():
-        interval["start_ns"] -= service_origin
-        interval["end_ns"] -= service_origin
+    normalize(services.values())
     return {"results": results, "intervals": intervals,
             "service_intervals": services, "service_overlap_ns": positive_overlap(services.values()),
             "distinct_loopback_ports": True}

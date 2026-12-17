@@ -1,6 +1,6 @@
 # M5 Catalog pilot · 17 December 2026
 
-**Both candidates passed all four criteria.** Axiom reached acceptance first in this pair. Direct Codex took 124.405 s to emit its first agent message, including a reported optional MCP startup delay. This alone exceeds the 112.610 s elapsed difference. The order was fixed, the environments differed and neither run measured human labor. **No parallel speedup or human-time reduction can be inferred.**
+**Both candidates passed all four criteria.** Axiom reached acceptance first in this pair. Direct Codex took 124.405 s to emit its first agent message, including a reported optional MCP startup delay. This alone exceeds the 112.610 s elapsed difference. The order was fixed, the environments differed and neither run measured human labor. This pilot repeated M2's Axiom-first order, deviating from the [alternation rule](../../BENCHMARKS.md#paired-design). Start the next pair with direct Codex. **No parallel speedup or human-time reduction can be inferred.**
 
 ## Matched inputs
 
@@ -16,7 +16,9 @@ Elapsed seconds use a single host monotonic clock per arm. Independent review in
 | --- | ---: | ---: |
 | Setup start to last mandatory check observed | 138.117 s | 246.914 s |
 | Setup start to independent acceptance | 179.306 s | 291.916 s |
-| Planning request through observed proposal | 45.480 s | Unknown |
+| Planning setup through observed proposal | 45.480 s | Unknown |
+| Submission through observed proposal | 39.959 s | Unknown |
+| Proposal to approval / approval to first observed lease | 6.891 / 4.872 s | Unknown |
 | A · contract / B · API / C · CLI / D · integration | 22.509 / 41.523 / 52.030 / 5.003 s | Per-task duration unknown |
 | Observed worker overlap | 24.365 s | No second worker observed |
 | Independent checks A / B / C / D | 57 / 2,336 / 2,251 / 3,804 ms | 58 / 2,051 / 2,191 / 3,489 ms |
@@ -32,7 +34,7 @@ Axiom task intervals cover the first observed active lease through observed succ
 
 ### Parallel execution and revision identity
 
-The [real desktop](parallel-it.png) shows B and C running while D waits. For each T3 project the observer verified a unique original thread, the same branch and one user message. [Ten paired active observations](observations.jsonl) span 14:40:00.170–14:40:24.535 UTC. Use the later end of the first pair and earlier beginning of the last pair that both report running with an active run. This samples reported activity. CPU utilization remains unknown. [Axiom's receipt](axiom.json) records each exact base, changed file and check. Both original checkouts stayed clean. All leases were released.
+The real desktop showed B and C running while D waited. The capture is retained locally with the candidate bundles. For each T3 project the observer verified a unique original thread, the same branch and one user message. [Ten paired active observations](observations.jsonl) span 14:40:00.170–14:40:24.535 UTC. Use the later end of the first pair and earlier beginning of the last pair that both report running with an active run. This samples reported activity. CPU utilization remains unknown. [Axiom's receipt](axiom.json) records each exact base, changed file and check. Both original checkouts stayed clean. All leases were released.
 
 | Arm | Backend contract A | Backend candidate B | Client candidate C |
 | --- | --- | --- | --- |
@@ -42,6 +44,15 @@ The [real desktop](parallel-it.png) shows B and C running while D waits. For eac
 For each arm the coordinator checked that A's parent was Backend v1, B's parent was A, and C's parent was Client v1. Axiom gave C a detached Backend copy pinned to A. Both clients stored their own producer's full A in `contract/source.txt`. The two sides and template matched SHA-256 `9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef`. The integrated suite checked this source in B's history and exercised the real program pair. The API tests covered default, true, false and invalid values. The client tests checked both exact URLs and rejected a different digest in both modes.
 
 Separate reviewers received the brief, sources, changes and check summaries without the arm label. They accepted both solutions and noted that summaries alone did not prove ancestry or individual runtime assertions. The driver verified ancestry separately. The [Axiom diff](axiom.diff) and [direct diff](direct.diff) apply to fresh [fixture roots](../../../scripts/m5/README.md) with `git apply --unidiff-zero`. They reproduce the changed files. Reproducing original commit identities requires the retained local Git bundles.
+
+### Additional qualification outside the timed pair
+
+The [frozen verifier](https://github.com/SteoXX/Axiom/blob/198c5b51a1c3e677d4b08745d80b6f3e9cc3db61/scripts/m5/fixture.py) matches the [manifest](freeze.json). It checked a v1-to-v2 transition and a nonzero exit with stderr. Ancestry and diagnostic text were also inspected separately. The [current verifier](../../../scripts/m5/fixture.py) rejects hidden index flags and ignored files, requires the original contract-only first child of the synthetic seed, and checks for the specific mismatch diagnostic. Replaying client and integrated checks against clean copies restored from all four Git bundles reproduced the same SHA, digest and pass receipts. Timing excludes this replay.
+
+The [two-project trace](projects.json) uses the same Catalog candidate and the Unrelated v1 seed. Two new T3 planning turns produced read-only M4 plans. The desktop started the [registered commands](../../../scripts/m5/coexist.py) on detached copies. Neither verifier needed a coding agent.
+
+1. With the original desktop on `198c5b5`, Catalog waited for its companion and failed after 37.046 s. Unrelated stayed ready until the entire batch returned, despite a spare slot. It then ran and exited 1. This attempt failed the concurrency criterion.
+2. On `6617095`, reopen the same profile and explicitly retry both failed checks with a fresh empty coordination directory at the registered path. The driver now wakes the existing admission loop on a new command. SQLite remains the sole capacity authority. Five observations recorded two active leases, one per project. The APIs used separate SQLite files with distinct seeds and loopback ports 42931 and 35919. Unrelated reported the injected failure at 14:59:15.470 UTC (exit 1, 2,006 ms). Catalog continued and reported both successful journeys at 14:59:17.186 (exit 0, 8,580 ms). The final observation recorded zero leases. SQLite integrity passed and all original checkouts stayed clean. Both tasks ended at attempt two.
 
 ### Independent projects, failures and delivery
 

@@ -24,7 +24,7 @@ python3 scripts/m5/fixture.py client "$m5_root/repos/client"
 python3 scripts/m5/fixture.py integrated "$m5_root/repos/backend" "$m5_root/repos/client"
 ```
 
-The backend check starts the real API against a fresh SQLite database. The client check uses an isolated HTTP stub to verify the exact URL and rejects a different server digest. The journey uses the real API and client and checks that the pinned commit introduced v2 in the integrated backend history. The journey checks both the default and selected filter. Each check requires a clean checkout and verifies its revision again at the end. Use detached verification copies of each committed candidate and keep other writers out of them.
+The backend check starts the real API against a fresh SQLite database. The client check uses an isolated HTTP stub to verify the exact URL and rejects a different server digest. The journey uses the real API and client. The pin must be the contract-only first child on Backend's first-parent history from the v1 seed. Compare it to the recorded A receipt. A second v1-to-v2 transition fails even if the contract bytes match. The journey checks both the default and selected filter. Each check requires a clean checkout and verifies its revision again at the end. Use detached verification copies of each committed candidate and keep other writers out of them.
 
 ## Register checks for the schedule example
 
@@ -53,6 +53,16 @@ To reproduce the Unrelated check from the Axiom root without the schedule launch
 ```sh
 python3 scripts/m5/fixture.py sibling "$m5_root/repos/sibling"
 ```
+
+## Run simultaneous read-only requests in Canvas
+
+Use fresh committed copies of the accepted Catalog vector and Unrelated v1 on local `main` branches, with the [dedicated profile](../../docs/TESTING.md#scheduled-workers) and two available slots. Create an empty, private, absolute directory outside the checkouts for this pair only. Replace `<scripts>` and `<shared>` below with the absolute fixture and directory paths. Use a fresh directory for every pair. The two commands synchronize once with directory markers and fail if the other project does not join within 35 seconds.
+
+1. Register Backend and Client as Catalog. Register `python3 -B <scripts>/coexist.py catalog <shared>` on Backend and `git status --porcelain` on Client. For Unrelated register `python3 -B <scripts>/coexist.py sibling <shared>` on its separate API repository.
+2. Ask M4 for one local Verifier per project, read path `.` on every repository, no writes, and only the Python check on the API. Review each plan and authorize the checks. Start Catalog with resource `db:catalog`. Once `catalog-ready` appears, switch projects and start Unrelated with `db:sibling`.
+3. Inspect the simultaneous leases and command receipts. Require distinct ports, an expected Unrelated failure (exit 1 after the distinct seed was verified), and then a successful Catalog API and CLI journey against the intended commits. Confirm the original checkouts are unchanged and both slots were released. The [recorded trial](../../docs/benchmarks/m5/projects.json) includes a failed first attempt and an explicit retry after the driver fix.
+
+## Exercise the fixtures offline
 
 The offline self-test creates a disposable temporary directory, applies the reference implementation and prints a JSON report. Save the report outside the checkout.
 
