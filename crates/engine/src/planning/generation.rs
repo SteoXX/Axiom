@@ -194,6 +194,18 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
         self.observe(generation).await
     }
 
+    pub async fn inspect_exact(&self, expected: &Generation) -> Result<Generation, Error> {
+        let current = self
+            .journal
+            .generation(expected.input.run)
+            .await?
+            .ok_or(Error::Stale)?;
+        if &current != expected {
+            return Err(Error::Stale);
+        }
+        self.observe(current).await
+    }
+
     /// Recheck exactly the native question the operator saw, even when
     /// discovery yielded while another client advanced the journal.
     pub async fn inspect_decision(

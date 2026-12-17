@@ -12,6 +12,7 @@ fn item(view: WorkspaceView) -> (&'static str, &'static str) {
             "M2 7V5a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z M2 10h20",
         ),
         Request => ("new-request", "M12 3v18 M3 12h18"),
+        Review => ("review", "M4 13l5 5L20 6"),
         Runs => ("runs", "M3 12h4l3-7 4 14 3-7h4"),
         History => ("history", "M3 5v5h5 M3 10a9 9 0 1 1 1 7 M12 7v5l4 2"),
         Inbox => ("inbox", "M3 14l3-10h12l3 10v5H3z M3 14h5l2 3h4l2-3h5"),
@@ -90,7 +91,7 @@ pub(crate) fn Frame(
                                 || (view == Request && active.is_some_and(|p| p.archived))
                                 || (view == Linked && discovery.read().is_none());
                             rsx! {
-                                button { id: item(view).0, aria_pressed: current == view,
+                                button { id: item(view).0, aria_pressed: current == view || (current == Review && view == Runs),
                                     disabled: locked || unavailable,
                                     onclick: move |_| navigate.call(view),
                                     Icon { view }

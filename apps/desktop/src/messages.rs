@@ -4,6 +4,7 @@ mod graph;
 mod history;
 mod implementation;
 mod inbox;
+mod planning;
 mod workspace;
 
 use axiom_engine::linked::{Access, Link, LinkError, Status};

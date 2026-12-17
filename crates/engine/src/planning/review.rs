@@ -221,7 +221,7 @@ impl Generation {
         }
         .evaluate(Gate::Plan {
             complex: !impacts.is_empty(),
-            require_confirmation: false,
+            require_confirmation: workspace.plan.is_some(),
         });
         let mut plan = Plan {
             rationale,
@@ -230,6 +230,16 @@ impl Generation {
             disposition: Disposition::Awaiting,
             endorsements: BTreeMap::new(),
         };
+        // Preserve only identical tasks with unchanged prerequisite trees.
+        // The asked branch was already invalidated when its question opened.
+        if let Some(previous) = &workspace.plan {
+            plan.endorsements = previous.endorsements.clone();
+            for before in &previous.tasks {
+                if !plan.tasks.contains(before) {
+                    plan.invalidate(&before.id);
+                }
+            }
+        }
         if outcome == Outcome::Continue {
             plan.disposition = Disposition::Automatic;
             plan.endorse(self.revision);

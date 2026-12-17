@@ -70,6 +70,7 @@ pub(crate) enum WorkspaceView {
     Overview,
     Request,
     Runs,
+    Review,
     History,
     Settings,
     Inbox,
@@ -307,6 +308,7 @@ pub fn Canvas(
         WorkspaceView::Overview
         | WorkspaceView::Request
         | WorkspaceView::Runs
+        | WorkspaceView::Review
         | WorkspaceView::History
         | WorkspaceView::Settings => {
             if let Some(project) = active {

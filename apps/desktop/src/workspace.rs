@@ -37,6 +37,7 @@ pub(crate) struct Focus {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Session {
     pub draft: Signal<RequestDraft>,
+    pub planning:Signal<bool>,
     pub focus: Signal<Focus>,
 }
 
@@ -59,6 +60,7 @@ impl Sessions {
         }
         let session = Session {
             draft: Signal::new(RequestDraft::default()),
+            planning: Signal::new(false),
             focus: Signal::new(Focus::default()),
         };
         sessions.push(SavedSession {
@@ -100,7 +102,7 @@ async fn journal() -> Result<SqliteJournal, Error> {
 
 // T3 reports server reachability separately. Its CLI cannot verify the
 // provider account or billing, which still require an explicit check.
-fn ready(discovery: Report) -> bool {
+pub(crate) fn ready(discovery: Report) -> bool {
     matches!(discovery.read().as_ref(), Some(Ok((d, Some(_)))) if d.server == Readiness::Ready)
 }
 
@@ -167,6 +169,8 @@ pub(crate) fn ProjectScreen(
     session: Session,
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
+    use_context_provider(||crate::planning::Busy(session.planning));
+    let mut focus = session.focus;
     use WorkspaceView::*;
     match current {
         History | Settings => rsx! {
@@ -176,7 +180,17 @@ pub(crate) fn ProjectScreen(
             }
         },
         Request => rsx! {
-            request::NewRequest { project, language, discovery, draft: session.draft }
+            request::NewRequest { project, language, discovery, draft: session.draft, review:move |run| {
+                focus.write().run=Some(run); navigate.call(Review);
+            } }
+        },
+        Review if focus.read().run.is_some() => rsx! {
+            if let Some(run)=focus.read().run {
+                crate::planning::Review { project, run, language, discovery, focus,
+                    back:move |_|navigate.call(Runs),
+                    inbox:move |id|{focus.write().decision=Some(id); navigate.call(Inbox);}
+                }
+            }
         },
         _ => rsx! {
             runs::Dashboard { project, language, discovery, focus: session.focus, navigate, current }
