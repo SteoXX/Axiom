@@ -11,6 +11,7 @@ pub enum Phase {
     Registering,
     Registered,
     Launching,
+    Rejected,
     Bound,
     Removing,
     Removed,
@@ -48,14 +49,14 @@ pub struct Run {
 }
 
 impl Run {
-    fn idle(&self) -> bool {
+    fn permits_replacement(&self) -> bool {
         match self.phase {
             Phase::Bound => self
                 .binding
                 .as_ref()
                 .is_some_and(|b| b.status != AgentStatus::Running),
-            Phase::Removed => true,
-            Phase::Preparing | Phase::Prepared | Phase::Registered => self.cancelled,
+            Phase::Removed | Phase::Rejected => true,
+            Phase::Prepared | Phase::Registered => self.cancelled,
             _ => false,
         }
     }
@@ -177,7 +178,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         if expected != current.as_ref().map_or(0, |r| r.revision) {
             return Err(Error::Stale);
         }
-        if current.is_some_and(|r| !r.idle()) {
+        if current.is_some_and(|r| !r.permits_replacement()) {
             return Err(Error::Busy);
         }
         let location = self.git.resolve(repository, root).await?;
@@ -208,7 +209,18 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         self.threads.before_launch(&run).await?;
         self.git.verify(&run).await?;
         self.save(&mut run, Phase::Launching).await?;
-        let binding = self.threads.launch(&run, brief).await?;
+        let binding = match self.threads.launch(&run, brief).await {
+            Err(clarification::Error::ModelUnavailable) => {
+                // A verified rejection plus an empty dedicated project distinguishes
+                // a known failure from a missing launch acknowledgement.
+                if self.threads.find(&run).await?.is_some() {
+                    return Err(Error::Uncertain);
+                }
+                self.save(&mut run, Phase::Rejected).await?;
+                return Err(Error::Provider(clarification::Error::ModelUnavailable));
+            }
+            result => result?,
+        };
         run.bind(binding)?;
         self.save(&mut run, Phase::Bound).await?;
         Ok(run)
@@ -268,11 +280,11 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
             Phase::Removed => return Ok(run),
             Phase::Bound => {
                 self.observe(&mut run).await?;
-                if !run.idle() {
+                if !run.permits_replacement() {
                     return Err(Error::Busy);
                 }
             }
-            Phase::Prepared | Phase::Registered => {}
+            Phase::Prepared | Phase::Registered | Phase::Rejected => {}
             _ => return Err(Error::Uncertain),
         }
         self.git.clean(&run).await?;

@@ -77,6 +77,8 @@ struct Fake {
     launches: Cell<usize>,
     lose_register: Cell<bool>,
     lose_launch: Cell<bool>,
+    reject: Cell<bool>,
+    empty: Cell<bool>,
     running: Cell<bool>,
     shifted: Cell<bool>,
 }
@@ -130,6 +132,9 @@ impl FeatureThreads for &Fake {
         assert_eq!(git(&run.path, &["rev-parse", "HEAD"]), run.base);
         assert_eq!(git(&run.path, &["branch", "--show-current"]), run.branch);
         self.launches.set(self.launches.get() + 1);
+        if self.reject.get() {
+            return Err(ProviderError::ModelUnavailable);
+        }
         if self.lose_launch.get() {
             return Err(ProviderError::Timeout);
         }
@@ -137,6 +142,9 @@ impl FeatureThreads for &Fake {
     }
 
     async fn find(&self, run: &Run) -> Result<Option<Binding>, ProviderError> {
+        if self.empty.get() {
+            return Ok(None);
+        }
         Ok(Some(Binding {
             project: project(),
             thread: ThreadId::try_from(run.id.to_string()).unwrap(),
@@ -204,6 +212,11 @@ async fn identical_requests_isolate_committed_base_and_leave_two_dirty_trees_byt
         assert_eq!(fs::read(run.path.join("tracked")).unwrap(), b"committed");
         assert!(!run.path.join("untracked").exists());
     }
+    let path = second.path.to_str().unwrap();
+    git(&repo.main, &["worktree", "lock", path]);
+    assert_eq!(engine.cleanup(second.revision).await, Err(Error::Busy));
+    assert_eq!(engine.journal.current().await.unwrap().unwrap(), second);
+    git(&repo.main, &["worktree", "unlock", path]);
     let removed = engine.cleanup(second.revision).await.unwrap();
     assert_eq!(removed.phase, Phase::Removed);
     assert!(!second.path.exists());
@@ -360,7 +373,20 @@ async fn recover_creation_and_removal_without_replaying_git_or_starting_a_turn()
         git: Git,
         threads: &fake,
     };
+    let cancelled = engine.cancel(intent.revision).await.unwrap();
+    assert_eq!(
+        engine
+            .start(
+                cancelled.revision,
+                &repo.main,
+                &repo.root,
+                "synthetic request"
+            )
+            .await,
+        Err(Error::Busy)
+    );
     let restored = engine.reconcile().await.unwrap();
+    assert!(restored.cancelled);
     assert_eq!(restored.id, intent.id);
     assert_eq!(restored.phase, Phase::Prepared);
     assert_eq!(engine.cleanup(restored.revision).await, Err(Error::Storage));
@@ -464,5 +490,37 @@ async fn cancellation_or_failed_checks_after_registration_prevent_dispatch_and_a
         assert_eq!(fake.launches.get(), 0);
         engine.cleanup(current.revision).await.unwrap();
         assert!(!current.path.exists());
+    }
+}
+
+#[tokio::test]
+async fn model_rejection_needs_an_empty_project_before_replacement() {
+    for empty in [true, false] {
+        let repo = Repo::new();
+        let fake = Fake::default();
+        fake.reject.set(true);
+        fake.empty.set(empty);
+        let engine = repo.feature(&fake).await;
+        let result = engine
+            .start(0, &repo.main, &repo.root, "synthetic request")
+            .await;
+        let run = engine.journal.current().await.unwrap().unwrap();
+        if empty {
+            assert_eq!(
+                result,
+                Err(Error::Provider(ProviderError::ModelUnavailable))
+            );
+            assert_eq!(run.phase, Phase::Rejected);
+            assert_eq!(engine.reconcile().await.unwrap(), run);
+            assert_eq!(
+                engine.cleanup(run.revision).await.unwrap().phase,
+                Phase::Removed
+            );
+        } else {
+            assert_eq!(result, Err(Error::Uncertain));
+            assert_eq!(run.phase, Phase::Launching);
+            assert_eq!(engine.cleanup(run.revision).await, Err(Error::Uncertain));
+        }
+        assert_eq!(fake.launches.get(), 1);
     }
 }

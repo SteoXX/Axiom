@@ -246,6 +246,12 @@ impl Worktrees for Git {
 
     async fn clean(&self, run: &Run) -> Result<(), Error> {
         self.verify(run).await?;
+        // A Git lock belongs to the operator. Refuse before recording a
+        // removal intent so a later explicit unlock permits normal cleanup.
+        let admin = line(&run.path, &["rev-parse", "--absolute-git-dir"]).await?;
+        if exists(&Path::new(&admin).join("locked")).await? {
+            return Err(Error::Busy);
+        }
         // Git's ordinary remove permits ignored files. Also refuse index flags
         // that could hide local edits from status (assume-unchanged or sparse).
         let index = git(&run.path, &["ls-files", "-v", "-z"]).await?;

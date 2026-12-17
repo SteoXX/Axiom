@@ -40,10 +40,11 @@ Both branches start from the committed contract. The integrated scenario must pr
 
 | Durable phase | Action after restart |
 | --- | --- |
-| Preparing | Verify the original registration, path, branch and private ownership receipt. Leave partial or conflicting work untouched. |
+| Preparing | Verify the original registration, path, branch and private ownership receipt. Leave partial or conflicting work untouched. Cancellation cannot supersede a pending Git creation. |
 | Prepared, Registered | Inspect the checkout. No thread launch has been requested. Explicit cleanup is available. |
 | Registering | Keep the checkout. Registration without a verified T3 project UUID requires manual reconciliation. |
 | Launching, Bound | Verify ownership and look up only the original project and thread. Require a matching operation marker and turn before accepting progress. |
+| Rejected | A confirmed model rejection and empty project allow cleanup or a fresh request. Never select another model automatically. |
 | Removing | Confirm absence of both the checkout and its Git registration. Never repeat removal on an uncertain path. |
 | Removed | No further action. The branch and T3 records remain. |
 
