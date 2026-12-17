@@ -69,6 +69,7 @@ async fn smoke_test_heading(_: Event<MountedData>) {
         .join::<String>()
         .await
     {
+        Ok(details) if details.starts_with("SMOKE_ERROR ") => eprintln!("{details}"),
         Ok(details) => {
             println!(
                 "AXIOM_SMOKE_RENDERED {}/{} {details}",

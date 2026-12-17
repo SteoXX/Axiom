@@ -39,7 +39,7 @@ pub(super) fn NewRequest(
     let text = draft.read();
     let archived = project.archived;
     rsx! {
-        section { class: "workspace",
+        section { class: "workspace", "data-draft": "{id}",
             div { class: "workspace-title",
                 div { h1 { "{language.view(WorkspaceView::Request)}" } p { "{project.name}" } }
                 small { "{copy.draft}" }

@@ -36,7 +36,7 @@ pub(super) fn Dashboard(
     let mut snapshot = use_resource(move || load(id));
     let copy = language.workspace();
     rsx! {
-        section { class: "workspace",
+        section { class: "workspace", "data-dashboard": "{id}",
             div { class: "workspace-title",
                 div { h1 { "{language.view(current)}" }
                     p { "{project.name}" if project.archived { " · {language.catalog().archived}" } }
@@ -86,7 +86,7 @@ fn RunButton(
         .as_deref()
         .unwrap_or(language.workflow(entry.request.workflow));
     rsx! {
-        button { class: "run-row", aria_pressed: selected, onclick: move |_| onclick.call(()),
+        button { class: "run-row", "data-run": "{entry.run}", aria_pressed: selected, onclick: move |_| onclick.call(()),
             code { "{short(entry.run)}" }
             strong { "{title}" }
             span { class: "run-status status-{entry.status:?}", "{language.run_status(entry.status)}" }
@@ -311,7 +311,7 @@ fn Runs(
                         }}
                     }
                     if let Some(task) = task {
-                        div { class: "task-detail", aria_live: "polite",
+                        div { class: "task-detail", "data-task": "{task.id}", aria_live: "polite",
                             small { "{copy.selected} · {task.id}" }
                             h2 { "{task.title}" }
                             p { "{task.objective}" }

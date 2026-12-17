@@ -1,3 +1,4 @@
+try {
 const shell = document.querySelector("main");
 const heading = shell?.querySelector("h1");
 const languageButton = shell?.querySelector("header button");
@@ -210,4 +211,70 @@ for (const language of [nextLanguage, initialLanguage]) {
         throw new Error("Missing CLI did not leave the linked view unavailable");
     }
 }
+// Exercise native WebView remounting with different project identities,
+// two open runs, overlapping task IDs and separate linked draft selections.
+function projectId(index) {
+    return "41000000-0000-4000-8000-00000000000" + index;
+}
+async function enter(selector, text) {
+    const field = await waitFor(selector + ":enabled");
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+}
+async function switchTo(index, view) {
+    const picker = await waitFor("#project-switch:enabled");
+    picker.value = projectId(index);
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(`[data-${view}="${projectId(index)}"]`);
+}
+(await waitFor("#projects:enabled")).click();
+for (const index of [3, 4]) {
+    const create = await waitFor("#catalog-new:enabled");
+    if (create.getAttribute("aria-pressed") !== "true") create.click();
+    await waitFor("#catalog-new[aria-pressed=true]:enabled");
+    await enter("#catalog-name", "Project " + index);
+    (await waitFor(`[data-recover="${projectId(index)}"]:enabled`)).click();
+    (await waitFor("#catalog-attach:enabled")).click();
+    (await waitFor("#catalog-linked:enabled")).click();
+    await waitFor("#catalog-location[data-linked=true]");
+    await enter("#catalog-location", "fixture/" + index);
+    await enter("#catalog-checks", "test " + index);
+    (await waitFor("#catalog-save:enabled")).click();
+    await waitFor("#catalog-name:enabled");
+}
+(await waitFor("#new-request:enabled")).click();
+await waitFor(`[data-draft="${projectId(4)}"]`);
+await enter("#request-brief", "Draft 4");
+await enter("#request-criteria", "Criteria 4");
+(await waitFor(".request-repo input")).click();
+await switchTo(3, "draft");
+if (shell.querySelector("#request-brief").value || shell.querySelector(".request-repo input").checked) {
+    throw new Error("Project inherited a previous request");
+}
+await enter("#request-brief", "Draft 3");
+await switchTo(4, "draft");
+if (shell.querySelector("#request-brief").value !== "Draft 4" ||
+    shell.querySelector("#request-criteria").value !== "Criteria 4" ||
+    !shell.querySelector(".request-repo input").checked) {
+    throw new Error("Project lost its request fields or repositories");
+}
+(await waitFor("#runs:enabled")).click();
+for (const index of [4, 3]) {
+    if (index === 3) await switchTo(3, "dashboard");
+    (await waitFor(`[data-run="43000000-0000-4000-8000-0000000000${index}0"]`)).click();
+    await waitFor('[data-task="step-1"]');
+    if (index === 4) {
+        (await waitFor(".run-tasks button:nth-child(2)")).click();
+        await waitFor('[data-task="step-2"]');
+    }
+}
+await switchTo(4, "dashboard");
+const savedTask = await waitFor('[data-task="step-2"]');
+if (!savedTask.textContent.includes("Project 4 task 2") || shell.querySelectorAll(".run-row").length !== 2) {
+    throw new Error("Run or task selection crossed project boundaries");
+}
 return `${width}x${height}, Axiom, T3 setup, offline projects and inbox, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
+
+} catch (error) {
+    return "SMOKE_ERROR " + error.message;
+}

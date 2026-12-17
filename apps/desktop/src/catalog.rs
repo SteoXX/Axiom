@@ -292,7 +292,7 @@ pub(crate) fn Projects(
                                 div { key: "{item.run}",
                                     code { "{id}" }
                                     PendingPlan { language, run: item.run }
-                                    button { disabled: busy || draft.name.trim().is_empty() || !draft.t3.is_empty(),
+                                    button { "data-recover": "{id}", disabled: busy || draft.name.trim().is_empty() || !draft.t3.is_empty(),
                                         onclick: move |_| {
                                             let name = state.peek().draft.name.trim().to_owned();
                                             send(Change::Recover(id, name));
