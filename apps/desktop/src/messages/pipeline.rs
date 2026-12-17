@@ -43,6 +43,8 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
 pub(crate) struct PipelineLabels {
     pub execution: &'static str,
     pub reserved: &'static str,
+    pub operation_id: &'static str,
+    pub environment_id: &'static str,
     pub cancel_requested: &'static str,
     pub paused: &'static str,
     pub resume: &'static str,
@@ -105,6 +107,8 @@ impl Language {
         PipelineLabels {
             execution: tr("Execution", "Esecuzione"),
             reserved: tr("Capacity reserved", "Capacità riservata"),
+            operation_id: tr("Operation ID", "ID operazione"),
+            environment_id: tr("Saved T3 environment ID", "ID ambiente T3 salvato"),
             cancel_requested: tr(
                 "Cancellation requested. T3 may still be working.",
                 "Annullamento richiesto. T3 potrebbe essere ancora attivo.",

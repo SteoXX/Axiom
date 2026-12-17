@@ -275,6 +275,7 @@ fn Runs(
                         else { p { "{copy.no_tasks}" } }
                     } else {
                         if let Some(g)=plan && g.state==State::Review && let Err(problem)=g.check_local_bindings() {
+                            if entry.status==Status::Waiting {small { "{copy.proposed}" }}
                             p { class:"notice", role:"status", {language.route_error(problem)} }
                         } else {
                             small { "{copy.proposed}" }

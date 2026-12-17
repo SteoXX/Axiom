@@ -449,6 +449,17 @@ mod tests {
             assert!(mismatch.contains(projects));
             assert_ne!(linked, mismatch);
             assert_eq!(language.pipeline().reserved, reserved);
+            let labels = language.pipeline();
+            assert!(labels.environment_id.contains("T3"));
+            assert_ne!(labels.environment_id, labels.operation_id);
+            assert_ne!(
+                labels.operation_id,
+                language.other().pipeline().operation_id
+            );
+            assert_ne!(
+                labels.environment_id,
+                language.other().pipeline().environment_id
+            );
         }
     }
 

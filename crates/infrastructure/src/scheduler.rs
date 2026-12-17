@@ -89,13 +89,13 @@ async fn append(
     Ok(())
 }
 
-async fn load(
+pub(super) async fn load(
     db: &mut SqliteConnection,
     run: RunId,
 ) -> Result<Option<(Schedule, Generation)>, Error> {
-    let row: Option<(String, String)> = sqlx::query_as(
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT s.state, p.state FROM current_schedules s
-         JOIN planning p ON p.run_id=s.run_id AND p.sequence=s.plan_sequence
+         LEFT JOIN planning p ON p.run_id=s.run_id AND p.sequence=s.plan_sequence
          WHERE s.run_id=?",
     )
     .bind(run.to_string())
@@ -106,11 +106,19 @@ async fn load(
         return Ok(None);
     };
     let s: Schedule = history::decode(&state).map_err(storage)?;
-    let g: Generation = history::decode(&plan).map_err(storage)?;
+    let g: Generation = history::decode(&plan.ok_or(Error::Storage)?).map_err(storage)?;
+    // Missing graph data is storage corruption. Do not invent a task to
+    // represent an outstanding operation or silently free its reservation.
+    let tasks = &g.plan().ok_or(Error::Storage)?.tasks;
     if s.run != run
         || g.input.run != run
         || s.project != g.input.project
         || s.plan_sequence != g.sequence
+        || s.tasks.len() != tasks.len()
+        || s.tasks
+            .iter()
+            .zip(tasks)
+            .any(|(saved, task)| saved.id != task.id)
     {
         return Err(Error::Storage);
     }
@@ -479,7 +487,10 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Stale)?;
+        let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Stale)?;
+        if !g.has_local_bindings() {
+            return Err(Error::Invalid);
+        }
         schedule.invalidate_worker(operation)?;
         append(
             &mut tx,

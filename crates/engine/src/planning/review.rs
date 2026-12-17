@@ -229,26 +229,32 @@ impl Generation {
         let (Some(workspace), Some(plan)) = (&self.workspace, self.plan()) else {
             return Err(Mismatch);
         };
+        // An explicit linked destination takes priority over an identity
+        // mismatch, even when both occurred in the same saved graph.
+        if plan.tasks.iter().any(|t| t.target != Target::Local)
+            || self
+                .input
+                .repositories
+                .iter()
+                .any(|r| r.target != Target::Local)
+            || workspace
+                .registrations
+                .iter()
+                .any(|r| !matches!(r.registration.target, catalog::Target::Local(_)))
+        {
+            return Err(LinkedTarget);
+        }
         let mut local = BTreeSet::new();
         for r in &workspace.registrations {
-            if !matches!(r.registration.target, catalog::Target::Local(_)) {
-                return Err(LinkedTarget);
-            }
             if !local.insert(r.id) {
                 return Err(Mismatch);
             }
         }
         let mut granted = BTreeSet::new();
         for r in &self.input.repositories {
-            if r.target != Target::Local {
-                return Err(LinkedTarget);
-            }
             if r.project != self.input.project || !granted.insert(r.id) {
                 return Err(Mismatch);
             }
-        }
-        if plan.tasks.iter().any(|t| t.target != Target::Local) {
-            return Err(LinkedTarget);
         }
         if local != granted
             || plan.tasks.iter().any(|task| {

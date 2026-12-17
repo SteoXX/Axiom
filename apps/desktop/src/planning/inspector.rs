@@ -52,13 +52,19 @@ pub(super) fn Inspector(
             if let Some(view)=execution.as_ref() && let Some(s)=&view.schedule && let Some(t)=s.tasks.iter().find(|t|t.id==task.id) {
                 div {class:"worker-record",
                     strong {"{crate::pipeline::label(language,t.state)}"}
+                    if let axiom_engine::linked::Target::Linked(Some(id))=task.target {
+                        small {{language.pipeline().environment_id}}
+                        code {"{id}"}
+                    }
                     if local {
                         p {"{language.workspace().local} · T3 Code · Codex"}
                         p {"{language.model(Model::SolMedium)}"}
                     } else if let axiom_engine::scheduler::TaskState::Active(lease)=t.state {
                         small {{language.pipeline().reserved} " · {lease.slots}"}
-                        small {{language.translated("Operation ID", "ID operazione")}}
+                        small {{language.pipeline().operation_id}}
                         code {"{lease.operation}"}
+                    } else if matches!(t.state, axiom_engine::scheduler::TaskState::Queued(_)) && t.attempts==0 {
+                        small {{language.workspace().proposed}}
                     }
                     if !t.requirements.resources.is_empty() {
                         small {{language.pipeline().resources} " · " {t.requirements.resources.iter().cloned().collect::<Vec<_>>().join(", ")}}

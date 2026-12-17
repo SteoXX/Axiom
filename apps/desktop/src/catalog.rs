@@ -328,6 +328,11 @@ pub(crate) fn Projects(
                                                     {copy.reopen_clarification} small { "{item.run}" }
                                                 }
                                             },
+                                            Work::UnresolvedSchedule => rsx! {
+                                                button { disabled: busy, onclick: move |_| reopen.call(WorkspaceView::Runs),
+                                                    {language.view(WorkspaceView::Runs)} small { "{item.run}" }
+                                                }
+                                            },
                                             Work::Implementation(_) => rsx! {
                                                 button { disabled: busy, onclick: move |_| reopen.call(WorkspaceView::Implementation),
                                                     {copy.reopen_implementation} small { "{item.run}" }
