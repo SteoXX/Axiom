@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 pub enum Stage {
     Launching,
     Running,
+    Unsent,
     Failed,
     Stale,
     Reviewed,
@@ -93,6 +94,15 @@ impl Review {
             .iter()
             .filter(|f| f.disposition == Disposition::Disputed)
             .count()
+    }
+
+    /// Only a proven pre-dispatch failure permits a second explicit
+    /// request for the same candidate. Unknown outcomes keep the first lease.
+    pub fn can_start(&self, sequence: i64) -> bool {
+        !self.pending()
+            && self.stage != Stage::Exhausted
+            && (self.candidate().sequence < sequence
+                || (self.stage == Stage::Unsent && self.candidate().sequence == sequence))
     }
 
     pub fn pending(&self) -> bool {
@@ -225,7 +235,8 @@ impl SqliteJournal {
             return Err(Error::Stale);
         }
         if previous.as_ref().is_some_and(|p| {
-            p.candidate().sequence >= candidate.sequence || p.stage == Stage::Exhausted
+            !p.can_start(candidate.sequence)
+                || (p.stage == Stage::Unsent && p.candidate() != &candidate)
         }) {
             return Err(Error::Stale);
         }
@@ -245,7 +256,13 @@ impl SqliteJournal {
         }
         candidate.validate()?;
         let (prior, prior_changes) = previous
-            .map(|p| (p.findings, p.job.packet.candidate.changes))
+            .map(|p| {
+                if p.stage == Stage::Unsent {
+                    (p.job.packet.prior, p.job.packet.prior_changes)
+                } else {
+                    (p.findings, p.job.packet.candidate.changes)
+                }
+            })
             .unwrap_or_default();
         let job = Job {
             id: OperationId::new(),
@@ -308,7 +325,7 @@ impl SqliteJournal {
         match cli.launch(&review.job, &provider).await {
             Err(LaunchError::PossiblySent(e)) => return Err(e.into()),
             Err(LaunchError::Unsent(e)) => {
-                review.stage = Stage::Failed;
+                review.stage = Stage::Unsent;
                 self.save_review(&mut review).await?;
                 return Err(e.into());
             }

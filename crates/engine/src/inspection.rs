@@ -17,7 +17,7 @@ use crate::{
 };
 pub use assess::decide_finding;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Candidate {
@@ -120,6 +120,8 @@ pub struct Decision {
 #[serde(deny_unknown_fields)]
 pub struct Resolution {
     pub key: ProblemId,
+    /// One exact repair citation per resolved blocker, separated by newlines.
+    /// A reverted file instead requires one matching verification command.
     pub evidence: String,
 }
 
@@ -172,6 +174,10 @@ pub enum Disposition {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Finding {
     pub key: ProblemId,
+    /// Distinct blocking citations in a merged repair unit. For a singleton
+    /// or an older packet, conservatively use all lines of blocking evidence.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub blocking_evidence: BTreeSet<String>,
     pub severity: Severity,
     pub description: String,
     pub impact: String,

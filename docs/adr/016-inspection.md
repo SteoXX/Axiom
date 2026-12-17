@@ -20,6 +20,10 @@ A disputed observation never postpones the stop for a confirmed problem. Lowerin
 
 When a correction restores the tree of one repository to its original base, retain the actual commit history and verification vector. Require a matching check to resolve an earlier finding there. Another repository must still have a patch for a new review.
 
+A launch that is provably unsent releases its slot and permits a fresh explicit request on the same candidate. Retain the original prior evidence. Never retry an ambiguous launch this way. An answered stop for one owner cannot suppress a later stop for another owner.
+
+A shared budget key may have several distinct blocking citations. The reviewer must repeat each surviving reproduction and account for each fixed one with distinct repair lines separated by newlines in the resolution. Identical citations count once. Older grouped receipts conservatively treat every cited line as blocking. Removing one addition cannot resolve another. An entire file restored to its base requires a matching check on the current vector.
+
 ## Consequences
 
 Packets exceeding 16 KiB fail before launch. The profile stores private diffs and structured evidence. A reviewer's instruction to avoid tools does not provide an operating-system sandbox. Findings in one file with the same category and criterion share a repair unit. A rename or reclassification needs operator attention if it obscures the original defect. The scheduler supports up to 512 total tasks including deterministic extensions. Reaching that structural limit rejects the batch without committing a charge.

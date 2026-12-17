@@ -432,6 +432,140 @@ fn distinct_reproductions_survive_one_shared_repair_unit() {
     assert_eq!(p.assess(r).unwrap(), merged);
 }
 
+fn grouped(first: Severity, second: Severity) -> Packet {
+    let mut p = packet();
+    let mut r = report(&p);
+    r.findings[0].severity = first;
+    r.findings.push(Observation {
+        severity: second,
+        description: "Merge duplicate names".into(),
+        impact: "Duplicates get sorted in reverse order".into(),
+        evidence: "+second".into(),
+        ..r.findings[0].clone()
+    });
+    p.prior = p.assess(r).unwrap();
+    advance(&mut p);
+    p
+}
+
+fn resolution(p: &Packet, citation: &str) -> Report {
+    let mut r = report(p);
+    r.findings.clear();
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: citation.into(),
+    });
+    r
+}
+
+#[test]
+fn grouped_instructions_preserve_earlier_launch_receipts() {
+    let packet = grouped(Severity::High, Severity::High);
+    let mut job = Job {
+        id: OperationId::new(),
+        project: packet.candidate.input.project,
+        packet,
+    };
+    let prompt = job.prompt().unwrap();
+    assert!(prompt.contains("distinct repair line per fixed blocker"));
+    job.packet.prior[0].blocking_evidence.clear();
+    let legacy = job.prompt().unwrap();
+    assert!(!legacy.contains("blocking_evidence"));
+    assert!(legacy.contains("No extra fields.\nPacket:\n"));
+}
+
+#[test]
+fn shared_blockers_need_independent_repairs_even_after_restart() {
+    let mut p = grouped(Severity::High, Severity::High);
+    let repo = p.prior[0].repository;
+    p.candidate.changes.get_mut(&repo).unwrap().diff =
+        PATCH.replace("+first\n", "").replace("+1,2 @@", "+1 @@");
+    let partial = resolution(&p, "-first");
+    assert_eq!(p.assess(partial.clone()), Err(Error::InvalidInput));
+    let mut old = json!(p);
+    old["prior"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("blocking_evidence");
+    let legacy: Packet = serde_json::from_value(old).unwrap();
+    assert_eq!(legacy.assess(partial.clone()), Err(Error::InvalidInput));
+
+    let mut remaining = report(&p);
+    remaining.findings[0].evidence = "+second".into();
+    assert_eq!(p.assess(remaining.clone()), Err(Error::InvalidInput));
+    remaining.resolutions = partial.resolutions;
+    remaining.criteria[0].met = false;
+    let active = p.assess(remaining).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].key, p.prior[0].key);
+    assert_eq!(active[0].evidence, "+second");
+    assert!(active[0].actionable(false));
+
+    p.candidate.changes.get_mut(&repo).unwrap().diff = PATCH
+        .replace("+first\n+second", "+fixed")
+        .replace("+1,2 @@", "+1 @@");
+    for bad in [
+        "-first",
+        "+fixed",
+        "-first\n-first",
+        "+fixed\n+fixed",
+        "-first\n+other",
+    ] {
+        assert_eq!(p.assess(resolution(&p, bad)), Err(Error::InvalidInput));
+    }
+    for evidence in ["-first\n-second", "+fixed\n-second"] {
+        let resolved = p.assess(resolution(&p, evidence)).unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].disposition, Disposition::Resolved);
+        assert_eq!(resolved[0].evidence, evidence);
+    }
+}
+
+#[test]
+fn a_repeat_cannot_drop_or_downgrade_a_shared_blocker() {
+    let mut p = grouped(Severity::High, Severity::High);
+    let repo = p.prior[0].repository;
+    p.candidate.changes.get_mut(&repo).unwrap().diff = PATCH.into();
+    let mut r = report(&p);
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    r.findings.push(Observation {
+        description: "Reworded first issue".into(),
+        ..r.findings[0].clone()
+    });
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    r.findings[1].evidence = "+second".into();
+    r.findings[1].severity = Severity::Low;
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    r.findings[1].severity = Severity::Medium;
+    let active = p.assess(r).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].blocking_evidence.len(), 2);
+    assert_eq!(active[0].severity, Severity::High);
+}
+
+#[test]
+fn informational_lines_and_rewording_do_not_add_blockers() {
+    let mut p = grouped(Severity::Cosmetic, Severity::High);
+    assert_eq!(
+        p.prior[0].blocking_evidence,
+        BTreeSet::from(["+second".into()])
+    );
+    assert!(p.assess(resolution(&p, "-second")).is_ok());
+    p.candidate.changes.values_mut().next().unwrap().diff =
+        PATCH.replace("+first\n", "").replace("+1,2 @@", "+1 @@");
+    assert_eq!(p.assess(resolution(&p, "-first")), Err(Error::InvalidInput));
+
+    let mut p = packet();
+    let mut r = report(&p);
+    r.findings.push(Observation {
+        description: "Reworded first issue".into(),
+        ..r.findings[0].clone()
+    });
+    p.prior = p.assess(r).unwrap();
+    advance(&mut p);
+    assert!(p.assess(resolution(&p, "+fixed")).is_ok());
+}
+
 #[test]
 fn deletion_only_fix_must_remove_the_unique_cited_addition_in_this_file() {
     let mut p = packet();
