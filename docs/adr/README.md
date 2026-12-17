@@ -17,5 +17,6 @@
 | [013 · Admit approved plan tasks in the existing capacity transaction](013-schedule.md) | Proposed |
 | [014 · Pin a Git revision per repository and integrate the exact predecessors](014-integration.md) | Proposed |
 | [015 · Persist repair reservations and budget decisions](015-quality.md) | Proposed |
+| [016 · Review one immutable revision vector](016-inspection.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.
