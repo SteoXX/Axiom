@@ -67,8 +67,20 @@ async fn inspect(pins: &Pins, items: &[Contribution]) -> Result<(), Error> {
 // A partial fold can leave a synthetic parent with no worker branch. Keep
 // both reported objects reachable even after Git's ordinary object pruning.
 // The journal has already recorded the composition intent and inputs.
-async fn retain_conflict_tip(dir: &Path, tip: &str) -> Result<(), Error> {
+async fn retain_conflict_tip(dir: &Path, commit: &CommitId) -> Result<(), Error> {
+    let tip = commit.as_str();
     let name = format!("refs/axiom/conflicts/{tip}");
+    // Older Git can treat a dangling symref as an absent ref even with
+    // --no-deref. Probe the ref itself, including a broken first link.
+    let (symbolic, _) = run_git(
+        dir,
+        &["symbolic-ref", "--quiet", "--no-recurse", &name],
+        Mode::SymbolicRef,
+    )
+    .await?;
+    if symbolic {
+        return Err(Error::Git);
+    }
     // Create only. Concurrent joins may already have protected this object.
     // Accept an existing direct ref only when it names the exact same tip.
     if run_git(
@@ -108,8 +120,8 @@ async fn join(pin: &Pin, left: CommitId, right: &CommitId) -> Result<CommitId, F
     let (clean, tree) =
         run_git(dir, &["merge-tree", "--write-tree", a, b], Mode::MergeTree).await?;
     if !clean {
-        retain_conflict_tip(dir, a).await?;
-        retain_conflict_tip(dir, b).await?;
+        retain_conflict_tip(dir, &left).await?;
+        retain_conflict_tip(dir, right).await?;
         return Err(Failure::Conflict {
             repository: pin.repository.id,
             left,

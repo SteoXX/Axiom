@@ -324,6 +324,18 @@ async fn late_conflict_retains_the_intermediate_merge_and_never_replaces_a_ref()
         Err(Failure::Invalid(Error::Git))
     );
     assert_eq!(git(dir, &["rev-parse", &name]), p.base.as_str());
+    // Exercise both an existing target and a dangling symbolic reference.
+    // Git 2.43 would replace the latter on a create-only update.
+    for target in ["refs/heads/main", "refs/heads/missing"] {
+        git(dir, &["symbolic-ref", &name, target]);
+        assert_eq!(
+            compose(&pins, &edits).await,
+            Err(Failure::Invalid(Error::Git))
+        );
+        assert_eq!(git(dir, &["symbolic-ref", "--no-recurse", &name]), target);
+    }
+    assert_eq!(git(dir, &["rev-parse", "refs/heads/main"]), p.base.as_str());
+    assert!(git(dir, &["for-each-ref", "refs/heads/missing"]).is_empty());
     for edit in &edits {
         assert_eq!(Git.inspect(&edit.run).await.unwrap(), edit.candidate);
     }

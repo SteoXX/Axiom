@@ -199,6 +199,7 @@ pub(super) enum Mode {
     Normal,
     Isolated,
     MergeTree,
+    SymbolicRef,
     MergeCommit(u64),
 }
 
@@ -263,7 +264,7 @@ pub(super) async fn run_git(
         let code = child.0.wait().await.map_err(|_| Error::Git)?.code();
         match code {
             Some(0) => Ok((true, bytes)),
-            Some(1) if matches!(mode, Mode::MergeTree) => Ok((false, bytes)),
+            Some(1) if matches!(mode, Mode::MergeTree | Mode::SymbolicRef) => Ok((false, bytes)),
             _ => Err(Error::Git),
         }
     })
