@@ -293,6 +293,7 @@ mod tests {
             project: serde_json::from_value(report["thread"]["projectId"].clone()).unwrap(),
             binding: None,
             implementation: None,
+            delivery: None,
         };
         report["thread"]["branch"] = json!(run.branch);
         report["thread"]["title"] = json!(title(&run));

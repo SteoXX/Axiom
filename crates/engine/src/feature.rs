@@ -1,5 +1,6 @@
 //! One local feature at a time. Each mutating operation has a durable intent.
 use crate::clarification::{self, Profile, ProjectId, ThreadId, TurnId, valid_input};
+use crate::delivery::Delivery;
 use crate::implementation::{Implementation, Stage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -49,10 +50,14 @@ pub struct Run {
     pub project: Option<ProjectId>,
     pub binding: Option<Binding>,
     pub implementation: Option<Implementation>,
+    pub delivery: Option<Delivery>,
 }
 
 impl Run {
     pub fn permits_replacement(&self) -> bool {
+        if self.delivery.as_ref().is_some_and(Delivery::pending) {
+            return false;
+        }
         if !self.cancelled
             && self
                 .implementation
@@ -92,6 +97,8 @@ impl Run {
 pub enum Error {
     InvalidInput,
     Git,
+    Destination,
+    Forge,
     NoChanges,
     InvalidCandidate,
     TestUnavailable,
@@ -239,6 +246,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
             project: None,
             binding: None,
             implementation,
+            delivery: None,
             cancelled: false,
         };
         self.save(&mut run, Phase::Preparing).await?;
