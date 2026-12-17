@@ -178,19 +178,9 @@ impl PlanningThreads for LocalCli {
             }
             entry.thread_id
         };
-        let report = self
-            .call(
-                &[
-                    "thread",
-                    "show",
-                    &thread.to_string(),
-                    "--messages",
-                    "100",
-                    "--json",
-                ],
-                None,
-            )
-            .await?;
+        let id = thread.to_string();
+        let reply = crate::cli::inspect_plan(&self.0, &id).await;
+        let report = Self::decode_reply(&["thread", "show", &id, "--json"], reply).await?;
         observe(report, g, thread)
     }
 }
@@ -294,6 +284,65 @@ mod tests {
         g.protocol = Protocol::V2;
         g.input.brief = "é".repeat(3500);
         assert!(matches!(prompt(&g), Err(Error::InvalidInput)));
+    }
+
+    #[tokio::test]
+    async fn read_large_review_report_with_the_exact_original_prompt() {
+        use axiom_engine::{planning::review::Workspace, settings::Settings};
+        let (mut g, mut report, thread) = fixture();
+        g.protocol = Protocol::V3;
+        g.revision = Revision(2.try_into().unwrap());
+        g.workspace = Some(Box::new(Workspace {
+            registrations: vec![],
+            settings: Settings::default().effective().unwrap(),
+            declared: Default::default(),
+            answers: vec![],
+            plan: None,
+        }));
+        let repo = "44000000-0000-4000-8000-000000000001";
+        let project = g.input.project;
+        g.input.single_task = false;
+        g.input.brief = "b".repeat(3900);
+        g.input.repositories.push(
+            serde_json::from_value(json!({
+                "project":project, "id":repo, "target":"Local","conventions":"c".repeat(3900),
+                "read":["src"],"write":["src"],"capabilities":["Read","Write","Check"],
+                "commands":["cargo test"]
+            }))
+            .unwrap(),
+        );
+        let tasks: Vec<_> = (0..14)
+            .map(|i| {
+                json!({
+                    "id":format!("step-{i}"), "title":"Update file", "objective":"a".repeat(4000),
+                    "dependencies":if i==0 { vec![] } else { vec![format!("step-{}",i-1)] },
+                    "project":project, "target":"Local","role":"Developer",
+                    "scopes":[{"repository":repo,"read":["src"],"write":["src"]}],
+                    "capabilities":["Read","Write","Check"],"outputs":["Updated file"],
+                    "checks":[{"criterion":1,"repository":repo,"command":"cargo test"}]
+                })
+            })
+            .collect();
+        report["thread"]["title"] = json!(g.thread_title());
+        let original = prompt(&g).unwrap();
+        assert!(original.len() > crate::cli::MAX_INPUT);
+        report["messages"][0]["text"] = json!(original);
+        report["messages"][1]["text"] = json!(
+            json!({"Assessed":{
+                "rationale":"Serialize overlapping writes", "tasks":tasks, "impacts":[]
+            }})
+            .to_string()
+        );
+        let text = report.to_string();
+        assert!(text.len() > 64 * 1024);
+        let parsed =
+            LocalCli::decode_reply(&["thread", "show"], Ok(super::super::Reply::Success(text)))
+                .await
+                .unwrap();
+        let (_, Response::Proposed(proposal)) = observe(parsed, &g, thread).unwrap() else {
+            panic!("expected proposal")
+        };
+        proposal.validate(&g.input).unwrap();
     }
 
     #[test]

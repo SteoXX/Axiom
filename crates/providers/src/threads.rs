@@ -70,8 +70,15 @@ impl LocalCli {
         args: &[&str],
         input: Option<cli::Input<'_>>,
     ) -> Result<T, Error> {
-        match cli::execute(&self.0, args, input).await {
-            Ok(Reply::Success(text)) if args.starts_with(&["thread", "list"]) => {
+        Self::decode_reply(args, cli::execute(&self.0, args, input).await).await
+    }
+
+    async fn decode_reply<T: serde::de::DeserializeOwned + Send + 'static>(
+        args: &[&str],
+        result: Result<Reply, DiscoveryError>,
+    ) -> Result<T, Error> {
+        match result {
+            Ok(Reply::Success(text)) if matches!(args, ["thread", "show" | "list", ..]) => {
                 tokio::task::spawn_blocking(move || decode(&text))
                     .await
                     .map_err(|_| Error::Unexpected)?

@@ -16,7 +16,7 @@ use tokio::{
 
 pub(super) const MAX_INPUT: usize = 8192;
 // A reviewed plan includes the prior task graph and its saved decisions.
-// Keep room for both the echoed request and the proposal in a 64 KiB report.
+// Inspection also needs space for the echoed request, the proposal and JSON escaping.
 pub(super) const MAX_REVIEW_INPUT: usize = 16 * 1024;
 
 pub(super) enum Input<'a> {
@@ -35,6 +35,7 @@ impl<'a> Input<'a> {
 }
 
 const MAX_BYTES: u64 = 64 * 1024;
+const MAX_PLAN_REPORT: u64 = 512 * 1024;
 // The host CLI prints every page of the project's thread list at once.
 const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -134,6 +135,27 @@ pub(super) async fn execute(
     args: &[&str],
     input: Option<Input<'_>>,
 ) -> Result<Reply, DiscoveryError> {
+    let list = matches!(args, ["thread","list","--project",id,"--json"] if *id != super::NIL_PROJECT && !id.starts_with("./"));
+    let limit = if list { MAX_LIST_BYTES } else { MAX_BYTES };
+    execute_bounded(path, args, input, limit).await
+}
+
+pub(super) async fn inspect_plan(path: &Path, thread: &str) -> Result<Reply, DiscoveryError> {
+    execute_bounded(
+        path,
+        &["thread", "show", thread, "--messages", "100", "--json"],
+        None,
+        MAX_PLAN_REPORT,
+    )
+    .await
+}
+
+async fn execute_bounded(
+    path: &Path,
+    args: &[&str],
+    input: Option<Input<'_>>,
+    limit: u64,
+) -> Result<Reply, DiscoveryError> {
     let input = input.map(Input::bounded).transpose()?;
 
     let mut command = Command::new(path);
@@ -184,9 +206,11 @@ pub(super) async fn execute(
             }
             Ok(())
         };
-        let list = matches!(args, ["thread","list","--project",id,"--json"] if *id != super::NIL_PROJECT && !id.starts_with("./"));
-        let limit = if list { MAX_LIST_BYTES } else { MAX_BYTES };
-        let (output, error, ()) = tokio::try_join!(read_pipe(stdout,limit), read_pipe(stderr, MAX_BYTES), write)?;
+        let (output, error, ()) = tokio::try_join!(
+            read_pipe(stdout, limit),
+            read_pipe(stderr, MAX_BYTES),
+            write
+        )?;
         let status = child.0.wait().await.map_err(|_| DiscoveryError::Failed)?;
         if status.success() {
             Ok(Reply::Success(
@@ -315,6 +339,11 @@ mod tests {
     async fn reject_truncated_output() {
         let large = vec![b'x'; MAX_BYTES as usize + 1];
         assert_eq!(read_pipe(&large[..], MAX_LIST_BYTES).await.unwrap(), large);
+        assert_eq!(read_pipe(&large[..], MAX_PLAN_REPORT).await.unwrap(), large);
+        assert_eq!(
+            read_pipe(&vec![0; MAX_PLAN_REPORT as usize + 1][..], MAX_PLAN_REPORT).await,
+            Err(DiscoveryError::InvalidOutput)
+        );
         assert_eq!(
             read_pipe(&large[..], MAX_BYTES).await,
             Err(DiscoveryError::InvalidOutput)
