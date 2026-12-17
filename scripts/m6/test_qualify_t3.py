@@ -34,7 +34,13 @@ set -eu
 case "$1" in
     --version) echo 't3 v0.1.16' ;;
     policy) cat policy ;;
-    thread) case "$2" in
+    thread)
+        if [ "$3" = --help ]; then
+            [ "$2" != "${MISSING:-none}" ] || exit 1
+            printf '%s\\n' --json --provider --model --option --title --messages --project
+            exit 0
+        fi
+        case "$2" in
         start) cat >/dev/null; echo start >> launches; exit "${FAIL:-0}" ;;
         show) cat show ;;
         configure) [ "$#" = 4 ] && [ "$4" = --json ] && cat selection ;;
@@ -92,6 +98,14 @@ esac
         self.assertNotEqual(self.invoke(start()).returncode, 0)
         self.ledger.unlink()
         self.assertNotEqual(self.invoke(start()).returncode, 0)
+        self.assertFalse((self.root / "launches").read_text())
+
+    def test_all_required_controls_are_checked_before_each_role(self):
+        for command in ["configure", "show", "list", "start"]:
+            self.env["MISSING"] = command
+            for role, effort in [("plan", "high"), ("feature", "medium"), ("review", "medium")]:
+                self.assertNotEqual(self.invoke(start(role, effort)).returncode, 0)
+        self.assertEqual(self.ledger.read_text(), "axiom-m6-v1\n")
         self.assertFalse((self.root / "launches").read_text())
 
     def test_customized_profile_never_reserves_a_planning_turn(self):

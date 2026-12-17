@@ -90,6 +90,18 @@ def worker(t3):
     header, slots, saved = receipt.read_bytes().split(b"\n", 2)
     require(header == b"axiom-single-worker-v2" and 1 <= int(slots) <= 65535)
     require(read(t3, ["--version"]).strip() == b"t3 v0.1.16")
+    # Every role needs observable effort and exactly the supported controls.
+    # Do this before reserving quota, even if an earlier discovery succeeded.
+    for command, flags in {
+        "start": {b"--provider", b"--model", b"--option", b"--title", b"--json"},
+        "configure": {b"--json"},
+        "show": {b"--json", b"--messages"},
+        "list": {b"--project", b"--json"},
+    }.items():
+        help_text = read(t3, ["thread", command, "--help"])
+        advertised = {line.split()[0] for line in help_text.splitlines()
+                      if line.lstrip().startswith(b"--")}
+        require(flags <= advertised)
     require(b"The running server (pid " in saved and b", started " in saved
             and read(t3, ["policy", "show"]).strip() == saved.strip())
 
