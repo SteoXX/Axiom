@@ -9,6 +9,7 @@ pub(super) fn Inspector(
     language: Language,
     task: Task,
     g: Generation,
+    mut editing: Signal<bool>,
     disabled: bool,
     submit: EventHandler<Edit>,
 ) -> Element {
@@ -20,7 +21,7 @@ pub(super) fn Inspector(
     let Some(plan) = &w.plan else {
         return rsx! {};
     };
-    let mut editing = use_signal(|| false);
+
     let mut draft = use_signal(|| task.clone());
     let mut question = use_signal(String::new);
     let mut reason = use_signal(String::new);

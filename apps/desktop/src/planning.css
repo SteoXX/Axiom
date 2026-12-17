@@ -24,3 +24,6 @@
 .plan-inspector strong { display:block; margin-bottom:.3rem; }
 .plan-form label { display:grid; gap:.3rem; }
 @media(max-width:1020px) { .plan-body { grid-template-columns:minmax(0,1fr); } }
+
+.plan-canvas { display:grid; border:0; margin:0; padding:0; min-width:0; }
+.plan-form .plan-check { display:flex; }

@@ -586,4 +586,115 @@ mod review_tests {
             .unwrap();
         assert_eq!(edit(db, &reviewed, Edit::Approve).await, Err(Error::Stale));
     }
+    #[tokio::test]
+    async fn replan_preserves_only_identical_independent_task_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, project, req) = setup(dir.path()).await;
+        let db = &p.journal;
+        let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+        let g = p
+            .request(&project, req, Model::SolMedium, settings)
+            .await
+            .unwrap();
+        let mut tasks = vec![
+            task(&g, "a", &[]),
+            task(&g, "b", &["a"]),
+            task(&g, "other", &[]),
+            task(&g, "asked", &[]),
+            task(&g, "join", &["b", "other", "asked"]),
+        ];
+        let mut approved = propose(&p, &g, tasks.clone(), &[]).await;
+        // A simulated previously verified revision exercises invalidation.
+        // Planning itself has no verifier and cannot produce this evidence.
+        let head = axiom_engine::implementation::CommitId::try_from("b".repeat(40)).unwrap();
+        for mark in approved
+            .workspace
+            .as_mut()
+            .unwrap()
+            .plan
+            .as_mut()
+            .unwrap()
+            .endorsements
+            .values_mut()
+        {
+            mark.verified_head = Some(head.clone());
+        }
+        approved.sequence += 1;
+        db.append(&approved).await.unwrap();
+        let question = Question {
+            question: "Which label?".into(),
+            reason: "Copy unclear".into(),
+            choices: vec![],
+            recommended: None,
+        };
+        let pending = edit(db, &approved, Edit::Ask(tasks[3].id.clone(), question))
+            .await
+            .unwrap();
+        assert_eq!(pending.plan().unwrap().endorsements.len(), 3);
+        let ctx = pending.decision().unwrap().unwrap().context;
+        decisions::answer(
+            db,
+            &ctx,
+            Answer {
+                choice: None,
+                text: "Include".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let answered = db.generation(ctx.run).await.unwrap().unwrap();
+        assert_eq!(answered.plan().unwrap().tasks, tasks);
+        let resumed = p.continue_after_answer(&answered).await.unwrap();
+        tasks[0].title = "Changed ancestor".into();
+        let unchanged = tasks[2].id.clone();
+        let reviewed = propose(&p, &resumed, tasks, &[]).await;
+        let plan = reviewed.plan().unwrap();
+        assert_eq!(plan.disposition, Disposition::Awaiting);
+        assert_eq!(plan.endorsements.len(), 1);
+        assert_eq!(plan.endorsements[&unchanged].verified_head, Some(head));
+        assert_eq!(plan.endorsements[&unchanged].revision, Revision::FIRST);
+    }
+
+    #[tokio::test]
+    async fn current_ceiling_blocks_a_second_launch_without_claiming_its_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, project, mut req) = setup(dir.path()).await;
+        let db = &p.journal;
+        let mut ceiling = Overrides::default();
+        ceiling
+            .limits
+            .insert(axiom_engine::settings::Limit::GlobalAgents, 1);
+        let settings = db
+            .save_settings(project.id, 0, Layer::Ceilings, ceiling)
+            .await
+            .unwrap()
+            .effective()
+            .unwrap();
+        let first = p
+            .request(&project, req.clone(), Model::SolMedium, settings.clone())
+            .await
+            .unwrap();
+        req.run = RunId::new();
+        req.request = RequestId::new();
+        assert_eq!(
+            p.request(&project, req.clone(), Model::SolMedium, settings.clone())
+                .await,
+            Err(Error::Limit)
+        );
+        assert!(db.generation(req.run).await.unwrap().is_none());
+        assert_eq!(p.threads.launches.get(), 1);
+        let completed = propose(
+            &p,
+            &first,
+            vec![task(&first, "a", &[])],
+            &[Impact::NewProduct],
+        )
+        .await;
+        assert_eq!(completed.plan().unwrap().disposition, Disposition::Awaiting);
+        assert!(
+            p.request(&project, req, Model::SolMedium, settings)
+                .await
+                .is_ok()
+        );
+    }
 }

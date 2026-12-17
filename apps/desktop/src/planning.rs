@@ -20,13 +20,20 @@ use axiom_engine::{
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::{LocalCli, T3};
 use dioxus::prelude::*;
-use std::collections::BTreeSet;
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Busy(pub Signal<bool>);
 
-// Canvas owns the signal. Cancelling the scoped future on an unexpected
-// unmount must release the navigation lock, even before its first poll.
+// Canvas owns each project's operation. Leaving a screen must not set
+// feedback on a dead editor or navigate away from another project.
+fn use_mounted() -> Rc<Cell<bool>> {
+    let live = use_hook(|| Rc::new(Cell::new(true)));
+    let on_exit = live.clone();
+    use_drop(move || on_exit.set(false));
+    live
+}
+
 struct Pending(Signal<bool>);
 
 impl Drop for Pending {
@@ -132,6 +139,7 @@ pub(crate) fn Generate(
 ) -> Element {
     let l = language.plan();
     let mut busy = use_context::<Busy>().0;
+    let mounted = use_mounted();
     let mut error = use_signal(|| None);
     let mut authorized = use_signal(|| None::<RequestDraft>);
     let text = draft.read();
@@ -204,10 +212,11 @@ pub(crate) fn Generate(
                 let pending=Pending(busy);
                 authorized.set(None);
                 error.set(None);
-                spawn(async move{
+                let mounted=mounted.clone();
+                crate::canvas::spawn_for_tool(busy,async move{
                     let result=start(project,draft,settings).await;
                     drop(pending);
-                    match result {Ok(run)=>review.call(run),Err(e)=>error.set(Some(e))}
+                    if mounted.get(){match result {Ok(run)=>review.call(run),Err(e)=>error.set(Some(e))}}
                 });
             },if busy(){"{language.messages().contacting}"}else{"{l.generate}"}}
         }
@@ -260,6 +269,7 @@ pub(crate) fn Review(
     let l = language.plan();
     let id = project.id;
     let mut busy = use_context::<Busy>().0;
+    let mounted = use_mounted();
     let mut feedback = use_signal(|| None);
     let mut snapshot = use_resource(move || async move {
         journal()
@@ -280,9 +290,13 @@ pub(crate) fn Review(
         busy.set(true);
         let pending = Pending(busy);
         feedback.set(None);
-        spawn(async move {
+        let mounted = mounted.clone();
+        crate::canvas::spawn_for_tool(busy, async move {
             let result = apply(g, action).await;
             drop(pending);
+            if !mounted.get() {
+                return;
+            }
             if !matches!(result, Err(Error::Invalid(_))) {
                 reload();
             }
@@ -331,6 +345,8 @@ fn Content(
     let run = g.input.run;
     let revision = g.revision.0;
     let plan = g.plan();
+    let editing = use_signal(|| false);
+    let mut legacy_selected = use_signal(|| None);
     let selected = focus
         .read()
         .task
@@ -352,10 +368,10 @@ fn Content(
                 div {class:"plan-actions",
                     strong {id:"plan-disposition","{language.disposition(p.disposition)}"}
                     if p.disposition!=Disposition::Declined{
-                        button {id:"decline-plan",disabled:blocked,onclick:move |_|command.call(Action::Edit(Box::new(Edit::Decline))),"{l.decline}"}
+                        button {id:"decline-plan",disabled:blocked||editing(),onclick:move |_|command.call(Action::Edit(Box::new(Edit::Decline))),"{l.decline}"}
                     }
                     if p.disposition==Disposition::Awaiting{
-                        button {id:"approve-plan",class:"primary",disabled:blocked,onclick:move |_|command.call(Action::Edit(Box::new(Edit::Approve))),"{l.approve} v{revision}"}
+                        button {id:"approve-plan",class:"primary",disabled:blocked||editing(),onclick:move |_|command.call(Action::Edit(Box::new(Edit::Approve))),"{l.approve} v{revision}"}
                     }
                 }
             }
@@ -400,11 +416,20 @@ fn Content(
                         if p.impacts.is_empty(){small {"{l.simple}"}}
                         for impact in &p.impacts {small {"{language.impact(*impact)}"}}
                     }
-                    PlanGraph {language,tasks:p.tasks.clone(),selected:Some(task.id.clone()),onselect:move|id|focus.write().task=Some((run,id))}
+                    fieldset {class:"plan-canvas",disabled:editing()||busy,
+                        PlanGraph {language,tasks:p.tasks.clone(),selected:Some(task.id.clone()),onselect:move|id|focus.write().task=Some((run,id))}
+                    }
                     p {"{p.rationale}"}
                     small {"{l.no_execution}"}
                 }
-                inspector::Inspector {key:"{task.id}",language,task:task.clone(),g:g.clone(),disabled:blocked,submit:move|edit|command.call(Action::Edit(Box::new(edit)))}
+                inspector::Inspector {key:"{task.id}",language,task:task.clone(),g:g.clone(),editing,disabled:blocked,submit:move|edit|command.call(Action::Edit(Box::new(edit)))}
+            }
+        } else if let State::NonExecutable{rationale,tasks}=&g.state {
+            p {class:"notice","{l.legacy}"}
+            p {"{rationale}"}
+            PlanGraph {language,tasks:tasks.clone(),selected:legacy_selected(),onselect:move|id|legacy_selected.set(Some(id))}
+            if let Some(task)=tasks.iter().find(|t|Some(&t.id)==legacy_selected.read().as_ref()){
+                div {class:"task-detail","data-legacy-task":"{task.id}",strong {"{task.title}"} p {"{task.objective}"}}
             }
         } else {p {class:"notice","{l.legacy}"}}
     }

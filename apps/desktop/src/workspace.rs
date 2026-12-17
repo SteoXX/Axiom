@@ -37,7 +37,7 @@ pub(crate) struct Focus {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Session {
     pub draft: Signal<RequestDraft>,
-    pub planning:Signal<bool>,
+    pub planning: Signal<bool>,
     pub focus: Signal<Focus>,
 }
 
@@ -169,7 +169,7 @@ pub(crate) fn ProjectScreen(
     session: Session,
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
-    use_context_provider(||crate::planning::Busy(session.planning));
+    use_context_provider(|| crate::planning::Busy(session.planning));
     let mut focus = session.focus;
     use WorkspaceView::*;
     match current {

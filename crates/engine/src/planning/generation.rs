@@ -89,6 +89,17 @@ pub struct Generation {
     pub state: State,
 }
 
+impl Generation {
+    /// Correlation marker for the active turn. Reviewed edits have no turn.
+    pub fn thread_title(&self) -> String {
+        if self.protocol == Protocol::V3 {
+            format!("Axiom plan {} v{}", self.id, self.revision.0)
+        } else {
+            format!("Axiom plan {}", self.id)
+        }
+    }
+}
+
 pub enum Response {
     Running,
     NativePending,

@@ -14,7 +14,15 @@ A narrow request can require one task with `single_task`. A planning model may e
 
 [Validation](../crates/engine/src/planning/validate.rs) allows one to 64 tasks with stable IDs and one final result reachable from every task. Dependencies must order overlapping writes against reads and writes in the same repository. Repository-relative prefixes use forward slashes and `.` for the whole repository. Write access requires matching read scope. A verifier cannot request writes. This route supports only local targets. Structural validation cannot prove semantic agreement between free-text instructions or that a command tests the stated behavior. Review those before approval. Checkout isolation and real path containment remain execution responsibilities.
 
-A valid graph is explicitly `NonExecutable` pending later review and admission. A model clarification becomes `NeedsInput`. Native T3 work remains `NativePending` on the original thread. No outcome launches a worker or runs the proposed commands. See [ADR 009](adr/009-planning.md) for restart behavior and [testing](TESTING.md#planning) for the example.
+The standalone planning example records a valid graph as `NonExecutable`. Desktop requests with catalog permissions enter `Review`. A model clarification becomes `NeedsInput`. Native T3 work remains `NativePending` on the original thread. No outcome launches a worker or runs the proposed commands. See [ADR 009](adr/009-planning.md) for restart behavior and [testing](TESTING.md#planning) for the example.
+
+### Review in the desktop
+
+The [desktop](../apps/desktop/src/planning.rs) supplies selected local registrations, exact check commands and operator-selected read and write prefixes. Every catalog-bound append checks the current project, T3 binding, selected registrations and frozen policy. Missing or changed grants stop the transition. Live provider availability and billing remain separate. Authorize one Codex planning turn at a time through the configured T3 project. No paid fallback is configured.
+
+The [review engine](../crates/engine/src/planning/review.rs) unions declared and reported impacts. Multiple selected repositories always add an impact. An empty impact list means a simple plan. Missing assessment is an invalid response. Semantic classification relies on the operator and model. The resulting labels explain the [confirmation decision](PRODUCT.md#autonomy). A manually edited plan or replacement for an existing graph always needs fresh approval. Rejection clears the plan’s approvals. Replacing a task creates a revision even on a previously declined plan.
+
+The [journal](adr/012-plan-review.md) preserves the latest graph through task questions. Continuing after an answer starts a new operation within the same request and run. The new revision has a distinct T3 title. Switching projects preserves the original operation and cannot send a late result to another project.
 
 ## Example
 
