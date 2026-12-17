@@ -33,10 +33,42 @@ fn main() {
         .with_window(window)
         .with_menu(None)
         .with_background_color((16, 17, 19, 255));
+    let config = if smoke_enabled() {
+        smoke_startup(config)
+    } else {
+        config
+    };
     launch::launch_virtual_dom(dom, config);
 }
 
+fn smoke_startup(config: Config) -> Config {
+    use dioxus_desktop::tao::event::{Event, StartCause};
+
+    let start = std::time::Instant::now();
+    let mut first_pass = true;
+    eprintln!("AXIOM_SMOKE_STAGE launch");
+    config
+        .with_on_window(move |_, _| {
+            eprintln!("AXIOM_SMOKE_STAGE native-window {:?}", start.elapsed());
+        })
+        .with_custom_event_handler(move |event, _| match event {
+            Event::NewEvents(StartCause::Init) => {
+                eprintln!("AXIOM_SMOKE_STAGE event-loop {:?}", start.elapsed());
+            }
+            Event::MainEventsCleared if first_pass => {
+                first_pass = false;
+                eprintln!("AXIOM_SMOKE_STAGE first-pass {:?}", start.elapsed());
+            }
+            _ => {}
+        })
+}
+
 fn shell(workspace: WorkspaceSnapshot) -> Element {
+    use_hook(|| {
+        if smoke_enabled() {
+            eprintln!("AXIOM_SMOKE_STAGE first-render");
+        }
+    });
     let count = use_signal(|| workspace.project_count);
     let mut language = use_signal(|| Language::from_locale(sys_locale::get_locale().as_deref()));
     use_effect(move || {
@@ -70,16 +102,29 @@ fn profile_path() -> Option<PathBuf> {
         .or_else(|| dirs::data_local_dir().map(|dir| dir.join("Axiom")))
 }
 
+fn smoke_enabled() -> bool {
+    env::var_os("AXIOM_DESKTOP_SMOKE").is_some_and(|value| value == "1")
+}
+
 // Query the real WebView for the workspace heading before closing its window.
 async fn smoke_test_heading(_: Event<MountedData>) {
-    if !env::var_os("AXIOM_DESKTOP_SMOKE").is_some_and(|value| value == "1") {
+    if !smoke_enabled() {
         return;
     }
-
-    match document::eval(include_str!("smoke.js"))
-        .join::<String>()
-        .await
-    {
+    eprintln!("AXIOM_SMOKE_STAGE mounted");
+    let mut smoke = document::eval(include_str!("smoke.js"));
+    let result = smoke.join::<String>();
+    tokio::pin!(result);
+    let outcome = loop {
+        tokio::select! {
+            done = &mut result => break done,
+            phase = smoke.recv::<String>() => match phase {
+                Ok(name) => eprintln!("AXIOM_SMOKE_STAGE {name}"),
+                Err(_) => break result.await,
+            }
+        }
+    };
+    match outcome {
         Ok(details) if details.starts_with("SMOKE_ERROR ") => eprintln!("{details}"),
         Ok(details) => {
             println!(

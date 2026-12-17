@@ -29,3 +29,5 @@ Count an intervention when a person must supply a new decision or correction aft
 Compute reduction as 1 minus total capped Axiom active time divided by total capped baseline active time for all matched pairs. If the denominator is zero, report the metric as undefined. Publish per-category counts, medians, outliers, exclusions, uncertainty and elapsed-time tradeoffs. These targets are planning criteria, not statistical guarantees.
 
 Do not release on a failed or missing required gate. Explain failures, link repairs and repeat affected checks. Keep release publication separate from evaluation.
+
+The [M5 Catalog pilot](benchmarks/m5/results.md) compares one cross-repository feature against direct Codex. The [pre-registration](benchmarks/m5/protocol.md) defines the timed pair. Active human time remains unknown.

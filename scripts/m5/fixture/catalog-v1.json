@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "route": "/catalog",
+  "stockParameter": null,
+  "digestHeader": "X-Catalog-Contract",
+  "itemFields": { "id": "string", "inStock": "boolean" }
+}

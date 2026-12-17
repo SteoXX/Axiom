@@ -1,0 +1,34 @@
+{"event": "start", "utc": "2026-12-17T14:38:35.827+00:00", "elapsed_s": 0.0}
+{"event": "planning", "utc": "2026-12-17T14:38:36.158+00:00", "elapsed_s": 0.331}
+{"event": "planner-submitted", "utc": "2026-12-17T14:38:41.679+00:00", "elapsed_s": 5.852}
+{"event": "plan-observed", "utc": "2026-12-17T14:39:21.638+00:00", "elapsed_s": 45.811}
+{"event": "approved", "utc": "2026-12-17T14:39:28.529+00:00", "elapsed_s": 52.702}
+{"event": "task", "utc": "2026-12-17T14:39:33.401+00:00", "task": "A", "state": "Active", "attempt": 1, "elapsed_s": 57.574}
+{"event": "phase", "utc": "2026-12-17T14:39:33.401+00:00", "task": "A", "stage": "Writing", "elapsed_s": 57.574}
+{"event": "implementation.stage", "utc": "2026-12-17T14:39:33.401+00:00", "task": "A", "stage": "Worker", "elapsed_s": 57.574}
+{"event": "task", "utc": "2026-12-17T14:39:33.401+00:00", "task": "B", "state": "Queued", "attempt": 0, "elapsed_s": 57.574}
+{"event": "task", "utc": "2026-12-17T14:39:33.401+00:00", "task": "C", "state": "Queued", "attempt": 0, "elapsed_s": 57.574}
+{"event": "task", "utc": "2026-12-17T14:39:33.401+00:00", "task": "D", "state": "Queued", "attempt": 0, "elapsed_s": 57.574}
+{"event": "task", "utc": "2026-12-17T14:39:55.910+00:00", "task": "A", "state": "Succeeded", "attempt": 1, "elapsed_s": 80.083}
+{"event": "implementation.stage", "utc": "2026-12-17T14:39:55.910+00:00", "task": "A", "stage": "Passed", "elapsed_s": 80.083}
+{"event": "task", "utc": "2026-12-17T14:39:56.411+00:00", "task": "B", "state": "Active", "attempt": 1, "elapsed_s": 80.584}
+{"event": "phase", "utc": "2026-12-17T14:39:56.411+00:00", "task": "B", "stage": "Writing", "elapsed_s": 80.584}
+{"event": "implementation.stage", "utc": "2026-12-17T14:39:56.411+00:00", "task": "B", "stage": "Worker", "elapsed_s": 80.584}
+{"event": "task", "utc": "2026-12-17T14:39:56.411+00:00", "task": "C", "state": "Active", "attempt": 1, "elapsed_s": 80.584}
+{"event": "phase", "utc": "2026-12-17T14:39:56.411+00:00", "task": "C", "stage": "Writing", "elapsed_s": 80.584}
+{"event": "implementation.stage", "utc": "2026-12-17T14:39:56.911+00:00", "task": "C", "stage": "Worker", "elapsed_s": 81.084}
+{"event": "implementation.stage", "utc": "2026-12-17T14:40:34.932+00:00", "task": "B", "stage": "Committed", "elapsed_s": 119.105}
+{"event": "implementation.stage", "utc": "2026-12-17T14:40:35.433+00:00", "task": "B", "stage": "Testing", "elapsed_s": 119.606}
+{"event": "task", "utc": "2026-12-17T14:40:37.934+00:00", "task": "B", "state": "Succeeded", "attempt": 1, "elapsed_s": 122.107}
+{"event": "implementation.stage", "utc": "2026-12-17T14:40:37.934+00:00", "task": "B", "stage": "Passed", "elapsed_s": 122.107}
+{"event": "implementation.stage", "utc": "2026-12-17T14:40:45.939+00:00", "task": "C", "stage": "Testing", "elapsed_s": 130.112}
+{"event": "task", "utc": "2026-12-17T14:40:48.441+00:00", "task": "C", "state": "Succeeded", "attempt": 1, "elapsed_s": 132.614}
+{"event": "implementation.stage", "utc": "2026-12-17T14:40:48.441+00:00", "task": "C", "stage": "Passed", "elapsed_s": 132.614}
+{"event": "task", "utc": "2026-12-17T14:40:48.941+00:00", "task": "D", "state": "Active", "attempt": 1, "elapsed_s": 133.114}
+{"event": "phase", "utc": "2026-12-17T14:40:48.941+00:00", "task": "D", "stage": "Composing", "elapsed_s": 133.114}
+{"event": "phase", "utc": "2026-12-17T14:40:49.441+00:00", "task": "D", "stage": "Checking", "elapsed_s": 133.614}
+{"event": "task", "utc": "2026-12-17T14:40:53.944+00:00", "task": "D", "state": "Succeeded", "attempt": 1, "elapsed_s": 138.117}
+{"event": "phase", "utc": "2026-12-17T14:40:53.944+00:00", "task": "D", "stage": "Passed", "elapsed_s": 138.117}
+{"event": "schedule-observed-terminal", "utc": "2026-12-17T14:40:53.944+00:00", "elapsed_s": 138.117}
+{"event": "review-request", "utc": "2026-12-17T14:40:59.564+00:00", "elapsed_s": 143.737}
+{"event": "accepted", "utc": "2026-12-17T14:41:35.132+00:00", "elapsed_s": 179.306}

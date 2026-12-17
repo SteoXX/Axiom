@@ -1,0 +1,320 @@
+{
+  "before": {
+    "source": "198c5b51a1c3e677d4b08745d80b6f3e9cc3db61",
+    "attempt": 1,
+    "receipts": [
+      {
+        "recorded_utc": "2026-12-17 14:57:02",
+        "phase": "Failed",
+        "exit": 1,
+        "check_ms": 37046,
+        "events": [
+          {
+            "utc": "2026-12-17T14:56:27.197+00:00",
+            "event": "serving",
+            "project": "catalog",
+            "head": "f7ad84175f5acb60e2ca34839ff5bab448a42b74",
+            "port": 44341
+          }
+        ],
+        "diagnostic": "Missing companion check"
+      },
+      {
+        "recorded_utc": "2026-12-17 14:57:04",
+        "phase": "Failed",
+        "exit": 1,
+        "check_ms": 2022,
+        "events": [
+          {
+            "utc": "2026-12-17T14:57:04.580+00:00",
+            "event": "serving",
+            "project": "sibling",
+            "head": "d0998632ca655b8296277111e569613e6f3965e3",
+            "port": 40287
+          },
+          {
+            "utc": "2026-12-17T14:57:04.646+00:00",
+            "event": "expected-failure",
+            "reason": "intentional unrelated verification failure"
+          }
+        ]
+      }
+    ]
+  },
+  "after": {
+    "source": "6617095814580a6f87b0a12f9c2459692245481b",
+    "attempt": 2,
+    "receipts": [
+      {
+        "recorded_utc": "2026-12-17 14:59:15",
+        "phase": "Failed",
+        "exit": 1,
+        "check_ms": 2006,
+        "events": [
+          {
+            "utc": "2026-12-17T14:59:15.403+00:00",
+            "event": "serving",
+            "project": "sibling",
+            "head": "d0998632ca655b8296277111e569613e6f3965e3",
+            "port": 35919
+          },
+          {
+            "utc": "2026-12-17T14:59:15.470+00:00",
+            "event": "expected-failure",
+            "reason": "intentional unrelated verification failure"
+          }
+        ]
+      },
+      {
+        "recorded_utc": "2026-12-17 14:59:17",
+        "phase": "Passed",
+        "exit": 0,
+        "check_ms": 8580,
+        "events": [
+          {
+            "utc": "2026-12-17T14:59:10.611+00:00",
+            "event": "serving",
+            "project": "catalog",
+            "head": "f7ad84175f5acb60e2ca34839ff5bab448a42b74",
+            "port": 42931
+          },
+          {
+            "utc": "2026-12-17T14:59:17.186+00:00",
+            "event": "journey-passed",
+            "source": "1f0ab2608004aaad6699f465358e680f33fa4ed9",
+            "client": "29f5f4edfb9c4a2243706e6cbb319293740e9ae0",
+            "contract_sha256": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+          }
+        ]
+      }
+    ]
+  },
+  "observations": [
+    {
+      "utc": "2026-12-17T14:59:08.228+00:00",
+      "tasks": [
+        [
+          "D",
+          1,
+          "Failed"
+        ],
+        [
+          "U",
+          1,
+          "Failed"
+        ]
+      ],
+      "leases": 0
+    },
+    {
+      "utc": "2026-12-17T14:59:10.773+00:00",
+      "tasks": [
+        [
+          "U",
+          1,
+          "Failed"
+        ],
+        [
+          "D",
+          2,
+          "Active"
+        ]
+      ],
+      "leases": 1
+    },
+    {
+      "utc": "2026-12-17T14:59:13.430+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Active"
+        ]
+      ],
+      "leases": 2
+    },
+    {
+      "utc": "2026-12-17T14:59:13.760+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Active"
+        ]
+      ],
+      "leases": 2
+    },
+    {
+      "utc": "2026-12-17T14:59:14.091+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Active"
+        ]
+      ],
+      "leases": 2
+    },
+    {
+      "utc": "2026-12-17T14:59:14.421+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Active"
+        ]
+      ],
+      "leases": 2
+    },
+    {
+      "utc": "2026-12-17T14:59:15.242+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Active"
+        ]
+      ],
+      "leases": 2
+    },
+    {
+      "utc": "2026-12-17T14:59:15.573+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Failed"
+        ]
+      ],
+      "leases": 1
+    },
+    {
+      "utc": "2026-12-17T14:59:15.903+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Failed"
+        ]
+      ],
+      "leases": 1
+    },
+    {
+      "utc": "2026-12-17T14:59:16.233+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Failed"
+        ]
+      ],
+      "leases": 1
+    },
+    {
+      "utc": "2026-12-17T14:59:16.563+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Failed"
+        ]
+      ],
+      "leases": 1
+    },
+    {
+      "utc": "2026-12-17T14:59:16.894+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Failed"
+        ]
+      ],
+      "leases": 1
+    },
+    {
+      "utc": "2026-12-17T14:59:17.224+00:00",
+      "tasks": [
+        [
+          "D",
+          2,
+          "Active"
+        ],
+        [
+          "U",
+          2,
+          "Failed"
+        ]
+      ],
+      "leases": 1
+    },
+    {
+      "utc": "2026-12-17T14:59:17.554+00:00",
+      "tasks": [
+        [
+          "U",
+          2,
+          "Failed"
+        ],
+        [
+          "D",
+          2,
+          "Succeeded"
+        ]
+      ],
+      "leases": 0
+    }
+  ],
+  "integrity": "ok",
+  "original_checkouts_clean": true
+}

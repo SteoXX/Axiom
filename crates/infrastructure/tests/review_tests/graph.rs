@@ -546,3 +546,105 @@ async fn directory_rename_conflict_preserves_both_writers_and_allows_independent
     assert_eq!(git(&source, &["rev-parse", "HEAD"]), base);
     assert!(git(&source, &["status", "--porcelain"]).is_empty());
 }
+
+#[tokio::test]
+async fn failed_project_does_not_cancel_another_projects_original_worker_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (planner, catalog, request) = setup(dir.path()).await;
+    let db = &planner.journal;
+    let sibling = super::scheduler::project(dir.path(), db, "unrelated").await;
+    for project in [&catalog, &sibling] {
+        let repo = &project.repositories[0];
+        let mut registration = repo.registration.clone();
+        let Target::Local(path) = &registration.target else {
+            unreachable!()
+        };
+        git(path, &["commit", "--allow-empty", "-m", "synthetic base"]);
+        registration.checks = vec![BACKEND_CHECK.into()];
+        let rev = db.catalog().await.unwrap().revision;
+        let current = db
+            .change_catalog(rev, Change::Update(project.id, repo.id, registration))
+            .await
+            .unwrap();
+        let mut input = request.clone();
+        input.request = RequestId::new();
+        input.run = RunId::new();
+        input.repositories[0].repository = repo.id;
+        let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+        let generation = planner
+            .request(
+                current.project(project.id).unwrap(),
+                input,
+                Model::SolMedium,
+                settings,
+            )
+            .await
+            .unwrap();
+        // Identical task IDs, relative paths and checks belong to different projects.
+        let mut writer = task(&generation, "backend", &[]);
+        writer.checks[0].command = BACKEND_CHECK.into();
+        let approved = propose(&planner, &generation, vec![writer], &[]).await;
+        db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
+            .await
+            .unwrap();
+    }
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    let one = reserve(db, "backend").await;
+    let two = reserve(db, "backend").await;
+    let (good, bad) = if one.task.project == catalog.id {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_eq!(bad.task.project, sibling.id);
+    let primary = Threads::new(Some(BACKEND), None);
+    let unrelated = Threads {
+        value: "unexpected version",
+        ..Threads::new(Some(BACKEND), None)
+    };
+    let (a, b) = tokio::join!(
+        drive(db, &good, &primary, Step::Start(&root)),
+        drive(db, &bad, &unrelated, Step::Start(&root)),
+    );
+    assert_eq!((a, b), (Ok(Observation::Running), Ok(Observation::Running)));
+    assert_eq!(db.active().await.unwrap().len(), 2);
+    unrelated.completed.set(true);
+    assert_eq!(
+        drive(db, &bad, &unrelated, Step::Inspect).await,
+        Ok(Observation::Failed)
+    );
+    let failure = db.worker_run(bad.lease.operation).await.unwrap().unwrap();
+    let evidence = failure
+        .implementation
+        .as_ref()
+        .unwrap()
+        .evidence
+        .as_ref()
+        .unwrap();
+    assert_eq!(evidence.exit, Some(1));
+    let original = db.worker_run(good.lease.operation).await.unwrap().unwrap();
+    assert_ne!(failure.path, original.path);
+    planner.journal.close().await;
+
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let active = db.active().await.unwrap();
+    assert_eq!(active.len(), 1);
+    let restored = &active[0];
+    assert_eq!(restored.lease.operation, good.lease.operation);
+    assert!(!restored.may_start());
+    let verified = finish(&db, restored, &primary).await;
+    assert_eq!(original.id, verified.id);
+    assert_eq!(
+        git(&verified.check_path(), &["rev-parse", "HEAD"]),
+        candidate(&verified)
+    );
+    assert_ne!(evidence.directory, verified.check_path());
+    assert_eq!(
+        db.worker_run(bad.lease.operation).await.unwrap(),
+        Some(failure)
+    );
+    assert_eq!((primary.starts.get(), unrelated.starts.get()), (1, 1));
+    assert!(db.active().await.unwrap().is_empty());
+}

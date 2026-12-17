@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "route": "/catalog",
+  "stockParameter": "onlyInStock",
+  "stockDefault": false,
+  "invalidStockStatus": 400,
+  "digestHeader": "X-Catalog-Contract",
+  "itemFields": { "id": "string", "inStock": "boolean" }
+}

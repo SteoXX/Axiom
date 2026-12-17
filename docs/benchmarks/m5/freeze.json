@@ -1,0 +1,59 @@
+{
+  "frozen": "2026-12-17T14:38:35.788+00:00",
+  "source": "99f7b68532f24e3f986b1776a337a147d1dd4b58",
+  "bases": {
+    "backend": "7e911c3713ccd20f16e9725080ae256ab0316fe1",
+    "client": "05f582b729b67716766a026311a4a0bbd9c189e8",
+    "sibling": "d0998632ca655b8296277111e569613e6f3965e3"
+  },
+  "base_sha": "986eadc060db2820474efee330a0e3393fc082b8db14884d4c97822a503cd328",
+  "checks": {
+    "contract": [
+      "python3",
+      "-B",
+      "<fixture>/verify.py",
+      "contract"
+    ],
+    "backend": [
+      "python3",
+      "-B",
+      "<fixture>/verify.py",
+      "backend"
+    ],
+    "client": [
+      "python3",
+      "-B",
+      "<fixture>/verify.py",
+      "client"
+    ],
+    "integrated": [
+      "python3",
+      "-B",
+      "<fixture>/verify.py",
+      "integrated"
+    ]
+  },
+  "files": {
+    "BRIEF.md": "1bfbbf5b04635459de72b471f7b04082f8223fb24de0a266b43ed59da2a5efa1",
+    "fixture/backend/Backend.csproj": "93b00aafe9ba0d8b493c53d39cadf0a7269a6c0e4ee551e240c02ae18b9b0bc0",
+    "fixture/backend/Catalog.cs": "a38ae68666f85380e8740629c1cd28ee5418569d64707911a2e4cb8abb09b85d",
+    "fixture/backend/Program.cs": "efeb3acdd5d8ec9610265b6904930836a168cb8fa893d1db3addb62ab0e1cc2c",
+    "fixture/catalog-v1.json": "2f7dc66b1160ef3ffefac61395400bddc2a01ae5bc3a9686caff51bcea154393",
+    "fixture/catalog-v2.json": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef",
+    "fixture/client/Client.csproj": "d62ef145ed905e89b7a7871c167626f246eeb9ccad3353cfb9b978947e76380c",
+    "fixture/client/Program.cs": "30c87849de270d78b9b1774c9447b20b8980937f5cd731f28be79c7874ee489f",
+    "fixture/common/CatalogContract.cs": "2c7ae1b80c6c715734bd1b9d580f9a72180b6c7451718ba2ffa2be74aa65ff47",
+    "fixture/common/NuGet.Config": "5256a7e3e07d2c5c94f7a1e6c45f39aab011c659c5e2d53e452dea525ce04575",
+    "fixture/common/global.json": "837cf4b5979ad31c3e9805c07f0dbbc32e98a541d7cea4efefa8d335073c852e",
+    "fixture.py": "aecff82df3bf656e0e6d659568ddbd4e7af954feb28d146925c56947b0f36ccd",
+    "schedule_input.py": "abc40ce959082895db6a8f569470d49c3bcbad117ffdd5e0d96300c81f4ed52d",
+    "verify.py": "825c237a6969b833886a41e215acfd5553e7b4f6d20bfef5b98a01d21788e886"
+  },
+  "model": "gpt-6.2-sol",
+  "reasoning": "medium",
+  "elapsed_cap": 1800,
+  "active_cap": 900,
+  "project_max": 2,
+  "global_max": 2,
+  "attempt_cap": 2
+}
