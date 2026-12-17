@@ -56,3 +56,11 @@
 .review-panel details > :not(summary) { margin-top:.5rem; }
 .review-panel summary { line-height:1.55; }
 .review-row { border-top:1px solid var(--line); padding-top:.55rem; }
+
+.publication-repo,.publication-candidate,.publication-receipt { display:grid; gap:.55rem; min-width:0; }
+.publication-receipt { border-left:2px solid #576477; padding-left:.75rem; }
+.publication-receipt a { color:#9cc8ff; }
+.publication-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); gap:.8rem; }
+.publication-fields label { display:grid; gap:.3rem; min-width:0; font-size:.9rem; }
+.publication-fields input { min-width:0; background:#101113; border:1px solid #474b53; border-radius:.4rem; padding:.55rem; color:inherit; font:inherit; }
+.publication .plan-check span { color:inherit; }

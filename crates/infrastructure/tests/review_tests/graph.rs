@@ -107,6 +107,13 @@ impl FeatureThreads for &Threads<'_> {
 }
 
 async fn enqueue(dir: &Path) -> (SqliteJournal, Generation, PathBuf, String) {
+    enqueue_with_review(dir, true).await
+}
+
+async fn enqueue_with_review(
+    dir: &Path,
+    independent: bool,
+) -> (SqliteJournal, Generation, PathBuf, String) {
     let (planner, project, request) = setup(dir).await;
     let db = &planner.journal;
     let repo = &project.repositories[0];
@@ -129,6 +136,13 @@ async fn enqueue(dir: &Path) -> (SqliteJournal, Generation, PathBuf, String) {
         .unwrap()
         .projects
         .remove(0);
+    if !independent {
+        let mut prefs = db.settings(project.id).await.unwrap();
+        prefs.project.flags.insert(Flag::IndependentReview, false);
+        db.save_settings(project.id, prefs.revision, Layer::Project, prefs.project)
+            .await
+            .unwrap();
+    }
     let settings = db.settings(project.id).await.unwrap().effective().unwrap();
     let g = planner
         .request(&project, request, Model::SolMedium, settings)

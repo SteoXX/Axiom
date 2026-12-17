@@ -41,6 +41,7 @@ impl View {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    Checks,
     Only,
     Automatic,
     Inspect,
@@ -148,6 +149,23 @@ async fn drive(
     }
     if schedule(db, run).await?.sequence != sequence || db.review_limits(run).await? != limits {
         return Err(Error::Stale);
+    }
+    if action == Action::Checks {
+        if db
+            .verify_delivery_at(
+                run,
+                Consent {
+                    request: RequestId::new(),
+                    sequence,
+                    revision,
+                    limits,
+                },
+            )
+            .await?
+        {
+            finish_batch(db, cli, driver, run, sequence).await?;
+        }
+        return Ok(());
     }
     if action == Action::Repair {
         let batch = db
@@ -280,6 +298,12 @@ pub(super) fn Panel(
                 }
             }
             if start {
+                if current.is_none() {
+                    div {class:"plan-actions",
+                        button {id:"verify-delivery",disabled,onclick:move |_|send.call(Action::Checks),"{l.checks_only}"}
+                        small {"{l.checks_help}"}
+                    }
+                }
                 small { "{l.instructions}" }
                 div {class:"plan-actions",
                     button {id:"review-only",disabled,onclick:move |_|send.call(Action::Only),"{l.review}"}

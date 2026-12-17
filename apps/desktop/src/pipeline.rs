@@ -1,4 +1,5 @@
 //! Canvas owns the in-process driver. Navigation only drops its projection.
+mod publication;
 mod review;
 use crate::{
     canvas::{launcher, spawn_for_tool},
@@ -103,6 +104,7 @@ fn worker_error(error: WorkerError) -> Error {
 }
 
 pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Signal<usize>) {
+    publication::provide();
     let driver = use_signal(Driver::default);
     use_context_provider(|| driver);
     let active = use_memo(move || driver.read().working || !driver.read().reviewing.is_empty());
@@ -464,6 +466,10 @@ pub(crate) fn Controls(
                 let action=s.clone();
                 let retry=s.clone();
                 let failed=s.tasks.iter().find(|t|t.state==TaskState::Failed && t.operation==snapshot.operation).map(|t|t.id.clone());
+                let checks=if s.state!=State::Cancelled && snapshot.review.as_ref().is_some_and(|v|v.current.is_none()){
+                    s.tasks.iter().filter(|t|t.state==TaskState::Failed && s.standalone_check(&t.id))
+                        .map(|t|(t.id.clone(),s.derived[&t.id].clone())).collect::<Vec<_>>()
+                }else{vec![]};
                 let inspect=s.clone();
                 rsx!{
                     div{class:"plan-actions pipeline-bar",
@@ -481,12 +487,36 @@ pub(crate) fn Controls(
                         if s.state!=State::Cancelled && s.derived.is_empty() && snapshot.review.as_ref().is_some_and(|v| v.current.is_none()) && let Some(id)=failed {
                             button {id:"retry-schedule",disabled:!online,onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))), {l.retry} }
                         }
+                        for (id,owner) in checks {
+                            {{
+                                let retry_check=s.clone();
+                                rsx!{
+                                    button {key:"{id}",disabled:disabled||!online,onclick:move |_|send.call(Command::Control(retry_check.clone(),Control::Retry(id.clone()))), "{l.retry} · {owner}" }
+                                }
+                            }}
+                        }
                         if active || pending {
                             button {id:"inspect-schedule",disabled:!online,onclick:move |_|send.call(Command::Inspect(inspect.clone())), {l.inspect} }
                         }
                     }
                     if has_writer && let Some(view) = snapshot.review {
-                        review::Panel { schedule:s, view, language, discovery, disabled:disabled || !online }
+                        {{
+                            let run=s.run;
+                            let sequence=s.sequence;
+                            let finished=s.status()==axiom_engine::history::Status::Finished;
+                            let revision=view.current.as_ref().map_or(0,|r|r.revision);
+                            let reviewing=driver.read().reviewing.contains(&run);
+                            rsx!{
+                                review::Panel { schedule:s, view, language, discovery, disabled:disabled || !online }
+                                for key in [(run,sequence,revision)] {
+                                    publication::Panel {
+                                        key:"{key:?}", run, sequence, finished, language,
+                                        registrations:g.workspace.as_ref().map(|w|w.registrations.clone()).unwrap_or_default(),
+                                        disabled:disabled || reviewing
+                                    }
+                                }
+                            }
+                        }}
                     }
                 }
             }}

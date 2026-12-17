@@ -71,3 +71,97 @@ async fn composed_checks_survive_restart_and_run_again_on_the_repaired_revision(
     assert!(db.inspect_review(run, &clean).await.unwrap().clear());
     assert_eq!((reviewer.starts.get(), clean.starts.get()), (1, 1));
 }
+
+#[tokio::test]
+async fn optional_review_allows_composed_delivery_checks_without_a_reviewer() {
+    use axiom_engine::delivery::publication::Block;
+    use axiom_infrastructure::inspection::Consent;
+    let dir = tempfile::tempdir().unwrap();
+    let (db, g, _, _) = enqueue_with_review(dir.path(), false).await;
+    let run = g.input.run;
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    for (name, file) in [("contract", CONTRACT), ("backend", BACKEND), ("ui", UI)] {
+        let grant = reserve(&db, name).await;
+        let worker = Threads::new(Some(file), None);
+        drive(&db, &grant, &worker, Step::Start(&root))
+            .await
+            .unwrap();
+        finish(&db, &grant, &worker).await;
+    }
+    let composed = check_only(&db, &root).await;
+    let before = db.delivery_candidates(run).await.unwrap().remove(0);
+    assert!(!before.review_required);
+    assert_eq!(before.block, Some(Block::Checks));
+    let consent = Consent {
+        request: RequestId::new(),
+        sequence: before.sequence,
+        revision: None,
+        limits: db.review_limits(run).await.unwrap(),
+    };
+    assert!(db.verify_delivery_at(run, consent).await.unwrap());
+    assert!(db.verify_delivery_at(run, consent).await.is_err());
+    // Simulate a known failed verifier. Its retry reuses the ordinary
+    // scheduler and budget without invalidating any writer or starting AI.
+    let failed = db.reserve(&provider()).await.unwrap().unwrap();
+    assert_eq!(failed.task.role, Role::Verifier);
+    db.observe(failed.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    let snapshot = view(&db, &g).await;
+    assert!(snapshot.standalone_check(&failed.task.id));
+    assert!(
+        db.control(
+            RequestId::new(),
+            &snapshot,
+            Control::Retry(g.plan().unwrap().tasks[0].id.clone())
+        )
+        .await
+        .is_err()
+    );
+    db.control(
+        RequestId::new(),
+        &snapshot,
+        Control::Retry(failed.task.id.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        db.control(
+            RequestId::new(),
+            &snapshot,
+            Control::Retry(failed.task.id.clone())
+        )
+        .await
+        .is_err()
+    );
+    for _ in 0..3 {
+        assert_eq!(check_only(&db, &root).await.vector, composed.vector);
+    }
+    let latest = view(&db, &g).await;
+    let retried = latest
+        .tasks
+        .iter()
+        .find(|t| t.id == failed.task.id)
+        .unwrap();
+    assert_eq!(retried.attempts, 2);
+    assert_ne!(retried.operation, Some(failed.lease.operation));
+    let after = db.delivery_candidates(run).await.unwrap().remove(0);
+    assert_eq!(after.head, before.head);
+    assert_eq!(after.block, None);
+    assert!(
+        !db.verify_delivery_at(
+            run,
+            Consent {
+                request: RequestId::new(),
+                sequence: after.sequence,
+                ..consent
+            }
+        )
+        .await
+        .unwrap()
+    );
+    assert!(db.review(run).await.unwrap().is_none());
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+}

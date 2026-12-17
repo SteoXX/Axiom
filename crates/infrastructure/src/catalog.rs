@@ -47,7 +47,7 @@ impl SqliteJournal {
             .fetch_one(&self.pool)
             .await
             .map_err(|_| Error::Storage)?;
-        let reviews: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM review_events")
+        let reviews: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0)+(SELECT coalesce(max(id),0) FROM publication_events) FROM review_events")
             .fetch_one(&self.pool)
             .await
             .map_err(|_| Error::Storage)?;
@@ -133,7 +133,7 @@ impl SqliteJournal {
             }
         }
         let pending: Vec<(String, String)> =
-            sqlx::query_as("SELECT project_id,run_id FROM active_reviews")
+            sqlx::query_as("SELECT project_id,run_id FROM active_reviews UNION SELECT project_id,run_id FROM active_publications")
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -211,7 +211,7 @@ impl SqliteJournal {
              AND ?4 = (SELECT coalesce(max(revision), 0) FROM features)
              AND ?5 = (SELECT coalesce(max(rowid), 0) FROM planning)
              AND ?6 = (SELECT coalesce(max(id), 0) FROM schedules)
-             AND ?7 = (SELECT coalesce(max(id),0) FROM review_events)",
+             AND ?7 = (SELECT coalesce(max(id),0)+(SELECT coalesce(max(id),0) FROM publication_events) FROM review_events)",
         )
         .bind(expected)
         .bind(state)

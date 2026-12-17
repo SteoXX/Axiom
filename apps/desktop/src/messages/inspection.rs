@@ -9,6 +9,8 @@ use axiom_infrastructure::inspection::Stage;
 pub(crate) struct ReviewLabels {
     pub title: &'static str,
     pub review: &'static str,
+    pub checks_only: &'static str,
+    pub checks_help: &'static str,
     pub automatic: &'static str,
     pub inspect: &'static str,
     pub repair: &'static str,
@@ -40,6 +42,11 @@ impl Language {
         ReviewLabels {
             title: tr("Independent review", "Revisione indipendente"),
             review: tr("Review only", "Solo revisione"),
+            checks_only: tr("Run missing checks", "Esegui verifiche mancanti"),
+            checks_help: tr(
+                "Only run missing checks on the integrated commits. Preview delivery to check the result. No AI review will start.",
+                "Esegui solo le verifiche mancanti sui commit integrati. Controlla il risultato nell’anteprima di consegna. Nessuna revisione AI verrà avviata.",
+            ),
             automatic: tr("Review and repair", "Rivedi e correggi"),
             inspect: tr("Check original review", "Controlla revisione originale"),
             repair: tr("Repair and recheck", "Correggi e verifica"),
@@ -160,6 +167,8 @@ fn review_controls_states_and_findings_are_localized() {
         let c = l.inspection();
         [
             c.title,
+            c.checks_only,
+            c.checks_help,
             c.automatic,
             c.review,
             c.repair,
