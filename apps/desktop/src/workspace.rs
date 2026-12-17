@@ -1,0 +1,185 @@
+//! Project-local navigation state lives for the lifetime of this desktop.
+//! The database remains authoritative for work, history and permissions.
+mod navigation;
+mod request;
+mod runs;
+pub(crate) use navigation::Frame;
+pub(crate) use request::RequestDraft;
+
+use crate::{
+    canvas::WorkspaceView,
+    catalog,
+    discovery::{DiscoveryPanel, Report},
+    history::{Page, ProjectPage},
+    messages::Language,
+    profile_path,
+};
+use axiom_engine::{
+    catalog::{Catalog, Project, Repository},
+    clarification::{self, ProjectId},
+    decisions::DecisionId,
+    history::Error,
+    ids::RunId,
+    planning::TaskId,
+    provider::Readiness,
+};
+use axiom_infrastructure::SqliteJournal;
+use dioxus::prelude::*;
+use std::{cell::RefCell, rc::Rc};
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Focus {
+    pub run: Option<RunId>,
+    pub task: Option<(RunId, TaskId)>,
+    pub decision: Option<DecisionId>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Session {
+    pub draft: Signal<RequestDraft>,
+    pub focus: Signal<Focus>,
+}
+
+struct SavedSession {
+    project: ProjectId,
+    repositories: Vec<Repository>,
+    state: Session,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Sessions(Rc<RefCell<Vec<SavedSession>>>);
+
+impl Sessions {
+    // Called only during the Canvas render, so both signals belong to that
+    // persistent scope. A late event always edits the original project's draft.
+    pub(crate) fn for_project(&self, project: &Project) -> Session {
+        let mut sessions = self.0.borrow_mut();
+        if let Some(saved) = sessions.iter().find(|saved| saved.project == project.id) {
+            return saved.state;
+        }
+        let session = Session {
+            draft: Signal::new(RequestDraft::default()),
+            focus: Signal::new(Focus::default()),
+        };
+        sessions.push(SavedSession {
+            project: project.id,
+            repositories: project.repositories.clone(),
+            state: session,
+        });
+        session
+    }
+
+    // A repair can keep a repository ID while changing its target, base or
+    // checks. Require a fresh selection for that registration.
+    pub(crate) fn reconcile(&self, catalog: &Catalog) {
+        self.0.borrow_mut().retain_mut(|saved| {
+            let Some(project) = catalog.project(saved.project) else {
+                return false;
+            };
+            if saved.repositories != project.repositories {
+                saved
+                    .state
+                    .draft
+                    .write()
+                    .retain_unchanged(&saved.repositories, &project.repositories);
+                saved.repositories.clone_from(&project.repositories);
+            }
+            true
+        });
+    }
+}
+
+async fn journal() -> Result<SqliteJournal, Error> {
+    SqliteJournal::open(&profile_path().ok_or(Error::Storage)?)
+        .await
+        .map_err(|e| match e {
+            clarification::Error::NewerSchema => Error::NewerSchema,
+            _ => Error::Storage,
+        })
+}
+
+// T3 reports server reachability separately. Its CLI cannot verify the
+// provider account or billing, which still require an explicit check.
+fn ready(discovery: Report) -> bool {
+    matches!(discovery.read().as_ref(), Some(Ok((d, Some(_)))) if d.server == Readiness::Ready)
+}
+
+#[component]
+pub(crate) fn Empty(
+    language: Language,
+    discovery: Report,
+    catalog: Signal<catalog::State>,
+    navigate: EventHandler<WorkspaceView>,
+) -> Element {
+    let copy = language.workspace();
+    rsx! {
+        section { class: "workspace empty",
+            h1 { "{language.view(WorkspaceView::Overview)}" }
+            div { class: "empty-prompt",
+                if catalog.read().busy {
+                    p { role: "status", "{language.catalog().loading}" }
+                } else if let Some(error) = catalog.read().error {
+                    p { role: "alert", class: "notice", "{language.catalog_error(error)}" }
+                } else {
+                    h2 { "{copy.first}" }
+                    p { "{copy.first_hint}" }
+                    if !catalog.read().data.unassigned.is_empty() {
+                        p { class: "notice", "{language.catalog().unassigned}" }
+                    }
+                }
+                button { class: "primary", disabled: catalog.read().busy, onclick: move |_| navigate.call(WorkspaceView::Projects),
+                    "{language.catalog().new_project}"
+                }
+            }
+        }
+        DiscoveryPanel { language, discovery, busy: false }
+    }
+}
+
+#[component]
+pub(crate) fn ProjectInbox(
+    language: Language,
+    discovery: Report,
+    project: Option<ProjectId>,
+    initial: Option<DecisionId>,
+) -> Element {
+    let mut all = use_signal(|| false);
+    let scope = if all() { None } else { project };
+    rsx! {
+        if project.is_some() {
+            label { class: "inbox-switch",
+                input { r#type: "checkbox", checked: all(), onchange: move |e| all.set(e.checked()) }
+                "{language.workspace().all_projects}"
+            }
+        }
+        for key in [scope] {
+            crate::inbox::Inbox { key: "{key:?}", language, discovery, project: scope, initial: if all() { None } else { initial } }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn ProjectScreen(
+    language: Language,
+    discovery: Report,
+    current: WorkspaceView,
+    project: Project,
+    session: Session,
+    navigate: EventHandler<WorkspaceView>,
+) -> Element {
+    use WorkspaceView::*;
+    match current {
+        History | Settings => rsx! {
+            ProjectPage { language, project: project.id, archived: project.archived, name: project.name,
+                page: if current == History { Page::History } else { Page::Settings },
+                back: move |_| navigate.call(Projects)
+            }
+        },
+        Request => rsx! {
+            request::NewRequest { project, language, discovery, draft: session.draft }
+        },
+        _ => rsx! {
+            runs::Dashboard { project, language, discovery, focus: session.focus, navigate, current }
+        },
+    }
+}

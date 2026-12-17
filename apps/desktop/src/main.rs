@@ -8,6 +8,7 @@ mod implementation;
 mod inbox;
 mod linked;
 mod messages;
+mod workspace;
 
 use std::env::{self, consts};
 use std::path::PathBuf;
@@ -24,7 +25,7 @@ fn main() {
     let dom = VirtualDom::new_with_props(shell, engine.workspace());
     let window = WindowBuilder::new()
         .with_title("Axiom")
-        .with_inner_size(LogicalSize::new(1060, 680));
+        .with_inner_size(LogicalSize::new(1260, 800));
     let config = Config::new()
         .with_window(window)
         .with_menu(None)
@@ -43,25 +44,11 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
     });
     let messages = language().messages();
     let other = language().other();
-    let switch_to = other.messages();
 
     rsx! {
         style { {include_str!("shell.css")} }
         main { lang: messages.code, onmounted: smoke_test_heading,
-            header {
-                strong { "Axiom" }
-                span { "{messages.projects} · {count}" }
-                button {
-                    lang: switch_to.code,
-                    onclick: move |_| language.set(other),
-                    "{switch_to.name}"
-                }
-                button {
-                    onclick: |_| dioxus_desktop::window().close(),
-                    "{messages.close}"
-                }
-            }
-            Canvas { language: language(), count }
+            Canvas { language: language(), count, switch_language: move |_| language.set(other) }
         }
     }
 }
@@ -82,6 +69,7 @@ async fn smoke_test_heading(_: Event<MountedData>) {
         .join::<String>()
         .await
     {
+        Ok(details) if details.starts_with("SMOKE_ERROR ") => eprintln!("{details}"),
         Ok(details) => {
             println!(
                 "AXIOM_SMOKE_RENDERED {}/{} {details}",

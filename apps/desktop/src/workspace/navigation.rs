@@ -1,0 +1,148 @@
+use super::*;
+use WorkspaceView::*;
+
+fn item(view: WorkspaceView) -> (&'static str, &'static str) {
+    match view {
+        Overview => (
+            "overview",
+            "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+        ),
+        Projects => (
+            "projects",
+            "M2 7V5a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z M2 10h20",
+        ),
+        Request => ("new-request", "M12 3v18 M3 12h18"),
+        Runs => ("runs", "M3 12h4l3-7 4 14 3-7h4"),
+        History => ("history", "M3 5v5h5 M3 10a9 9 0 1 1 1 7 M12 7v5l4 2"),
+        Inbox => ("inbox", "M3 14l3-10h12l3 10v5H3z M3 14h5l2 3h4l2-3h5"),
+        Clarification => ("local", "M4 4h16v13H9l-5 4z M8 9h8 M8 13h5"),
+        Implementation => ("implementation", "M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 4l-4 16"),
+        Linked => ("linked", "M3 4h18v13H3z M12 17v4 M7 21h10"),
+        Settings => (
+            "settings",
+            "M3 7h3m6 0h9 M3 17h9m6 0h3 M6 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M12 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
+        ),
+    }
+}
+
+#[component]
+pub(super) fn Icon(view: WorkspaceView) -> Element {
+    rsx! {
+        svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none", stroke: "currentColor",
+            stroke_width: "1.6", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+            path { d: item(view).1 }
+        }
+    }
+}
+
+#[component]
+fn Pending(project: Option<ProjectId>) -> Element {
+    let count = use_resource(move || async move {
+        Some(journal().await.ok()?.inbox(project).await.ok()?.len())
+    });
+    rsx! {
+        if let Some(Some(n)) = count.read().as_ref() && *n > 0 {
+            span { class: "badge", "{n}" }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn Frame(
+    language: Language,
+    switch_language: EventHandler<()>,
+    current: WorkspaceView,
+    navigate: EventHandler<WorkspaceView>,
+    mut catalog: Signal<catalog::State>,
+    locked: bool,
+    discovery: Report,
+    children: Element,
+) -> Element {
+    let copy = language.workspace();
+    let messages = language.messages();
+    let other = language.other().messages();
+    let data = catalog.read();
+    let active = data.current();
+    let scoped = !matches!(current, Implementation | Clarification | Linked);
+    let id = active.map(|p| p.id);
+    let groups: [(&str, &[WorkspaceView]); 4] = [
+        (copy.workspace, &[Overview, Projects, Request]),
+        (copy.delivery, &[Runs, History, Inbox]),
+        (copy.tools, &[Clarification, Implementation, Linked]),
+        ("", &[Settings]),
+    ];
+    rsx! {
+        style { {include_str!("workspace.css")} }
+        nav { class: "workspace-nav", aria_label: "{copy.workspace}",
+            div { class: "wordmark",
+                svg { view_box: "0 0 32 26", width: "30", height: "25", fill: "currentColor", "aria-hidden": "true",
+                    path { d: "M0 25L14 0h5L5 25z M9 25l5-9h5l-5 9z M17 10l3-5 12 20h-6z" }
+                }
+                "Axiom"
+            }
+            for (heading, views) in groups {
+                div { class: "nav-cluster",
+                    if !heading.is_empty() { small { "{heading}" } }
+                    for view in views.iter().copied() {
+                        {{
+                            let needs_project = matches!(view, Request | Runs | History | Settings);
+                            let unavailable = (needs_project && active.is_none())
+                                || (view == Request && active.is_some_and(|p| p.archived))
+                                || (view == Linked && discovery.read().is_none());
+                            rsx! {
+                                button { id: item(view).0, aria_pressed: current == view,
+                                    disabled: locked || unavailable,
+                                    onclick: move |_| navigate.call(view),
+                                    Icon { view }
+                                    "{language.view(view)}"
+                                    if view == Inbox && current != Inbox {
+                                        for key in [(id, current)] {
+                                            Pending { key: "{key:?}", project: id }
+                                        }
+                                    }
+                                }
+                            }
+                        }}
+                    }
+                }
+            }
+        }
+        header { class: "workspace-bar",
+            div { class: "crumbs",
+                if scoped && !data.data.projects.is_empty() {
+                    span { class: "monogram", "aria-hidden": "true",
+                        {active.and_then(|p| p.name.chars().next()).map(|c| c.to_uppercase().to_string()).unwrap_or_default()}
+                    }
+                    select { id: "project-switch", aria_label: "{copy.active_project}", disabled: locked || data.needs_refresh(),
+                        onchange: move |event| {
+                            if !locked && let Ok(id) = ProjectId::parse(&event.value()) {
+                                catalog.write().choose(id);
+                            }
+                        },
+                        if active.is_none() {
+                            option { disabled: true, selected: true, value: "", "{copy.active_project}" }
+                        }
+                        for project in &data.data.projects {
+                            option { value: "{project.id}", selected: id == Some(project.id),
+                                "{project.name}"
+                                if project.archived { " · {language.catalog().archived}" }
+                            }
+                        }
+                    }
+                } else if scoped {
+                    span { "{copy.workspace}" }
+                } else {
+                    span { "{copy.tools}" }
+                }
+                span { "aria-hidden": "true", "›" }
+                strong { "{language.view(current)}" }
+            }
+            if scoped && let Some(id) = id && data.data.busy(id) {
+                span { class: "work-indicator", "{language.catalog().active}" }
+            }
+            button { id: "language", lang: other.code, onclick: move |_| switch_language.call(()), "{other.name}" }
+            button { id: "close", onclick: |_| dioxus_desktop::window().close(), "{messages.close}" }
+        }
+        div { class: "workspace-surface", {children} }
+    }
+}

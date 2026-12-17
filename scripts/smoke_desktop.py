@@ -32,7 +32,7 @@ def redact_paths(output, workdir):
 
 
 def seed_inbox(directory):
-    """Two v5 planning questions. Neither record can launch a provider."""
+    """Seed v5 questions, running turns and proposals for offline navigation."""
     root = Path(__file__).resolve().parents[1] / "crates" / "infrastructure"
     with closing(sqlite3.connect(Path(directory) / "clarifications.sqlite3")) as db:
         for name in ["0001_clarifications", "0002_features", "0005_planning"]:
@@ -51,6 +51,46 @@ def seed_inbox(directory):
                 "INSERT INTO planning(project_id, run_id, sequence, plan_id, state) VALUES(?,?,1,?,?)",
                 (request["project"], request["run"], plan["id"], json.dumps(plan)),
             )
+        # Two recoverable projects with separate active turns and recorded
+        # task lists. Reuse task IDs deliberately to catch unscoped selection.
+        for index in (3, 4):
+            project_id = f"41000000-0000-4000-8000-{index:012d}"
+            for active in (False, True):
+                number = 10 * index + int(active)
+                source = root / "examples" / "planning" / "simple.json"
+                request = json.loads(source.read_text(encoding="utf-8"))
+                request.update({
+                    "project": project_id,
+                    "request": f"42000000-0000-4000-8000-{number:012d}",
+                    "run": f"43000000-0000-4000-8000-{number:012d}",
+                    "brief": f"Project {index} " + ("running" if active else "proposal"),
+                })
+                repo = request["repositories"][0]
+                repo["project"] = project_id
+                repo["id"] = f"44000000-0000-4000-8000-{index:012d}"
+                tasks = [
+                    {
+                        "id": f"step-{n}", "title": f"Project {index} task {n}",
+                        "objective": f"Check component {n}",
+                        "dependencies": [] if n == 1 else ["step-1"],
+                        "project": project_id, "target": "Local", "role": "Developer",
+                        "scopes": [{"repository": repo["id"], "read": ["names"], "write": ["names"]}],
+                        "capabilities": ["Read", "Write", "Check"], "outputs": [f"component-{n}"],
+                        "checks": [{"criterion": 1, "repository": repo["id"], "command": repo["commands"][0]}],
+                    }
+                    for n in (1, 2)
+                ]
+                plan = {
+                    "id": f"45000000-0000-4000-8000-{number:012d}",
+                    "input": request, "sequence": 1, "revision": 1,
+                    "t3_project": project_id, "binding": None,
+                    "model": "local/t3@0.1.16/codex/gpt-6.2-sol/medium",
+                    "state": "Running" if active else {"NonExecutable": {"rationale": "Fixture", "tasks": tasks}},
+                }
+                db.execute(
+                    "INSERT INTO planning(project_id, run_id, sequence, plan_id, state) VALUES(?,?,1,?,?)",
+                    (project_id, request["run"], plan["id"], json.dumps(plan)),
+                )
         db.commit()
 
 

@@ -4,7 +4,10 @@ use axiom_engine::{
     feature,
     ids::RunId,
 };
-use axiom_infrastructure::{SqliteJournal, catalog::inspect_checkout};
+use axiom_infrastructure::{
+    SqliteJournal,
+    catalog::{CheckoutIssue, checkout_status, inspect_checkout},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -413,4 +416,122 @@ async fn local_changes_remain_visible_when_git_hides_untracked_files() {
     assert!(!inspect_checkout(&target).await.unwrap().dirty);
     fs::write(dir.path().join("notes"), "unsaved work").unwrap();
     assert!(inspect_checkout(&target).await.unwrap().dirty);
+}
+
+#[cfg(unix)]
+async fn check_denied_metadata(target: &Target, path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = fs::metadata(path).unwrap();
+    let permissions = metadata.permissions();
+    assert!(checkout_status(target).await.is_ok());
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    let access = if metadata.is_dir() {
+        fs::read_dir(path).map(drop)
+    } else {
+        fs::File::open(path).map(drop)
+    };
+    let status = checkout_status(target).await;
+    fs::set_permissions(path, permissions).unwrap();
+    // Privileged users can still read mode-000 metadata.
+    if access.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+        assert_eq!(status, Err(CheckoutIssue::Permission));
+    }
+    assert!(checkout_status(target).await.is_ok());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn readable_checkout_with_inaccessible_git_metadata_reports_permission() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = dunce::canonicalize(repo(tmp.path(), "accessible")).unwrap();
+    let marker = path.join(".git");
+    let target = Target::Local(path);
+    check_denied_metadata(&target, &marker).await;
+    check_denied_metadata(&target, &marker.join("HEAD")).await;
+}
+
+#[tokio::test]
+async fn status_supports_a_git_worktree_file_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = repo(tmp.path(), "source");
+    git(
+        &path,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "seed",
+        ],
+    );
+    let sibling = tmp.path().join("sibling");
+    git(
+        &path,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            sibling.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    assert!(sibling.join(".git").is_file());
+    let target = Target::Local(dunce::canonicalize(&sibling).unwrap());
+    let checkout = checkout_status(&target).await.unwrap();
+    assert!(checkout.branch.is_none());
+    assert!(!checkout.dirty);
+    #[cfg(unix)]
+    {
+        let marker = sibling.join(".git");
+        let metadata = dunce::canonicalize(path.join(".git/worktrees/sibling")).unwrap();
+        for pointer in [
+            metadata.clone(),
+            PathBuf::from("../source/.git/worktrees/sibling"),
+        ] {
+            fs::write(&marker, format!("gitdir: {}\n", pointer.display())).unwrap();
+            check_denied_metadata(&target, &marker).await;
+            check_denied_metadata(&target, &metadata).await;
+            check_denied_metadata(&target, &metadata.join("HEAD")).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn reject_oversized_and_multiline_git_markers_before_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let target = Target::Local(root.to_owned());
+    for bytes in [
+        "gitdir: missing\nsecond line".to_owned(),
+        "gitdir: ".to_owned() + &"x".repeat(256 * 1024),
+    ] {
+        fs::write(root.join(".git"), bytes).unwrap();
+        assert_eq!(
+            checkout_status(&target).await,
+            Err(CheckoutIssue::Unavailable)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reject_special_files_in_place_of_git_marker_or_head() {
+    use std::os::unix::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    for path in [".git", ".git/HEAD"] {
+        let root = tmp
+            .path()
+            .join(if path == ".git" { "marker" } else { "head" });
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let _listener = UnixListener::bind(file).unwrap();
+        assert_eq!(
+            checkout_status(&Target::Local(root)).await,
+            Err(CheckoutIssue::Unavailable)
+        );
+    }
 }

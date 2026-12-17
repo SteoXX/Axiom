@@ -10,15 +10,18 @@ use axiom_engine::{
     ids::{RepositoryId, RunId},
     planning::Journal,
 };
-use axiom_infrastructure::{SqliteJournal, catalog::inspect_checkout};
+use axiom_infrastructure::{
+    SqliteJournal,
+    catalog::{CheckoutIssue, checkout_status},
+};
 use dioxus::prelude::*;
 
 #[derive(Default)]
 pub(crate) struct State {
-    data: Catalog,
+    pub(crate) data: Catalog,
     page: Option<Page>,
     pub busy: bool,
-    error: Option<Error>,
+    pub(crate) error: Option<Error>,
     draft: Draft,
     generation: u64,
     inspection: u64,
@@ -38,7 +41,7 @@ struct Draft {
     checks: String,
 }
 
-fn location(target: &Target) -> String {
+pub(crate) fn location(target: &Target) -> String {
     match target {
         Target::Local(root) => root.display().to_string(),
         Target::T3(reference) => reference.clone(),
@@ -104,7 +107,17 @@ impl Draft {
 }
 
 impl State {
-    fn needs_refresh(&self) -> bool {
+    pub(crate) fn current(&self) -> Option<&Project> {
+        self.draft.project.and_then(|id| self.data.project(id))
+    }
+
+    pub(crate) fn choose(&mut self, id: ProjectId) {
+        if !self.busy && !self.needs_refresh() && self.data.project(id).is_some() {
+            self.select(Some(id));
+        }
+    }
+
+    pub(crate) fn needs_refresh(&self) -> bool {
         self.error == Some(Error::SavedNeedsRefresh)
     }
 
@@ -178,20 +191,25 @@ pub(crate) fn dispatch(mut state: Signal<State>, mut count: Signal<usize>, chang
 }
 
 #[component]
-fn Status(language: Language, target: Target) -> Element {
+pub(crate) fn Status(language: Language, target: Target) -> Element {
     let status = use_resource(move || {
         let target = target.clone();
-        async move { inspect_checkout(&target).await }
+        async move { checkout_status(&target).await }
     });
     let copy = language.catalog();
     match status.read().as_ref() {
         Some(Ok(info)) => {
             let branch = info.branch.as_deref().unwrap_or(copy.detached);
             let dirty = if info.dirty { copy.dirty } else { copy.clean };
-            rsx! { small { "{branch} · {dirty}" } }
+            rsx! { small { "{language.workspace().local} · {branch} · {dirty}" } }
         }
-        Some(Err(_)) => {
-            rsx! { small { class: "notice", {copy.unavailable} } }
+        Some(Err(issue)) => {
+            let text = match issue {
+                CheckoutIssue::Missing => language.workspace().missing,
+                CheckoutIssue::Permission => language.workspace().denied,
+                CheckoutIssue::Unavailable => copy.unavailable,
+            };
+            rsx! { small { class: "notice", "{text}" } }
         }
         None => rsx! { small { {copy.checking} } },
     }
@@ -274,7 +292,7 @@ pub(crate) fn Projects(
                                 div { key: "{item.run}",
                                     code { "{id}" }
                                     PendingPlan { language, run: item.run }
-                                    button { disabled: busy || draft.name.trim().is_empty() || !draft.t3.is_empty(),
+                                    button { "data-recover": "{id}", disabled: busy || draft.name.trim().is_empty() || !draft.t3.is_empty(),
                                         onclick: move |_| {
                                             let name = state.peek().draft.name.trim().to_owned();
                                             send(Change::Recover(id, name));

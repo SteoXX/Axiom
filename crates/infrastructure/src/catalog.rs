@@ -229,6 +229,85 @@ pub struct Checkout {
     pub dirty: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckoutIssue {
+    Missing,
+    Permission,
+    Unavailable,
+}
+
+fn access_issue(error: std::io::Error) -> CheckoutIssue {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => CheckoutIssue::Missing,
+        std::io::ErrorKind::PermissionDenied => CheckoutIssue::Permission,
+        _ => CheckoutIssue::Unavailable,
+    }
+}
+
+// A linked worktree stores a single "gitdir: <path>" line instead of a
+// directory. Its relative paths are based at the marker's parent.
+async fn git_directory(root: &Path) -> Result<PathBuf, CheckoutIssue> {
+    use tokio::io::AsyncReadExt;
+
+    let marker = root.join(".git");
+    let metadata = tokio::fs::symlink_metadata(&marker)
+        .await
+        .map_err(access_issue)?;
+    if metadata.is_dir() {
+        return Ok(marker);
+    }
+    const LIMIT: u64 = 128 * 1024;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return Err(CheckoutIssue::Unavailable);
+    }
+    let mut line = String::new();
+    tokio::fs::File::open(&marker)
+        .await
+        .map_err(access_issue)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut line)
+        .await
+        .map_err(access_issue)?;
+    if line.len() as u64 > LIMIT {
+        return Err(CheckoutIssue::Unavailable);
+    }
+    let path = line
+        .strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .unwrap_or(&line);
+    let path = path
+        .strip_prefix("gitdir: ")
+        .filter(|s| !s.is_empty() && !s.contains(['\0', '\n', '\r']))
+        .ok_or(CheckoutIssue::Unavailable)?;
+    Ok(root.join(path))
+}
+
+/// Keep missing registrations and denied access distinct from Git failures.
+pub async fn checkout_status(target: &Target) -> Result<Checkout, CheckoutIssue> {
+    let Target::Local(root) = target else {
+        return Err(CheckoutIssue::Unavailable);
+    };
+    let _ = tokio::fs::read_dir(root).await.map_err(access_issue)?;
+    let directory = git_directory(root).await?;
+    let _ = tokio::fs::read_dir(&directory)
+        .await
+        .map_err(access_issue)?;
+    // Stat succeeds on unreadable files. Check the actual open, but avoid
+    // opening special files such as named pipes in place of HEAD.
+    let head = directory.join("HEAD");
+    if !tokio::fs::symlink_metadata(&head)
+        .await
+        .map_err(access_issue)?
+        .is_file()
+    {
+        return Err(CheckoutIssue::Unavailable);
+    }
+    tokio::fs::File::open(&head).await.map_err(access_issue)?;
+    inspect_checkout(target)
+        .await
+        .map_err(|_| CheckoutIssue::Unavailable)
+}
+
 /// Inspect only an explicitly selected local checkout. Never reinterpret a
 /// missing registration as the enclosing repository after a folder is moved.
 pub async fn inspect_checkout(target: &Target) -> Result<Checkout, Error> {
@@ -290,6 +369,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn stale_folders_are_distinct_from_opaque_t3_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("moved");
+        assert_eq!(
+            checkout_status(&Target::Local(missing.clone())).await,
+            Err(CheckoutIssue::Missing)
+        );
+        assert_eq!(
+            checkout_status(&Target::T3(missing.display().to_string())).await,
+            Err(CheckoutIssue::Unavailable)
+        );
+    }
+
+    #[test]
+    fn permission_errors_do_not_report_missing_checkout() {
+        assert_eq!(
+            access_issue(std::io::ErrorKind::PermissionDenied.into()),
+            CheckoutIssue::Permission
+        );
+        assert_eq!(
+            access_issue(std::io::ErrorKind::NotFound.into()),
+            CheckoutIssue::Missing
+        );
     }
 
     #[tokio::test]

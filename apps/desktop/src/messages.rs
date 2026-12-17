@@ -3,6 +3,7 @@ mod delivery;
 mod history;
 mod implementation;
 mod inbox;
+mod workspace;
 
 use axiom_engine::linked::{Access, Link, LinkError, Status};
 use axiom_engine::provider::{DiscoveryError, Readiness, Support};

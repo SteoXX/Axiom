@@ -34,9 +34,14 @@ async fn recheck(expected: &Context) -> Result<(), Error> {
 }
 
 #[component]
-pub(crate) fn Inbox(language: Language, discovery: Report, project: Option<ProjectId>) -> Element {
+pub(crate) fn Inbox(
+    language: Language,
+    discovery: Report,
+    project: Option<ProjectId>,
+    initial: Option<DecisionId>,
+) -> Element {
     let key = project.map(|p| p.to_string()).unwrap_or_default();
-    rsx! { Queue { key: "{key}", language, discovery, project } }
+    rsx! { Queue { key: "{key}", language, discovery, project, initial } }
 }
 
 fn active_question(rows: &[Decision], selected: Option<DecisionId>) -> Option<&Decision> {
@@ -46,10 +51,15 @@ fn active_question(rows: &[Decision], selected: Option<DecisionId>) -> Option<&D
 }
 
 #[component]
-fn Queue(language: Language, discovery: Report, project: Option<ProjectId>) -> Element {
+fn Queue(
+    language: Language,
+    discovery: Report,
+    project: Option<ProjectId>,
+    initial: Option<DecisionId>,
+) -> Element {
     let labels = language.inbox();
     let mut items = use_resource(move || async move { journal().await?.inbox(project).await });
-    let mut selected = use_signal(|| None);
+    let mut selected = use_signal(|| initial);
     let mut feedback = use_signal(|| None);
     let mut busy = use_signal(|| false);
     let mut refresh = move || {
