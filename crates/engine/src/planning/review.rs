@@ -212,6 +212,35 @@ impl Plan {
 }
 
 impl Generation {
+    /// Recheck the route after loading a reviewed plan. A local registration
+    /// alone cannot authorize a linked task, or vice versa.
+    pub(crate) fn local_targets_only(&self) -> bool {
+        let (Some(workspace), Some(plan)) = (&self.workspace, self.plan()) else {
+            return false;
+        };
+        let mut local = BTreeSet::new();
+        for r in &workspace.registrations {
+            if !matches!(r.registration.target, catalog::Target::Local(_)) || !local.insert(r.id) {
+                return false;
+            }
+        }
+        let mut granted = BTreeSet::new();
+        for r in &self.input.repositories {
+            if r.target != Target::Local || r.project != self.input.project || !granted.insert(r.id)
+            {
+                return false;
+            }
+        }
+        local == granted
+            && plan.tasks.iter().all(|task| {
+                task.target == Target::Local
+                    && task.project == self.input.project
+                    && !task.scopes.is_empty()
+                    && task.scopes.iter().all(|s| local.contains(&s.repository))
+                    && task.checks.iter().all(|c| local.contains(&c.repository))
+            })
+    }
+
     /// Read-side disclosure only. Appends also check these registrations
     /// inside the transaction that records the decision or launch.
     pub fn current_grants(&self, catalog: &catalog::Catalog) -> bool {

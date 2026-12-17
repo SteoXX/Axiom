@@ -126,6 +126,7 @@ pub fn LinkedPanel(language: Language, mut targets: Signal<Targets>) -> Element 
                 } else {
                     span { "{labels.none}" }
                 }
+                p { id: "linked-dispatch", "{labels.linked_dispatch}" }
                 small { "{labels.link_settings}" }
             }
         }
@@ -161,7 +162,21 @@ mod tests {
         assert!(state.target == Target::Linked(None));
         state.select(initial, first);
         for result in [
+            Err(LinkError::Discovery(
+                axiom_engine::provider::DiscoveryError::Missing,
+            )),
+            Err(LinkError::Unsupported),
             Err(LinkError::ServerOffline),
+            Err(LinkError::Discovery(
+                axiom_engine::provider::DiscoveryError::Denied,
+            )),
+            Ok(Inventory::from([(
+                first,
+                Link {
+                    status: Status::Unreachable,
+                    ..available
+                },
+            )])),
             Ok(Inventory::from([(other, available)])),
             Ok(Inventory::from([(other, available), (first, denied)])),
         ] {

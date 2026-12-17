@@ -206,7 +206,11 @@ for (const language of [nextLanguage, initialLanguage]) {
     if (language !== shell.lang) languageButton.click();
     await verifyMetadata(language);
     const expected = language === "it" ? "Percorso CLI non valido" : "Invalid CLI path";
-    if (shell.querySelector("#start, #send, #inspect, #implementation-start, #delivery-publish, #delivery-reconcile, .link")
+    const dispatch = await waitFor("#linked-dispatch");
+    const disabled = language === "it" ? "Avvio automatico disabilitato" : "Automatic dispatch is disabled";
+    if (!dispatch.textContent.includes(disabled) || dispatch.getBoundingClientRect().height <= 0
+        || shell.querySelector(".links button:not(#check-links)")
+        || shell.querySelector("#start, #send, #inspect, #implementation-start, #delivery-publish, #delivery-reconcile, .link")
         || !shell.querySelector(".links .notice")?.textContent.includes(expected)) {
         throw new Error("Missing CLI did not leave the linked view unavailable");
     }

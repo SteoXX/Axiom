@@ -438,6 +438,9 @@ impl Schedule {
         {
             return Err(Error::Unapproved);
         }
+        if !g.local_targets_only() {
+            return Err(Error::Invalid);
+        }
         plan.validate(&g.input).map_err(|_| Error::Invalid)?;
         let policy = Policy {
             settings: &workspace.settings,
@@ -633,13 +636,20 @@ impl Schedule {
         {
             return Err(Error::Storage);
         }
+        // A restored queue must not turn a linked target into a local lease,
+        // even when the local provider is ready and the catalog still matches.
+        let local = g.local_targets_only();
         for (i, task) in tasks.iter().enumerate() {
             let t = &self.tasks[i];
             if task.id != t.id {
                 return Err(Error::Storage);
             }
             if matches!(t.state, TaskState::Queued(_)) {
-                self.tasks[i].state = TaskState::Queued(self.blocked(t, task, admission));
+                self.tasks[i].state = TaskState::Queued(if local {
+                    self.blocked(t, task, admission)
+                } else {
+                    Some(Blocked::Capability)
+                });
             }
         }
         Ok(())
@@ -664,6 +674,9 @@ impl Schedule {
     }
 
     pub fn launch(&self, g: &Generation, t: &ScheduledTask, lease: Lease) -> Result<Launch, Error> {
+        if !g.local_targets_only() {
+            return Err(Error::Invalid);
+        }
         let task = g
             .plan()
             .and_then(|p| p.tasks.iter().find(|item| item.id == t.id))
