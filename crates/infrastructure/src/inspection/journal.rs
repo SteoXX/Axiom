@@ -131,8 +131,7 @@ pub(super) async fn check_limits(
     run: RunId,
     expected: Limits,
 ) -> Result<(), Error> {
-    let live = history::run_limits(db, run).await.map_err(storage)?;
-    if live.attempts != expected.attempts || live.cycles != expected.cycles {
+    if Limits::read(db, run).await? != expected {
         return Err(Error::Stale);
     }
     Ok(())
@@ -154,23 +153,69 @@ pub(super) async fn exhausted(
     let keys: BTreeSet<_> = review
         .findings
         .iter()
-        .filter(|f| f.actionable(review.cosmetics))
+        .filter(|f| review.eligible(f))
         .map(|f| f.key.clone())
         .collect();
+    if keys.is_empty() {
+        return Ok(());
+    }
     let over = |used: u16, limit: u16| if charged { used > limit } else { used >= limit };
-    if !keys.is_empty()
-        && (over(spent.cycles, limits.cycles)
-            || keys
-                .iter()
-                .any(|k| over(spent.attempts.get(k).copied().unwrap_or(0), limits.attempts)))
+    let cycles_spent = over(spent.cycles, limits.cycles);
+    let previously_stopped = review.stopped.len();
+    let mut denied = BTreeSet::new();
+    for key in keys {
+        let used = spent.attempts.get(&key).copied().unwrap_or_default();
+        let held = quality::prior_stop(tx, run, None, &BTreeSet::from([key.clone()]))
+            .await
+            .map_err(storage)?
+            .is_some();
+        if held || cycles_spent || over(used, limits.attempts) {
+            review.stopped.insert(key.clone());
+            // Preserve a previously answered stop. Keep unequal streaks in
+            // separate receipts so partial resolution cannot misstate usage.
+            if !held && review.findings.iter().any(|f| f.key == key && f.blocking()) {
+                denied.insert(key);
+            }
+        }
+    }
+    if !denied.is_empty() {
+        deny(tx, run, denied).await?
+    }
+    if !review.stopped.is_empty()
+        && ((charged && review.stopped.len() > previously_stopped)
+            || (!charged && !review.repairable()))
     {
+        review.stage = Stage::Exhausted;
+    }
+    Ok(())
+}
+
+pub(super) async fn deny(
+    tx: &mut Transaction<'_, Sqlite>,
+    run: RunId,
+    keys: BTreeSet<ProblemId>,
+) -> Result<(), Error> {
+    let limits = history::run_limits(tx, run).await.map_err(storage)?;
+    let spent = quality::budget(tx, run).await.map_err(storage)?;
+    let mut groups = std::collections::BTreeMap::<u16, BTreeSet<ProblemId>>::new();
+    for key in keys {
+        let used = spent.attempts.get(&key).copied().unwrap_or_default();
+        groups
+            .entry(if spent.cycles >= limits.cycles {
+                0
+            } else {
+                used
+            })
+            .or_default()
+            .insert(key);
+    }
+    for keys in groups.into_values() {
         let outcome = quality::reserve_repair(tx, run, OperationId::new(), keys)
             .await
             .map_err(storage)?;
         if !matches!(outcome, RepairOutcome::Decision(_)) {
             return Err(Error::Storage);
         }
-        review.stage = Stage::Exhausted;
     }
     Ok(())
 }

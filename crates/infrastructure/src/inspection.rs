@@ -1,6 +1,7 @@
 //! Review runs outside the worker tree. Its intent holds a profile slot until
 //! the original turn reaches an observable terminal state.
 pub(crate) mod candidate;
+pub(crate) mod failure;
 mod journal;
 use crate::{SqliteJournal, history, quality, repair, scheduler};
 use axiom_engine::{
@@ -34,9 +35,16 @@ pub struct Review {
     pub revision: i64,
     pub job: Job,
     pub binding: Option<Binding>,
+    #[serde(default)]
+    pub requested_route: Option<axiom_engine::clarification::Profile>,
+    /// The T3 selection verified by inspection, not provider usage or billing.
+    #[serde(default)]
+    pub observed_route: Option<axiom_engine::clarification::Profile>,
     pub stage: Stage,
     pub report: Option<Report>,
     pub findings: Vec<Finding>,
+    #[serde(default)]
+    pub stopped: BTreeSet<ProblemId>,
     pub cycle: u16,
     capacity: u16,
     cosmetics: bool,
@@ -46,6 +54,29 @@ pub struct Review {
 pub struct Limits {
     pub cycles: u16,
     pub attempts: u16,
+    settings_revision: i64,
+}
+
+impl Limits {
+    async fn read(db: &mut sqlx::SqliteConnection, run: RunId) -> Result<Self, Error> {
+        let limits = history::run_limits(db, run).await.map_err(storage)?;
+        // A temporary tightening ends consent even after the value is restored.
+        // Another project's preferences and NextRun do not apply to this run.
+        let settings_revision = sqlx::query_scalar(
+            "SELECT coalesce(max(revision),0) FROM preferences
+             WHERE scope IN ('user','ceilings')
+             OR (scope='project' AND owner=(SELECT project_id FROM current_schedules WHERE run_id=?))",
+        )
+        .bind(run.to_string())
+        .fetch_one(db)
+        .await
+        .map_err(storage)?;
+        Ok(Self {
+            cycles: limits.cycles,
+            attempts: limits.attempts,
+            settings_revision,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,10 +116,14 @@ impl Review {
                 .any(|f| f.disposition == Disposition::Disputed)
     }
 
+    fn eligible(&self, f: &Finding) -> bool {
+        !self.stopped.contains(&f.key) && f.actionable(self.cosmetics)
+    }
+
     pub fn repairable(&self) -> bool {
         self.stage == Stage::Reviewed
             && !self.disputed()
-            && self.findings.iter().any(|f| f.actionable(self.cosmetics))
+            && self.findings.iter().any(|f| self.eligible(f))
     }
 }
 
@@ -98,13 +133,10 @@ fn storage<T>(_: T) -> Error {
 
 impl SqliteJournal {
     pub async fn review_limits(&self, run: RunId) -> Result<Limits, Error> {
-        let limits = history::run_limits(&mut *self.pool.acquire().await.map_err(storage)?, run)
-            .await
-            .map_err(storage)?;
-        Ok(Limits {
-            cycles: limits.cycles,
-            attempts: limits.attempts,
-        })
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        let limits = Limits::read(&mut tx, run).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(limits)
     }
 
     pub async fn review(&self, run: RunId) -> Result<Option<Review>, Error> {
@@ -227,8 +259,11 @@ impl SqliteJournal {
             revision,
             stage: Stage::Launching,
             binding: None,
+            requested_route: cli.review_route(),
+            observed_route: None,
             report: None,
             findings: job.packet.prior.clone(),
+            stopped: BTreeSet::new(),
             cycle: quality::budget(&mut tx, run).await.map_err(storage)?.cycles,
             job,
             capacity: provider.capacity,
@@ -269,6 +304,12 @@ impl SqliteJournal {
             .await?
             .filter(Review::pending)
             .ok_or(Error::Stale)?;
+        let route = cli.review_route();
+        if review.requested_route.is_some_and(|r| Some(r) != route)
+            || review.observed_route.is_some_and(|r| Some(r) != route)
+        {
+            return Err(Error::Stale);
+        }
         let (binding, result) = cli.inspect(&review.job, review.binding.as_ref()).await?;
         if review
             .binding
@@ -277,9 +318,13 @@ impl SqliteJournal {
         {
             return Err(Error::Uncertain);
         }
-        if result == ReviewResult::Running && review.binding.is_some() {
+        if result == ReviewResult::Running
+            && review.binding.is_some()
+            && review.observed_route == route
+        {
             return Ok(review);
         }
+        review.observed_route = route;
         review.binding = Some(binding);
         match result {
             ReviewResult::Running => review.stage = Stage::Running,
@@ -373,7 +418,7 @@ impl SqliteJournal {
         let fixes: Vec<_> = review
             .findings
             .iter()
-            .filter(|f| f.actionable(review.cosmetics))
+            .filter(|f| review.eligible(f))
             .cloned()
             .collect();
         let mut tx = self.review_tx(run, revision).await?;
@@ -407,7 +452,7 @@ pub(super) async fn tighten(
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT r.state FROM current_reviews r JOIN current_schedules s
         USING(run_id) WHERE (?1 IS NULL OR s.project_id=?1)
-        AND json_extract(r.state,'$.stage') IN ('Reviewed','Repairing')",
+        AND json_extract(r.state,'$.stage') IN ('Reviewed','Repairing','Exhausted')",
     )
     .bind(project.map(|id| id.to_string()))
     .fetch_all(&mut **tx)
@@ -416,7 +461,7 @@ pub(super) async fn tighten(
     for row in rows {
         let mut review: Review = history::decode(&row).map_err(storage)?;
         let run = review.candidate().run;
-        let charged = review.stage == Stage::Repairing;
+        let charged = matches!(review.stage, Stage::Repairing | Stage::Exhausted);
         let (mut schedule, g) = scheduler::load(tx, run)
             .await
             .map_err(storage)?
@@ -424,8 +469,9 @@ pub(super) async fn tighten(
         if charged && !schedule.has_queued_repair(&g) {
             continue;
         }
+        let previous = review.stopped.clone();
         journal::exhausted(tx, &mut review, charged).await?;
-        if review.stage == Stage::Exhausted {
+        if review.stopped != previous {
             if charged {
                 schedule.retire_repairs().map_err(storage)?;
                 scheduler::extend(tx, &schedule).await.map_err(storage)?;

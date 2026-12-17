@@ -37,7 +37,7 @@ pub(super) async fn budget(db: &mut SqliteConnection, run: RunId) -> Result<Repa
         .unwrap_or_default())
 }
 
-async fn prior_stop(
+pub(super) async fn prior_stop(
     db: &mut SqliteConnection,
     run: RunId,
     task: Option<&TaskId>,

@@ -1,4 +1,6 @@
 //! Real worktrees, process checks and SQLite. Only model replies are scripted.
+mod consent;
+mod failure;
 mod pinned;
 use super::*;
 use axiom_engine::{
@@ -15,6 +17,7 @@ struct Reviewer {
     dispute: bool,
     lost: bool,
     reused: bool,
+    extra: bool,
     starts: Cell<usize>,
 }
 
@@ -25,6 +28,7 @@ impl Reviewer {
             dispute: false,
             lost: false,
             reused: false,
+            extra: false,
             starts: Cell::new(0),
         }
     }
@@ -86,6 +90,12 @@ impl ReviewThreads for Reviewer {
                 key: first.key.clone(),
                 evidence: "+filter-v1 fixed".into(),
             });
+        }
+        if self.extra {
+            let mut item = report.findings[0].clone();
+            item.kind = Kind::Contract;
+            item.description = "Another regression in a public contract".into();
+            report.findings.push(item);
         }
         Ok((self.binding(job), ReviewResult::Completed(report)))
     }
@@ -300,5 +310,41 @@ async fn tightening_either_limit_retires_authorized_but_unstarted_repairs() {
             Stage::Exhausted
         );
         assert_eq!(reviewer.starts.get(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_exhausted_problem_does_not_consume_the_third_cycle_for_an_independent_defect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    for (old, new) in [
+        (VERSION, "filter-v1 first"),
+        ("filter-v1 first", "filter-v1 second"),
+    ] {
+        let reviewer = Reviewer::reporting(old);
+        db.start_review(run, &reviewer).await.unwrap();
+        let r = db.inspect_review(run, &reviewer).await.unwrap();
+        db.repair_review(run, r.revision).await.unwrap();
+        writer(dir.path(), &db, new, true).await;
+    }
+    let mut reviewer = Reviewer::reporting("filter-v1 second");
+    reviewer.extra = true;
+    db.start_review(run, &reviewer).await.unwrap();
+    let r = db.inspect_review(run, &reviewer).await.unwrap();
+    assert_eq!(r.findings.len(), 2);
+    assert_eq!(r.stopped.len(), 1);
+    assert_eq!(db.budget_inbox(None).await.unwrap().len(), 1);
+    assert!(r.repairable());
+    let last = db.repair_review(run, r.revision).await.unwrap();
+    assert_eq!(last.cycle, 3);
+    let next = db.reserve(&provider()).await.unwrap().unwrap();
+    assert!(next.task.objective.contains("Another regression"));
+    assert!(!next.task.objective.contains("Missing the date boundary"));
+    let budget = db.repair_budget(run).await.unwrap();
+    for f in &r.findings {
+        assert_eq!(
+            budget.attempts[&f.key],
+            if r.stopped.contains(&f.key) { 2 } else { 1 }
+        );
     }
 }

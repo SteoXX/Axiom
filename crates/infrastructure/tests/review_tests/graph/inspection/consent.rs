@@ -1,0 +1,138 @@
+use super::*;
+use axiom_engine::settings::Limit;
+
+#[tokio::test]
+async fn restoring_limits_during_a_pending_review_does_not_restore_consent() {
+    use super::super::super::scheduler::set;
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    let editor = SqliteJournal::open(dir.path()).await.unwrap();
+    let reviewer = Reviewer::reporting(VERSION);
+    let shown = db.review_limits(run).await.unwrap();
+    let pending = db.start_review(run, &reviewer).await.unwrap().unwrap();
+    assert_eq!(pending.stage, Stage::Running);
+    let project = pending.candidate().input.project;
+    assert_eq!(shown.attempts, 2);
+    set(&editor, project, Layer::NextRun, &[(Limit::Attempts, 0)]).await;
+    assert_eq!(db.review_limits(run).await.unwrap(), shown);
+    set(&editor, project, Layer::Ceilings, &[(Limit::Attempts, 0)]).await;
+    assert_eq!(db.review_limits(run).await.unwrap().attempts, 0);
+    set(&editor, project, Layer::Ceilings, &[(Limit::Attempts, 2)]).await;
+    let restored = db.review_limits(run).await.unwrap();
+    assert_eq!(
+        (restored.attempts, restored.cycles),
+        (shown.attempts, shown.cycles)
+    );
+    assert_ne!(restored, shown);
+    let reviewed = db.inspect_review(run, &reviewer).await.unwrap();
+    assert!(reviewed.repairable());
+    assert_eq!(reviewed.requested_route, None);
+    assert_eq!(reviewed.observed_route, None);
+    assert_eq!(
+        db.repair_review_at(run, reviewed.revision, shown).await,
+        Err(feature::Error::Stale)
+    );
+    assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert_eq!(db.review(run).await.unwrap(), Some(reviewed.clone()));
+    assert_eq!(db.review_limits(run).await.unwrap(), restored);
+    let batch = db
+        .repair_review_at(run, reviewed.revision, restored)
+        .await
+        .unwrap();
+    assert_eq!(batch.stage, Stage::Repairing);
+    assert_eq!(reviewer.starts.get(), 1);
+}
+
+// Use the production LocalCli adapter with a disposable CLI transcript.
+// Only the child sees the fixture's launcher and worker policy.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn local_route_is_observed_only_after_selection_check_and_survives_reopen() {
+    use axiom_engine::clarification::Profile;
+    use serde_json::json;
+    use std::{env, os::unix::fs::PermissionsExt, process::Command};
+    let Some(home) = env::var_os("AXIOM_TEST_ROUTE_HOME").map(PathBuf::from) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let policy = "No managed policy on this machine. Every setting belongs to the user. The running server (pid 123, started now) runs without a policy, as installed.";
+        fs::create_dir(home.join("userdata")).unwrap();
+        fs::write(home.join("policy"), policy).unwrap();
+        fs::write(
+            home.join("axiom-worker-policy"),
+            format!("axiom-single-worker-v2\n2\n{policy}"),
+        )
+        .unwrap();
+        let path = home.join("t3");
+        fs::write(&path, r#"#!/bin/sh
+set -eu
+case "$*" in
+    --version) echo 't3 v0.1.16' ;;
+    --help) printf 'SUBCOMMANDS\n  thread\n' ;;
+    'thread --help') printf 'SUBCOMMANDS\n  list\n  show\n  start\n  send\n  configure\n' ;;
+    'thread '*' --help') printf 't3 thread %s [flags]\nFLAGS\n  --json\n  --title\n  --messages\n  --option\n  --provider\n  --model\n  --project\n' "$2" ;;
+    'policy show') cat policy ;;
+    'thread list --project ./'*) echo "No T3 Code project matches '$4'. Pass a project id or a path inside a project." >&2; exit 1 ;;
+    'thread list '*) echo '[]' ;;
+    'thread start '*) cat >prompt; printf '{"projectId":"%s","threadId":"12345678-2222-4333-a444-555555555555","runId":"test"}' "$3" ;;
+    'thread show '*) cat report ;;
+    'thread configure '*) cat selection ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("AXIOM_TEST_ROUTE_HOME", home)
+            .env("T3CODE_HOME", home)
+            .env("AXIOM_T3_PATH", &path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    assert_eq!(env::var_os("AXIOM_T3_PATH").unwrap(), home.join("t3"));
+    let cli = axiom_providers::T3.local().await.unwrap().1.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    let pending = db.start_review(run, &cli).await.unwrap().unwrap();
+    assert_eq!(pending.requested_route, Some(Profile::LocalCodex));
+    assert_eq!(pending.observed_route, None);
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert_eq!(db.review(run).await.unwrap(), Some(pending.clone()));
+    let report = json!({
+        "thread": {
+            "threadId": pending.binding.as_ref().unwrap().thread, "projectId": pending.job.project,
+            "title": pending.job.title(), "model":"gpt-6.2-sol","providerInstanceId":"codex",
+            "status":"running", "runCount":1, "pendingRequestCount":0, "archived":false,
+            "latestRunId":"test","activeRunId":"test"
+        },
+        "messages":[{"role":"user","runId":"test","text":fs::read_to_string(home.join("prompt")).unwrap()}]
+    });
+    fs::write(home.join("report"), report.to_string()).unwrap();
+    let select = |effort| {
+        fs::write(
+            home.join("selection"),
+            json!({
+                "instanceId":"codex", "model":"gpt-6.2-sol",
+                "options":[{"id":"reasoningEffort","value":effort}]
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+    select("high");
+    assert!(db.inspect_review(run, &cli).await.is_err());
+    assert_eq!(db.review(run).await.unwrap(), Some(pending));
+    select("medium");
+    let observed = db.inspect_review(run, &cli).await.unwrap();
+    assert_eq!(observed.stage, Stage::Running);
+    assert_eq!(observed.observed_route, Some(Profile::LocalCodex));
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert_eq!(db.review(run).await.unwrap(), Some(observed.clone()));
+    assert_eq!(db.inspect_review(run, &cli).await.unwrap(), observed);
+}

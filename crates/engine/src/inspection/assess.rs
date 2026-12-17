@@ -166,33 +166,47 @@ fn header(path: &str) -> String {
 }
 
 impl Change {
-    fn cites(&self, path: &str, evidence: &str) -> bool {
-        if !planning::valid_input(evidence) || !evidence.starts_with(['+', '-']) {
-            return false;
-        }
+    fn hunk_lines(&self, path: &str) -> impl Iterator<Item = &str> {
         let expected = header(path);
-        let mut hunk = false;
-        for line in self
-            .diff
+        self.diff
             .lines()
-            .skip_while(|line| *line != expected)
+            .skip_while(move |line| *line != expected)
             .skip(1)
-        {
-            if line.starts_with("diff --git ") {
-                break;
-            }
-            if line.starts_with("@@ ") {
-                hunk = true;
-            }
-            if hunk && line == evidence {
-                return true;
-            }
-        }
-        false
+            .take_while(|line| !line.starts_with("diff --git "))
+            .skip_while(|line| !line.starts_with("@@ "))
+            .filter(|line| line.starts_with(['+', '-', ' ']))
+    }
+
+    fn cites(&self, path: &str, evidence: &str) -> bool {
+        planning::valid_input(evidence)
+            && evidence.starts_with(['+', '-'])
+            && self.hunk_lines(path).any(|line| line == evidence)
     }
 }
 
 impl Finding {
+    fn cites_repair(&self, previous: &Change, current: &Change, evidence: &str) -> bool {
+        // Deleting an earlier addition can leave no new +/- line in the
+        // cumulative patch. Accept its inverse only for an unambiguous prior
+        // citation, with no surviving copy in the current text hunks.
+        if let Some(text) = evidence.strip_prefix('-')
+            && self
+                .evidence
+                .lines()
+                .any(|line| line.strip_prefix('+') == Some(text))
+        {
+            let mut matches = previous
+                .hunk_lines(&self.path)
+                .filter(|line| &line[1..] == text);
+            let mut now = current.hunk_lines(&self.path).peekable();
+            return matches.next().is_some_and(|line| line.starts_with('+'))
+                && matches.next().is_none()
+                && now.peek().is_some()
+                && !now.any(|line| !line.starts_with('-') && &line[1..] == text);
+        }
+        current.cites(&self.path, evidence) && !previous.cites(&self.path, evidence)
+    }
+
     fn merge(&mut self, other: Self) {
         // The budget counts one unit, but the owner needs every reproduction
         // and its corresponding impact and citation in the same order.
@@ -230,7 +244,7 @@ impl Finding {
         // Both patches are relative to the original base. A different SHA
         // does not establish that the quoted line was part of the repair.
         let cited = match change.filter(|c| c.owners.contains_key(&self.path)) {
-            Some(c) => c.cites(&self.path, &evidence) && !previous.cites(&self.path, &evidence),
+            Some(c) => self.cites_repair(previous, c, &evidence),
             None => candidate.checks.iter().any(|c| {
                 c.check.command == evidence
                     && c.vector.contains_key(&self.repository)

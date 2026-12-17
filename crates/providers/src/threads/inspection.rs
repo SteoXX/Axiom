@@ -16,6 +16,17 @@ fn prompt(job: &Job) -> Result<String, Error> {
 }
 
 impl LocalCli {
+    // The launcher at the discovered path can change during a long review.
+    async fn review_version(&self) -> Result<(), Error> {
+        let version = crate::version(&self.0)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        if version.to_string() != "0.1.16" {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
     async fn review_pool(&self) -> Result<Provider, Error> {
         self.worker().pool().await.map_err(|e| match e {
             scheduler::Error::Offline => Error::Unavailable,
@@ -73,8 +84,13 @@ fn observe(
 }
 
 impl ReviewThreads for LocalCli {
+    fn review_route(&self) -> Option<Profile> {
+        Some(Profile::LocalCodex)
+    }
+
     async fn preflight(&self, job: &Job) -> Result<Provider, Error> {
         prompt(job)?;
+        self.review_version().await?;
         super::require_thread_flags(&self.0).await?;
         super::require_flags(&self.0, "thread", "configure", &["--json"]).await?;
         super::require_flags(&self.0, "thread", "list", &["--project", "--json"]).await?;
@@ -92,6 +108,7 @@ impl ReviewThreads for LocalCli {
 
     async fn launch(&self, job: &Job, provider: &Provider) -> Result<Binding, LaunchError> {
         let text = prompt(job).map_err(LaunchError::Unsent)?;
+        self.review_version().await.map_err(LaunchError::Unsent)?;
         let title = job.title();
         let history = self
             .review_history(job)
@@ -124,6 +141,7 @@ impl ReviewThreads for LocalCli {
         job: &Job,
         binding: Option<&Binding>,
     ) -> Result<(Binding, ReviewResult), Error> {
+        self.review_version().await?;
         let thread = if let Some(binding) = binding {
             binding.thread
         } else {
@@ -282,6 +300,7 @@ mod tests {
         let cli = LocalCli(dir.path().join("t3"));
         let (job, report, binding) = fixture();
         let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+        write("version", "t3 v0.1.16");
         write("policy", policy);
         write("history", "[]");
         write("report", &report.to_string());
@@ -289,6 +308,7 @@ mod tests {
             "t3",
             r#"#!/bin/sh
 set -eu
+if [ "$1" = --version ]; then cat version; exit; fi
 if [ "${3:-}" = --help ]; then
     printf 't3 thread %s [flags]\nFLAGS\n  --title\n  --messages\n  --option\n  --provider\n  --model\n  --project\n' "$2"
     if [ "$2" != configure ] || [ -f configured ]; then echo '  --json'; fi
@@ -317,6 +337,10 @@ esac
         };
         selection("medium");
         let pool = cli.preflight(&job).await.unwrap();
+        assert_eq!(
+            json!(cli.review_route()),
+            "local/t3@0.1.16/codex/gpt-6.2-sol/medium"
+        );
         for changed in [
             Provider {
                 capacity: 1,
@@ -353,6 +377,9 @@ esac
             cli.launch(&job, &pool).await,
             Err(LaunchError::PossiblySent(Error::Uncertain))
         );
+        write("version", "t3 v0.1.17");
+        assert_eq!(cli.inspect(&job, Some(&binding)).await, Err(Error::Stale));
+        write("version", "t3 v0.1.16");
         selection("high");
         assert_eq!(cli.inspect(&job, Some(&binding)).await, Err(Error::Stale));
         assert_eq!(

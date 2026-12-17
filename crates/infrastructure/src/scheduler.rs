@@ -92,6 +92,9 @@ async fn append(
             .tasks
             .iter()
             .find(|t| t.operation == Some(op) && t.state == TaskState::Failed)
+        && !crate::inspection::failure::handled(db, s, &task.id)
+            .await
+            .map_err(storage)?
     {
         let attempts = history::run_limits(db, s.run)
             .await

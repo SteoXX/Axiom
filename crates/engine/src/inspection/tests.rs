@@ -395,3 +395,34 @@ fn distinct_reproductions_survive_one_shared_repair_unit() {
     r.findings.reverse();
     assert_eq!(p.assess(r).unwrap(), merged);
 }
+
+#[test]
+fn deletion_only_fix_must_remove_the_unique_cited_addition_in_this_file() {
+    let mut p = packet();
+    p.prior = p.assess(report(&p)).unwrap();
+    advance(&mut p);
+    let mut r = report(&p);
+    r.findings.clear();
+    let repo = p.prior[0].repository;
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: "-first".into(),
+    });
+    let removed = PATCH.replace("+first\n", "").replace("+1,2 @@", "+1 @@");
+    p.candidate.changes.get_mut(&repo).unwrap().diff = removed.clone();
+    let verified = p.assess(r.clone()).unwrap();
+    assert_eq!(verified[0].disposition, Disposition::Resolved);
+    assert_eq!(verified[0].evidence, "-first");
+    for patch in [
+        PATCH.to_owned(),
+        PATCH.replace("+other", "+sibling edit"),
+        PATCH.replace("+first", " first"),
+        PATCH.replace("+second", "+first"),
+    ] {
+        p.candidate.changes.get_mut(&repo).unwrap().diff = patch;
+        assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    }
+    p.candidate.changes.get_mut(&repo).unwrap().diff = removed;
+    p.prior_changes.get_mut(&repo).unwrap().diff = PATCH.replace("+second", "+first");
+    assert_eq!(p.assess(r), Err(Error::InvalidInput));
+}

@@ -77,6 +77,12 @@ pub enum ReviewResult {
 }
 
 pub trait ReviewThreads {
+    /// A fixed route requested at launch and checked on every successful
+    /// inspection. Adapters without that guarantee supply no route evidence.
+    fn review_route(&self) -> Option<clarification::Profile> {
+        None
+    }
+
     fn preflight(&self, job: &Job) -> impl Future<Output = Result<Provider, clarification::Error>>;
     fn launch(
         &self,
