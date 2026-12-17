@@ -217,6 +217,7 @@ async function settingsScope(scope) {
     await waitFor(`#scope-${scope}[aria-pressed=true]`);
 }
 await settingsScope("User");
+await enter("#settings-ProjectAgents", "2");
 await chooseFlag("IndependentReview", false);
 await saveLayer();
 await settingsScope("NextRun");
@@ -228,6 +229,17 @@ await saveLayer();
 await settingsScope("Project");
 await waitFor('#settings-IndependentReview option[data-inherited="false"]');
 await effectiveSetting("IndependentReview", true);
+await enter("#settings-ProjectAgents", "3");
+for (const language of [nextLanguage, initialLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const inherited = await waitFor('[data-inherited-limit="ProjectAgents"]');
+    const expected = language === "it" ? "Ereditato · 2 (Utente)" : "Inherited · 2 (User)";
+    if (!inherited.textContent.includes(expected) || agents.value !== "3") {
+        throw new Error("A project override hid the inherited user limit");
+    }
+    await effectiveSetting("ProjectAgents", 1);
+}
 await enter("#settings-ProjectAgents", "8");
 await waitFor('[data-scope-cap="ProjectAgents"]');
 await effectiveSetting("ProjectAgents", 1);

@@ -354,7 +354,15 @@ fn SettingsPanel(
                 }
             }
             for limit in Limit::ALL {
-                label { "{language.limit(limit)}"
+                label {
+                    span {
+                        "{language.limit(limit)}"
+                        if current != Scope::Ceilings && layer.limits.get(&limit).is_some_and(|text| !text.is_empty()) {
+                            small { "data-inherited-limit": "{limit:?}",
+                                "{copy.inherited} · {inherited.requested_limit(limit).value} ({language.source(inherited.requested_limit(limit).source)})"
+                            }
+                        }
+                    }
                     input { id: "settings-{limit:?}", disabled, inputmode: "numeric",
                         value: layer.limits.get(&limit).cloned().unwrap_or_default(),
                         placeholder: if current != Scope::Ceilings {

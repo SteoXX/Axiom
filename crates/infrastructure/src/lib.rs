@@ -229,6 +229,11 @@ impl SqliteJournal {
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
+            // A legacy queue may already exceed the saved limits. Record its
+            // stops before the first settings edit can relax those limits.
+            scheduler::apply_attempt_limits(&mut tx, None)
+                .await
+                .map_err(|_| Error::Storage)?;
         }
         tx.commit().await.map_err(|_| Error::Storage)?;
         Ok(Self {

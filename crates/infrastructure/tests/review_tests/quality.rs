@@ -130,6 +130,15 @@ async fn tightening_then_relaxing_without_dispatch_retires_even_a_paused_retry()
 
 #[tokio::test]
 async fn an_earlier_project_grant_cannot_hide_a_later_exhausted_retry() {
+    check_exhausted_retry(false).await;
+}
+
+#[tokio::test]
+async fn v13_upgrade_retires_capped_retry_before_initial_relaxation() {
+    check_exhausted_retry(true).await;
+}
+
+async fn check_exhausted_retry(upgrade: bool) {
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     let dir = tempfile::tempdir().unwrap();
     let (p, a, request) = setup(dir.path()).await;
@@ -154,7 +163,8 @@ async fn an_earlier_project_grant_cannot_hide_a_later_exhausted_retry() {
     db.enqueue(RequestId::new(), &ga, Default::default(), false)
         .await
         .unwrap();
-    // Simulate reopening a profile tightened before settings writes retired retries.
+    p.journal.close().await;
+    // Simulate a profile tightened before settings writes retired retries.
     let options = SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3"));
     let mut previous = SqliteConnection::connect_with(&options).await.unwrap();
     sqlx::query("INSERT INTO preferences(scope,owner,overrides) VALUES('ceilings','',?)")
@@ -162,13 +172,31 @@ async fn an_earlier_project_grant_cannot_hide_a_later_exhausted_retry() {
         .execute(&mut previous)
         .await
         .unwrap();
+    if upgrade {
+        sqlx::raw_sql(
+            "DROP VIEW active_budget_decisions; DROP TABLE repair_verifications;
+             DROP TABLE repair_events; DROP TABLE budget_answers; DROP TABLE budget_decisions;
+             PRAGMA user_version=13",
+        )
+        .execute(&mut previous)
+        .await
+        .unwrap();
+    }
     previous.close().await.unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    if upgrade {
+        set(&db, a.id, Layer::Ceilings, &[(Attempts, 2)]).await;
+    }
     let other = db.reserve(&provider()).await.unwrap().unwrap();
     assert_eq!(other.task.project, a.id);
-    assert_eq!(db.budget_inbox(Some(b.id)).await.unwrap().len(), 1);
-    set(db, a.id, Layer::Ceilings, &[(Attempts, 2)]).await;
-    p.journal.close().await;
+    let stops = db.budget_inbox(Some(b.id)).await.unwrap();
+    assert_eq!(stops.len(), 1);
+    if !upgrade {
+        set(&db, a.id, Layer::Ceilings, &[(Attempts, 2)]).await;
+    }
+    db.close().await;
     let db = SqliteJournal::open(dir.path()).await.unwrap();
     assert!(db.reserve(&provider()).await.unwrap().is_none());
     assert_eq!(view(&db, &gb).await.tasks[0].attempts, 1);
+    assert_eq!(db.budget_inbox(Some(b.id)).await.unwrap(), stops);
 }
