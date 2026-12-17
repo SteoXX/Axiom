@@ -33,6 +33,16 @@ Validate contrast, high scaling, reduced motion and keyboard focus on real devic
 
 The left rail switches between Overview, Projects, New Request, Runs, Pipeline, Inbox, Changes, Agents, Providers, Environments, Analytics and Settings. A command palette supports common actions without the mouse. Keep the active project, run state and waiting decision count visible.
 
+### Project navigation
+
+The current rail exposes Overview, Projects, New request, Runs, History, Inbox and Settings. Use the project picker above these views to switch context. With no projects, Overview offers setup and Inbox can still show unassigned work. With a selection, Inbox opens on that project. Choose **All projects** to see the workspace queue. Local tools keep the separate clarification, implementation and linked-environment workflows available with their original targets.
+
+Overview shows recorded decisions, active and waiting runs, recent draft deliveries and repository registrations. Refresh rereads the local journal. Runs pairs a keyboard-accessible task list with a right-hand inspector that moves below the list at compact widths. Proposed tasks remain labeled until execution is available. The project, run and task IDs together identify the selection.
+
+A New request draft keeps its brief, criteria, repository conventions and selected repositories for the current desktop session. Switching projects or languages preserves each draft and task selection. Removing or editing a repository registration clears that selection so the user can check the new destination before including it. Closing Axiom clears unsent drafts. Saved history and effective settings use the project journal.
+
+Local repositories show their branch and checkout status, with separate guidance for missing folders and denied access. A linked registration displays its T3 reference without probing the local filesystem. Drafting and browsing remain available when T3 Code is offline. See [project navigation checks](TESTING.md#project-navigation).
+
 ## Primary screens
 
 1. **Overview.** Surface decisions first, then active work and recent deliveries. Avoid empty decorative charts. An empty workspace offers a project setup action.

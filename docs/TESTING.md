@@ -31,7 +31,7 @@ Use Nextest for parallel suites once installed and retain doctest coverage separ
 
 ## Native CI
 
-The [native workflow](../.github/workflows/native.yml) runs formatting, Clippy, locked tests and a locked build on Ubuntu 24.04 x64, Windows Server 2025 x64 and macOS 15 arm64. It runs on pull requests and pushes to `main` with read-only repository access. The smoke step opens the built desktop in the runner's graphical session (Xvfb on Ubuntu). It requires a nonzero layout rectangle from the clarification heading in the WebView, matching WebView metadata and missing-CLI setup guidance before and after a language switch, the expected OS and CPU architecture, and a clean exit within 30 seconds. The smoke script uses an isolated `AXIOM_DATA_DIR` and sets `AXIOM_T3_PATH` to an absent file in a temporary directory, so no installed T3 is queried. It prints captured desktop output in the job log.
+The [native workflow](../.github/workflows/native.yml) runs formatting, Clippy, locked tests and a locked build on Ubuntu 24.04 x64, Windows Server 2025 x64 and macOS 15 arm64. It runs on pull requests and pushes to `main` with read-only repository access. The smoke step opens the built desktop in the runner's graphical session (Xvfb on Ubuntu). It requires a nonzero layout rectangle from the Overview heading in the WebView, matching WebView metadata and missing-CLI setup guidance before and after a language switch, the expected OS and CPU architecture, and a clean exit within 30 seconds. The smoke script uses an isolated `AXIOM_DATA_DIR` and sets `AXIOM_T3_PATH` to an absent file in a temporary directory, so no installed T3 is queried. It prints captured desktop output in the job log.
 
 To reproduce after building, use the commands below. On Linux, install `xvfb` and `xauth` or run from an existing graphical session without `xvfb-run`.
 
@@ -51,7 +51,7 @@ The automated launch exercises layout, metadata and shutdown. Use the manual che
 ## Manual desktop smoke check
 
 1. Build with `cargo build --workspace --locked`. From a graphical session, run `cargo run --offline --locked -p axiom-desktop`. To check runtime isolation, launch the built executable from an empty directory in a fresh user profile with external networking disconnected. Keep loopback available for Dioxus Desktop's local WebView connection. Cargo's `--offline` flag only affects dependency access.
-2. Expect zero projects. With no T3 CLI installed, expect inline setup guidance without a blocking prompt. At a wide width, look for Request → Clarification → Result beside the inspector. At compact widths it becomes a list above the inspector. The request editor works offline and **Start thread** stays disabled. The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
+2. Expect Overview with zero projects and a project setup action. With no T3 CLI installed, expect inline setup guidance without a blocking prompt. Choose **Clarification** under **Local tools**. At a wide width, look for Request → Clarification → Result beside the inspector. At compact widths it becomes a list above the inspector. The request editor works offline and **Start thread** stays disabled. The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
 3. Tab to the language button and press Enter. Check the translated text, switch away from the window and return. Confirm focus remains visible. Repeat at a narrow width and 200% display scale. Discovery uses static text without animations, including with reduced motion enabled.
 4. Tab to **Close Axiom** or **Chiudi Axiom** and press Enter. Expect the process to exit with status 0. Repeat with the native window close control.
 
@@ -129,6 +129,19 @@ target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" read sol
 Use `sol` for `gpt-6.2-sol` with medium effort or explicitly select `astra` for `gpt-6.3-astra` with high effort when authorized and advertised. There is no fallback. Repeat only `inspect` while running. The `read` command works offline. On `NativePending`, inspect the original thread in T3. After a lost receipt keep the same profile, sample, model and project. A duplicate start must fail. An absent or ambiguous thread requires reconciliation.
 
 Expect one task for [simple](../crates/infrastructure/examples/planning/simple.json), a four-task fork and join for [complex](../crates/infrastructure/examples/planning/complex.json) and a blocking question for [ambiguous](../crates/infrastructure/examples/planning/ambiguous.json). Each sample has its own run ID. Confirm one planning turn per run, the same state after restart, coverage of every criterion and no checkout changes. Record the candidate SHA, platform, CLI version, model, result and failures without publishing raw output or identifiers.
+
+## Project navigation
+
+The [native WebView check](../apps/desktop/src/smoke.js) opens a [temporary fixture](../scripts/smoke_desktop.py) with two active projects, each with a running turn and a proposal. It explicitly recovers the projects, attaches separate T3 references and switches between request drafts and task inspectors. The proposals share task IDs so the check can detect a selection crossing project boundaries. These fixtures exercise navigation offline. They supply no evidence of provider execution.
+
+The [English draft at 1,480 px](images/nav-request-en.png) and [Italian run inspector at 680 px](images/nav-compact-it.png) show the Linux WebView at [8f396df](https://github.com/SteoXX/Axiom/commit/8f396dff69e1ccf7a8d432050477469defbe94f9). The keyboard check used an offline copy of two recorded planning intents for synthetic requests. The draft retained both selected repositories on return. The run status is the last recorded state.
+
+For a keyboard check, use a temporary profile with two projects and disposable repositories.
+
+1. In **Overview**, inspect open runs, repository origins and any waiting questions. Open a run and a task with the keyboard. Switch projects with **Active project** and choose a different task. Return and check the original task title, run ID and inspector. Repeat in a compact window.
+2. Enter different briefs, criteria and conventions and select different repositories in **New request**. Switch languages and projects. Confirm the fields and checkboxes follow their project. Change a repository base in an idle project and verify its checkbox clears while the brief stays intact.
+3. Move a disposable checkout, then reopen Overview. Check missing-folder guidance. On a separate disposable checkout, revoke directory access for the current test account and verify permission guidance. Restore access afterward. Verify T3 references stay labeled as linked and never receive local checkout status. Repeat offline in English and Italian.
+4. Compare **History** and **Inbox** in each project. Only the explicit **All projects** choice should show unrelated questions when a project is selected. Restart and verify saved history returns while unsent request drafts are empty.
 
 ## Project catalog
 

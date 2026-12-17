@@ -11,6 +11,14 @@ pub(crate) struct RequestDraft {
 }
 
 impl RequestDraft {
+    pub(super) fn retain_unchanged(&mut self, previous: &[Repository], current: &[Repository]) {
+        self.repositories.retain(|id| {
+            previous
+                .iter()
+                .any(|repo| repo.id == *id && current.contains(repo))
+        });
+    }
+
     fn include(&mut self, id: RepositoryId, included: bool) {
         self.repositories.retain(|entry| *entry != id);
         if included {
@@ -104,5 +112,36 @@ pub(super) fn NewRequest(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_engine::catalog::Registration;
+
+    #[test]
+    fn changed_and_detached_registrations_need_fresh_selection() {
+        let repo = |name: &str| Repository {
+            id: RepositoryId::new(),
+            registration: Registration {
+                target: Target::T3(name.into()),
+                base: "main".into(),
+                checks: vec!["cargo test".into()],
+            },
+        };
+        let previous = [repo("Docs"), repo("Web"), repo("API"), repo("Mobile")];
+        let mut current = previous[..3].to_vec();
+        current[1].registration.target = Target::T3("Replacement".into());
+        current[2].registration.base = "release".into();
+        current.push(repo("Mobile"));
+        let mut draft = RequestDraft {
+            brief: "Review".into(),
+            repositories: previous.iter().map(|repo| repo.id).collect(),
+            ..Default::default()
+        };
+        draft.retain_unchanged(&previous, &current);
+        assert_eq!(draft.brief, "Review");
+        assert_eq!(draft.repositories, [previous[0].id]);
     }
 }

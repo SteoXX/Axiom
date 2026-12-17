@@ -246,6 +246,7 @@ for (const index of [3, 4]) {
 await waitFor(`[data-draft="${projectId(4)}"]`);
 await enter("#request-brief", "Draft 4");
 await enter("#request-criteria", "Criteria 4");
+await enter("#request-conventions", "Conventions 4");
 (await waitFor(".request-repo input")).click();
 await switchTo(3, "draft");
 if (shell.querySelector("#request-brief").value || shell.querySelector(".request-repo input").checked) {
@@ -255,6 +256,7 @@ await enter("#request-brief", "Draft 3");
 await switchTo(4, "draft");
 if (shell.querySelector("#request-brief").value !== "Draft 4" ||
     shell.querySelector("#request-criteria").value !== "Criteria 4" ||
+    shell.querySelector("#request-conventions").value !== "Conventions 4" ||
     !shell.querySelector(".request-repo input").checked) {
     throw new Error("Project lost its request fields or repositories");
 }
@@ -273,7 +275,26 @@ const savedTask = await waitFor('[data-task="step-2"]');
 if (!savedTask.textContent.includes("Project 4 task 2") || shell.querySelectorAll(".run-row").length !== 2) {
     throw new Error("Run or task selection crossed project boundaries");
 }
-return `${width}x${height}, Axiom, T3 setup, offline projects and inbox, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
+(await waitFor("#overview:enabled")).click();
+await waitFor(".workspace-repo");
+for (const index of [4, 3]) {
+    if (index === 3) await switchTo(3, "dashboard");
+    const running = await waitFor(`[data-run="43000000-0000-4000-8000-0000000000${index}1"]`);
+    if (!running.textContent.includes(`Project ${index} running`) || shell.querySelectorAll(".run-row").length !== 1) {
+        throw new Error("Overview did not isolate the active request");
+    }
+    const language = index === 4 ? nextLanguage : initialLanguage;
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const unavailable = language === "it" ? "T3 Code non disponibile" : "T3 Code unavailable";
+    const linked = language === "it" ? "Collegato via T3" : "T3 linked";
+    const repository = await waitFor(".workspace-repo");
+    if (!repository.textContent.includes(linked) || !repository.textContent.includes("fixture/" + index)
+        || !shell.querySelector(".workspace-offline")?.textContent.includes(unavailable)) {
+        throw new Error("Missing localized linked origin or offline notice");
+    }
+}
+return `${width}x${height}, Axiom, T3 setup, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
 
 } catch (error) {
     return "SMOKE_ERROR " + error.message;

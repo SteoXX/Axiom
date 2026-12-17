@@ -321,6 +321,20 @@ mod tests {
         assert_eq!(count, 1);
     }
 
+    #[tokio::test]
+    async fn stale_folders_are_distinct_from_opaque_t3_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("moved");
+        assert_eq!(
+            checkout_status(&Target::Local(missing.clone())).await,
+            Err(CheckoutIssue::Missing)
+        );
+        assert_eq!(
+            checkout_status(&Target::T3(missing.display().to_string())).await,
+            Err(CheckoutIssue::Unavailable)
+        );
+    }
+
     #[test]
     fn permission_errors_do_not_report_missing_checkout() {
         assert_eq!(

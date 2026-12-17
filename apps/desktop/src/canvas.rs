@@ -207,6 +207,8 @@ pub fn Canvas(
     let sessions = use_hook(workspace::Sessions::default);
     let catalog = use_signal(catalog::State::default);
     use_effect(move || catalog::dispatch(catalog, count, None));
+    let saved = sessions.clone();
+    use_effect(move || saved.reconcile(&catalog.read().data));
     let discovery = use_resource(|| async { T3.local().await });
     let view = use_signal(View::default);
     let mut selected = use_signal(|| WorkspaceView::Overview);

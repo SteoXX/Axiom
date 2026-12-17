@@ -15,7 +15,7 @@ use crate::{
     profile_path,
 };
 use axiom_engine::{
-    catalog::Project,
+    catalog::{Catalog, Project, Repository},
     clarification::{self, ProjectId},
     decisions::DecisionId,
     history::Error,
@@ -40,23 +40,52 @@ pub(crate) struct Session {
     pub focus: Signal<Focus>,
 }
 
+struct SavedSession {
+    project: ProjectId,
+    repositories: Vec<Repository>,
+    state: Session,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct Sessions(Rc<RefCell<Vec<(ProjectId, Session)>>>);
+pub(crate) struct Sessions(Rc<RefCell<Vec<SavedSession>>>);
 
 impl Sessions {
     // Called only during the Canvas render, so both signals belong to that
     // persistent scope. A late event always edits the original project's draft.
     pub(crate) fn for_project(&self, project: &Project) -> Session {
         let mut sessions = self.0.borrow_mut();
-        if let Some((_, session)) = sessions.iter().find(|(id, _)| *id == project.id) {
-            return *session;
+        if let Some(saved) = sessions.iter().find(|saved| saved.project == project.id) {
+            return saved.state;
         }
         let session = Session {
             draft: Signal::new(RequestDraft::default()),
             focus: Signal::new(Focus::default()),
         };
-        sessions.push((project.id, session));
+        sessions.push(SavedSession {
+            project: project.id,
+            repositories: project.repositories.clone(),
+            state: session,
+        });
         session
+    }
+
+    // A repair can keep a repository ID while changing its target, base or
+    // checks. Require a fresh selection for that registration.
+    pub(crate) fn reconcile(&self, catalog: &Catalog) {
+        self.0.borrow_mut().retain_mut(|saved| {
+            let Some(project) = catalog.project(saved.project) else {
+                return false;
+            };
+            if saved.repositories != project.repositories {
+                saved
+                    .state
+                    .draft
+                    .write()
+                    .retain_unchanged(&saved.repositories, &project.repositories);
+                saved.repositories.clone_from(&project.repositories);
+            }
+            true
+        });
     }
 }
 

@@ -32,7 +32,7 @@ def redact_paths(output, workdir):
 
 
 def seed_inbox(directory):
-    """Two v5 planning questions. Neither record can launch a provider."""
+    """Seed v5 questions, running turns and proposals for offline navigation."""
     root = Path(__file__).resolve().parents[1] / "crates" / "infrastructure"
     with closing(sqlite3.connect(Path(directory) / "clarifications.sqlite3")) as db:
         for name in ["0001_clarifications", "0002_features", "0005_planning"]:
