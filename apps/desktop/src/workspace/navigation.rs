@@ -56,6 +56,7 @@ pub(crate) fn Frame(
     navigate: EventHandler<WorkspaceView>,
     mut catalog: Signal<catalog::State>,
     locked: bool,
+    planning: bool,
     discovery: Report,
     children: Element,
 ) -> Element {
@@ -97,7 +98,7 @@ pub(crate) fn Frame(
                                     Icon { view }
                                     "{language.view(view)}"
                                     if view == Inbox && current != Inbox {
-                                        for key in [(id, current)] {
+                                        for key in [(id, current, planning)] {
                                             Pending { key: "{key:?}", project: id }
                                         }
                                     }

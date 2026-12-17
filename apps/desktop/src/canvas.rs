@@ -271,6 +271,9 @@ pub fn Canvas(
     };
     let active = catalog.read().current().cloned();
     let project_id = active.as_ref().map(|p| p.id);
+    let planning = active
+        .as_ref()
+        .is_some_and(|p| (sessions.for_project(p).planning)());
     let navigate = EventHandler::new(select);
     let content = match current {
         WorkspaceView::Inbox => {
@@ -423,7 +426,7 @@ pub fn Canvas(
         }
     };
     rsx! {
-        Frame { language, switch_language, current, navigate, catalog, locked, discovery,
+        Frame { language, switch_language, current, navigate, catalog, locked, discovery, planning,
             {content}
         }
     }

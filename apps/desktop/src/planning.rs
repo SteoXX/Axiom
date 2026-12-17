@@ -7,12 +7,12 @@ use crate::{
     workspace::{Focus, RequestDraft, ready},
 };
 use axiom_engine::{
-    catalog::{Project, Target},
+    catalog::{Project, Repository, Target},
     clarification::{self, valid_input},
     decisions::DecisionId,
-    ids::{RequestId, RunId},
+    ids::{RepositoryId, RequestId, RunId},
     planning::{
-        Error, Generation, Journal, Model, Planner, State,
+        Error, Generation, Journal, Model, Planner, Scope, State,
         review::{self, Disposition, Edit, Impact, Request},
     },
     settings::{EffectiveSettings, Flag},
@@ -20,7 +20,11 @@ use axiom_engine::{
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::{LocalCli, T3};
 use dioxus::prelude::*;
-use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Busy(pub Signal<bool>);
@@ -47,18 +51,111 @@ impl Drop for Pending {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Options {
     model: Model,
-    read: String,
-    write: String,
+    grants: BTreeMap<RepositoryId, Grant>,
     impacts: BTreeSet<Impact>,
+    last_run: Option<RunId>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             model: Model::SolMedium,
+            grants: BTreeMap::new(),
+            last_run: None,
+            impacts: BTreeSet::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Grant {
+    repo: Repository,
+    read: String,
+    write: String,
+}
+
+impl Grant {
+    fn new(repo: &Repository) -> Self {
+        Self {
+            repo: repo.clone(),
             read: ".".into(),
             write: ".".into(),
-            impacts: BTreeSet::new(),
+        }
+    }
+}
+
+impl Options {
+    pub(crate) fn retain_unchanged(&mut self, current: &[Repository]) {
+        self.grants.retain(|_, g| current.contains(&g.repo));
+    }
+
+    fn scopes(&self, project: &Project, selected: &[RepositoryId]) -> Result<Vec<Scope>, Error> {
+        selected
+            .iter()
+            .map(|id| {
+                let repo = project
+                    .repositories
+                    .iter()
+                    .find(|r| r.id == *id)
+                    .ok_or(Error::Stale)?;
+                let grant = self
+                    .grants
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| Grant::new(repo));
+                if grant.repo != *repo {
+                    return Err(Error::Stale);
+                }
+                Ok(Scope {
+                    repository: *id,
+                    read: lines(&grant.read),
+                    write: lines(&grant.write),
+                })
+            })
+            .collect()
+    }
+}
+
+#[component]
+fn Permissions(
+    repo: Repository,
+    mut draft: Signal<RequestDraft>,
+    language: Language,
+    disabled: bool,
+) -> Element {
+    let id = repo.id;
+    let grant = draft
+        .read()
+        .planning
+        .grants
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| Grant::new(&repo));
+    let saved = grant.clone();
+    let update = EventHandler::new(move |(write, value): (bool, String)| {
+        let mut current = draft.write();
+        if !current.repositories.contains(&id) {
+            return;
+        }
+        let entry = current
+            .planning
+            .grants
+            .entry(id)
+            .or_insert_with(|| saved.clone());
+        if write {
+            entry.write = value;
+        } else {
+            entry.read = value;
+        }
+    });
+    rsx! {
+        fieldset {class:"plan-grant", disabled,
+            legend {"{repository_label(&repo)}"}
+            label {r#for:"plan-read-{id}","{language.inbox().read}"}
+            textarea {id:"plan-read-{id}",rows:2,initial_value:"{grant.read}",oninput:move |e|update.call((false,e.value()))}
+            label {r#for:"plan-write-{id}","{language.inbox().write}"}
+            textarea {id:"plan-write-{id}",rows:2,initial_value:"{grant.write}",oninput:move |e|update.call((true,e.value()))}
+            for check in &repo.registration.checks { code {"{check}"} }
         }
     }
 }
@@ -105,9 +202,7 @@ async fn start(
         brief: draft.brief,
         criteria: lines(&draft.criteria),
         conventions: draft.conventions,
-        repositories: draft.repositories,
-        read: lines(&draft.planning.read),
-        write: lines(&draft.planning.write),
+        repositories: draft.planning.scopes(&project, &draft.repositories)?,
         impacts: draft.planning.impacts,
     };
     let run = request.run;
@@ -128,6 +223,19 @@ async fn start(
     Ok(run)
 }
 
+// This signal belongs to the project, even when the initiating form has
+// unmounted. Keep later edits and only update the recovery link.
+fn remember_launch(
+    mut draft: Signal<RequestDraft>,
+    mounted: &Cell<bool>,
+    result: Result<RunId, Error>,
+) -> Option<Result<RunId, Error>> {
+    if let Ok(run) = result {
+        draft.write().planning.last_run = Some(run);
+    }
+    mounted.get().then_some(result)
+}
+
 #[component]
 pub(crate) fn Generate(
     project: Project,
@@ -141,15 +249,20 @@ pub(crate) fn Generate(
     let mut busy = use_context::<Busy>().0;
     let mounted = use_mounted();
     let mut error = use_signal(|| None);
-    let mut authorized = use_signal(|| None::<RequestDraft>);
+    let mut authorized = use_signal(|| None::<(RequestDraft, Project)>);
     let text = draft.read();
+    let confirmed = authorized
+        .read()
+        .as_ref()
+        .is_some_and(|(saved, p)| saved == &*text && p == &project);
+    let destination = project.clone();
     let options = &text.planning;
     let invalid_target = project.local_t3.is_none()
         || project.repositories.iter().any(|r| {
             text.repositories.contains(&r.id) && !matches!(r.registration.target, Target::Local(_))
         });
     let blocked = busy()
-        || authorized.read().as_ref() != Some(&*text)
+        || !confirmed
         || project.archived
         || invalid_target
         || !ready(discovery)
@@ -160,6 +273,9 @@ pub(crate) fn Generate(
     rsx! {
         style { {include_str!("planning.css")} }
         div {class:"plan-generate",
+            if let Some(run)=options.last_run {
+                button {id:"reopen-planning",disabled:busy(),onclick:move |_|review.call(run),"{l.reopen} · " {run.to_string()[..8].to_owned()}}
+            }
             if invalid_target {p {class:"notice","{l.missing}"}}
             label {r#for:"planning-model","{l.model}"}
             select {id:"planning-model", disabled:busy(), value:if options.model==Model::SolMedium{"sol"}else{"astra"},
@@ -173,14 +289,9 @@ pub(crate) fn Generate(
             details {
                 summary {"{l.grants}"}
                 small {"{l.scope_hint}"}
-                label {r#for:"plan-read","{language.inbox().read}"}
-                textarea {id:"plan-read",rows:2,disabled:busy(),initial_value:"{options.read}",oninput:move |e|{authorized.set(None); draft.write().planning.read=e.value();}}
-                label {r#for:"plan-write","{language.inbox().write}"}
-                textarea {id:"plan-write",rows:2,disabled:busy(),initial_value:"{options.write}",oninput:move |e|{authorized.set(None); draft.write().planning.write=e.value();}}
                 for repo in &project.repositories {
                     if text.repositories.contains(&repo.id){
-                        strong { "{repository_label(repo)}" }
-                        for check in &repo.registration.checks { code {"{check}"} }
+                        Permissions {key:"{repo.id}",repo:repo.clone(),draft,language,disabled:busy()}
                     }
                 }
             }
@@ -199,24 +310,25 @@ pub(crate) fn Generate(
             if let Some(t3)=project.local_t3 {code {"T3 Code · {t3}"}}
             small {"{l.billing}"}
             label {class:"plan-check",
-                input {r#type:"checkbox",id:"plan-consent",disabled:busy()||invalid_target,checked:authorized.read().as_ref()==Some(&*text),onchange:move|e|authorized.set(e.checked().then(||draft.peek().clone()))}
+                input {r#type:"checkbox",id:"plan-consent",disabled:busy()||invalid_target,checked:confirmed,onchange:move|e|authorized.set(e.checked().then(||(draft.peek().clone(),destination.clone())))}
                 "{l.consent}"
             }
             if let Some(problem)=error.read().as_ref() {p {role:"alert",class:"notice","{language.plan_error(problem)}"}}
             button {id:"generate-plan",class:"primary",disabled:blocked,onclick:move |_|{
-                if blocked || *busy.peek() || authorized.peek().as_ref()!=Some(&*draft.peek()){return;}
+                if blocked || *busy.peek() || !authorized.peek().as_ref().is_some_and(|(saved,p)|saved==&*draft.peek()&&p==&project){return;}
                 let project=project.clone();
                 let settings=settings.clone();
-                let draft=draft.peek().clone();
+                let submitted=draft.peek().clone();
                 busy.set(true);
                 let pending=Pending(busy);
                 authorized.set(None);
                 error.set(None);
                 let mounted=mounted.clone();
                 crate::canvas::spawn_for_tool(busy,async move{
-                    let result=start(project,draft,settings).await;
+                    let result=start(project,submitted,settings).await;
+                    let visible=remember_launch(draft,&mounted,result);
                     drop(pending);
-                    if mounted.get(){match result {Ok(run)=>review.call(run),Err(e)=>error.set(Some(e))}}
+                    if let Some(result)=visible {match result {Ok(run)=>review.call(run),Err(e)=>error.set(Some(e))}}
                 });
             },if busy(){"{language.messages().contacting}"}else{"{l.generate}"}}
         }
@@ -272,19 +384,22 @@ pub(crate) fn Review(
     let mounted = use_mounted();
     let mut feedback = use_signal(|| None);
     let mut snapshot = use_resource(move || async move {
-        journal()
-            .await?
+        let db = journal().await?;
+        let generation = db
             .generation(run)
             .await?
             .filter(|g| g.input.project == id)
-            .ok_or(Error::Stale)
+            .ok_or(Error::Stale)?;
+        let stale = generation.workspace.is_some()
+            && !generation.current_grants(&db.catalog().await.map_err(|_| Error::Storage)?);
+        Ok::<_, Error>((generation, stale))
     });
     let mut reload = move || {
         snapshot.clear();
         snapshot.restart();
     };
     let dispatch = EventHandler::new(move |(g, action): (Generation, Action)| {
-        if *busy.peek() || snapshot.peek().as_ref().and_then(|r| r.as_ref().ok()) != Some(&g) {
+        if *busy.peek() || !matches!(snapshot.peek().as_ref(),Some(Ok((live,false))) if *live==g) {
             return;
         }
         busy.set(true);
@@ -317,9 +432,20 @@ pub(crate) fn Review(
             match snapshot.read().as_ref(){
                 None=>rsx!{ p {role:"status","{language.catalog().loading}"} },
                 Some(Err(e))=>rsx!{p {role:"alert",class:"notice","{language.plan_error(e)}"}},
-                Some(Ok(g))=>rsx!{ Content {key:"{run}-{g.sequence}",g:g.clone(),language,discovery,focus,inbox,dispatch,archived:project.archived} },
+                Some(Ok((g,stale)))=>rsx!{ Content {key:"{run}-{g.sequence}",g:g.clone(),language,discovery,focus,inbox,dispatch,stale:*stale,feedback} },
             }
         }
+    }
+}
+
+fn select_task(
+    mut focus: Signal<Focus>,
+    editing: Signal<bool>,
+    run: RunId,
+    id: axiom_engine::planning::TaskId,
+) {
+    if !*editing.peek() {
+        focus.write().task = Some((run, id));
     }
 }
 
@@ -328,14 +454,15 @@ fn Content(
     g: Generation,
     language: Language,
     discovery: Report,
-    mut focus: Signal<Focus>,
+    focus: Signal<Focus>,
     inbox: EventHandler<DecisionId>,
     dispatch: EventHandler<(Generation, Action)>,
-    archived: bool,
+    stale: bool,
+    feedback: Signal<Option<Error>>,
 ) -> Element {
     let l = language.plan();
     let busy = use_context::<Busy>().0();
-    let blocked = busy || archived;
+    let blocked = busy || stale;
     let offline = !ready(discovery);
     let mut authorized = use_signal(|| false);
     let command = EventHandler::new({
@@ -355,6 +482,7 @@ fn Content(
         .and_then(|(_, id)| plan?.tasks.iter().find(|t| t.id == *id))
         .or_else(|| plan?.tasks.first());
     rsx! {
+        if stale {p {id:"plan-stale",role:"alert",class:"notice","{l.outdated}"}}
         div {class:"plan-overview",
             div {
                 strong {"{g.input.brief}"}
@@ -366,7 +494,7 @@ fn Content(
             }
             if let Some(p)=plan && g.state==State::Review {
                 div {class:"plan-actions",
-                    strong {id:"plan-disposition","{language.disposition(p.disposition)}"}
+                    if !stale {strong {id:"plan-disposition","{language.disposition(p.disposition)}"}}
                     if p.disposition!=Disposition::Declined{
                         button {id:"decline-plan",disabled:blocked||editing(),onclick:move |_|command.call(Action::Edit(Box::new(Edit::Decline))),"{l.decline}"}
                     }
@@ -379,12 +507,12 @@ fn Content(
         if busy {p {role:"status","{language.messages().contacting}"}}
         if g.state.waiting_for_answer(){
             if let Ok(Some(decision))=g.decision(){
-                button {class:"primary",disabled:busy, onclick:move |_|inbox.call(decision.context.id),"{language.inbox().title} →"}
+                button {class:"primary",disabled:blocked, onclick:move |_|inbox.call(decision.context.id),"{language.inbox().title} →"}
             }
         } else if g.state.pending(){
             p {"{l.waiting}"}
             if offline {p {class:"notice","{language.workspace().offline}"}}
-            button {id:"inspect-plan",class:"primary",disabled:offline||busy,onclick:move |_|command.call(Action::Inspect),"{l.inspect}"}
+            button {id:"inspect-plan",class:"primary",disabled:offline||blocked,onclick:move |_|command.call(Action::Inspect),"{l.inspect}"}
         } else if let State::Clarified(resolution)=&g.state {
             div {class:"plan-generate",
                 strong {"{l.observed}"}
@@ -419,12 +547,12 @@ fn Content(
                         for impact in &p.impacts {small {"{language.impact(*impact)}"}}
                     }
                     fieldset {class:"plan-canvas",disabled:editing()||busy,
-                        PlanGraph {language,tasks:p.tasks.clone(),selected:Some(task.id.clone()),onselect:move|id|focus.write().task=Some((run,id))}
+                        PlanGraph {language,tasks:p.tasks.clone(),selected:Some(task.id.clone()),onselect:move|id|select_task(focus,editing,run,id)}
                     }
                     p {"{p.rationale}"}
                     small {"{l.no_execution}"}
                 }
-                inspector::Inspector {key:"{task.id}",language,task:task.clone(),g:g.clone(),editing,disabled:blocked,submit:move|edit|command.call(Action::Edit(Box::new(edit)))}
+                inspector::Inspector {key:"{task.id}",language,task:task.clone(),g:g.clone(),editing,stale,feedback,disabled:blocked,submit:move|edit|command.call(Action::Edit(Box::new(edit)))}
             }
         } else if let State::NonExecutable{rationale,tasks}=&g.state {
             p {class:"notice","{l.legacy}"}
@@ -434,5 +562,137 @@ fn Content(
                 div {class:"task-detail","data-legacy-task":"{task.id}",strong {"{task.title}"} p {"{task.objective}"}}
             }
         } else {p {class:"notice","{l.legacy}"}}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_engine::{catalog::Registration, clarification::ProjectId};
+    use std::time::Duration;
+
+    #[test]
+    fn permission_fields_keep_empty_writes_and_expire_on_reattachment() {
+        let local = |name: &str| Repository {
+            id: RepositoryId::new(),
+            registration: Registration {
+                target: Target::Local(name.into()),
+                base: "main".into(),
+                checks: vec!["test".into()],
+            },
+        };
+        let a = local("a");
+        let b = local("b");
+        let mut project = Project {
+            id: ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap(),
+            local_t3: None,
+            name: "Example".into(),
+            archived: false,
+            repositories: vec![a.clone(), b.clone()],
+        };
+        let mut options = Options::default();
+        options.grants.insert(
+            a.id,
+            Grant {
+                repo: a.clone(),
+                read: "docs".into(),
+                write: String::new(),
+            },
+        );
+        let scopes = options.scopes(&project, &[b.id, a.id]).unwrap();
+        assert_eq!(scopes[0].write, ["."]);
+        assert_eq!(scopes[1].read, ["docs"]);
+        assert!(scopes[1].write.is_empty());
+        options.grants.insert(
+            b.id,
+            Grant {
+                repo: b.clone(),
+                read: "src".into(),
+                write: "src/ui".into(),
+            },
+        );
+        project.repositories[0].registration.base = "new".into();
+        assert_eq!(options.scopes(&project, &[a.id]), Err(Error::Stale));
+        options.retain_unchanged(&project.repositories);
+        assert!(!options.grants.contains_key(&a.id));
+        assert_eq!(
+            options.scopes(&project, &[b.id]).unwrap()[0].write,
+            ["src/ui"]
+        );
+    }
+
+    #[tokio::test]
+    async fn leaving_generation_recovers_the_original_run_without_switching_projects() {
+        #[component]
+        fn InitiatingForm(
+            draft: Signal<RequestDraft>,
+            mut visible: Signal<bool>,
+            run: RunId,
+        ) -> Element {
+            let mounted = use_mounted();
+            use_hook(move || {
+                crate::canvas::spawn_for_tool(draft, async move {
+                    visible.set(false);
+                    while mounted.get() {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    assert!(remember_launch(draft, &mounted, Ok(run)).is_none());
+                });
+            });
+            rsx! {}
+        }
+        fn shell(finished: Rc<Cell<bool>>) -> Element {
+            let visible = use_signal(|| true);
+            let mut first = use_signal(RequestDraft::default);
+            let second = use_signal(RequestDraft::default);
+            let run = use_hook(RunId::new);
+            if visible() {
+                rsx! {InitiatingForm{draft:first,visible,run}}
+            } else {
+                if first.peek().brief.is_empty() {
+                    first.write().brief = "Later edit".into();
+                }
+                assert!(second.read().planning.last_run.is_none());
+                if let Some(recovered) = first.read().planning.last_run {
+                    assert_eq!(recovered, run);
+                    assert_eq!(first.read().brief, "Later edit");
+                    finished.set(true);
+                }
+                rsx! {}
+            }
+        }
+        let finished = Rc::new(Cell::new(false));
+        let mut dom = VirtualDom::new_with_props(shell, finished.clone());
+        dom.rebuild_in_place();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !finished.get() {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn queued_selection_does_not_unmount_an_editing_inspector() {
+        fn shell() -> Element {
+            let focus = use_signal(Focus::default);
+            let mut editing = use_signal(|| false);
+            use_hook(move || {
+                let run = RunId::new();
+                let a: axiom_engine::planning::TaskId = "one".to_owned().try_into().unwrap();
+                let b: axiom_engine::planning::TaskId = "two".to_owned().try_into().unwrap();
+                select_task(focus, editing, run, a.clone());
+                editing.set(true);
+                select_task(focus, editing, run, b.clone());
+                assert_eq!(focus.peek().task, Some((run, a)));
+                editing.set(false);
+                select_task(focus, editing, run, b.clone());
+                assert_eq!(focus.peek().task, Some((run, b)));
+            });
+            rsx! {}
+        }
+        VirtualDom::new(shell).rebuild_in_place();
     }
 }

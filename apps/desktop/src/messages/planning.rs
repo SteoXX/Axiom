@@ -7,6 +7,8 @@ use axiom_engine::planning::{
 #[derive(Clone, Copy)]
 pub(crate) struct PlanLabels {
     pub generate: &'static str,
+    pub reopen: &'static str,
+    pub outdated: &'static str,
     pub model: &'static str,
     pub billing: &'static str,
     pub grants: &'static str,
@@ -43,6 +45,11 @@ impl Language {
     pub(crate) fn plan(self) -> PlanLabels {
         let tr = |en, it| self.translated(en, it);
         PlanLabels {
+            reopen: tr("Reopen last planning run", "Riapri l’ultima pianificazione"),
+            outdated: tr(
+                "This plan is read-only. The project or its registered permissions changed. Prior approvals cannot authorize work.",
+                "Piano in sola lettura. Il progetto o i permessi registrati sono cambiati. Le approvazioni precedenti non autorizzano il lavoro.",
+            ),
             generate: tr("Generate plan", "Genera piano"),
             model: tr("Planning model", "Modello di pianificazione"),
             billing: tr(

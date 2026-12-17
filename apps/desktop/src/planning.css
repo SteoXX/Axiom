@@ -27,3 +27,6 @@
 
 .plan-canvas { display:grid; border:0; margin:0; padding:0; min-width:0; }
 .plan-form .plan-check { display:flex; }
+
+.plan-grant { min-width:0; border:1px solid var(--line); padding:.75rem; border-radius:.4rem; }
+.plan-grant label,.plan-grant code { display:block; margin:.55rem 0 .25rem; }

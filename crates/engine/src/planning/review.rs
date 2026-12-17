@@ -24,9 +24,7 @@ pub struct Request {
     pub brief: String,
     pub criteria: Vec<String>,
     pub conventions: String,
-    pub repositories: Vec<RepositoryId>,
-    pub read: Vec<String>,
-    pub write: Vec<String>,
+    pub repositories: Vec<Scope>,
     pub impacts: BTreeSet<Impact>,
 }
 
@@ -60,6 +58,10 @@ pub struct Plan {
     pub rationale: String,
     pub tasks: Vec<Task>,
     pub impacts: BTreeSet<Impact>,
+    // Distinguish derived impact from a deliberately reported one when
+    // a later proposal no longer needs a second repository.
+    #[serde(default)]
+    inferred_multiple: bool,
     pub disposition: Disposition,
     pub endorsements: BTreeMap<TaskId, Endorsement>,
 }
@@ -91,7 +93,12 @@ impl Workspace {
         }
         let mut registrations = Vec::new();
         let mut repositories = Vec::new();
-        for id in request.repositories {
+        for Scope {
+            repository: id,
+            read,
+            write,
+        } in request.repositories
+        {
             let repo = project
                 .repositories
                 .iter()
@@ -104,7 +111,7 @@ impl Workspace {
                 .validate()
                 .map_err(|_| Error::Invalid(Invalid::Repository(id)))?;
             let mut capabilities = vec![Capability::Read, Capability::Check];
-            if !request.write.is_empty() {
+            if !write.is_empty() {
                 capabilities.push(Capability::Write);
             }
             registrations.push(repo.clone());
@@ -117,8 +124,8 @@ impl Workspace {
                     path.file_name().unwrap_or_default().to_string_lossy(),
                     request.conventions
                 ),
-                read: request.read.clone(),
-                write: request.write.clone(),
+                read,
+                write,
                 capabilities,
                 commands: repo.registration.checks.clone(),
             });
@@ -152,6 +159,20 @@ impl Workspace {
 }
 
 impl Plan {
+    fn assess_repositories(&mut self) {
+        if self.inferred_multiple {
+            self.impacts.remove(&Impact::MultipleRepositories);
+        }
+        let mut used = self
+            .tasks
+            .iter()
+            .flat_map(|t| &t.scopes)
+            .map(|s| s.repository);
+        let first = used.next();
+        self.inferred_multiple =
+            used.any(|id| Some(id) != first) && self.impacts.insert(Impact::MultipleRepositories);
+    }
+
     fn endorse(&mut self, revision: Revision) {
         for task in &self.tasks {
             self.endorsements
@@ -191,6 +212,19 @@ impl Plan {
 }
 
 impl Generation {
+    /// Read-side disclosure only. Appends also check these registrations
+    /// inside the transaction that records the decision or launch.
+    pub fn current_grants(&self, catalog: &catalog::Catalog) -> bool {
+        catalog.project(self.input.project).is_some_and(|p| {
+            !p.archived
+                && p.local_t3 == Some(self.t3_project)
+                && self
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|w| w.matches(&p.repositories))
+        })
+    }
+
     pub fn plan(&self) -> Option<&Plan> {
         self.workspace.as_ref()?.plan.as_ref()
     }
@@ -205,13 +239,26 @@ impl Generation {
             return State::NonExecutable { rationale, tasks };
         };
         impacts.extend(&workspace.declared);
-        if self.input.repositories.len() > 1 {
-            impacts.insert(Impact::MultipleRepositories);
-        }
-        // An impact reported on a previous revision must not silently disappear.
+        // Preserve operator and model disclosures. Infer repository count
+        // from the validated graph, including read-only scopes.
         if let Some(previous) = &workspace.plan {
-            impacts.extend(&previous.impacts);
+            impacts.extend(
+                previous
+                    .impacts
+                    .iter()
+                    .copied()
+                    .filter(|i| !previous.inferred_multiple || *i != Impact::MultipleRepositories),
+            );
         }
+        let mut plan = Plan {
+            rationale,
+            tasks,
+            impacts,
+            inferred_multiple: false,
+            disposition: Disposition::Awaiting,
+            endorsements: BTreeMap::new(),
+        };
+        plan.assess_repositories();
         let outcome = Policy {
             settings: &workspace.settings,
             permitted: true,
@@ -220,16 +267,9 @@ impl Generation {
             material_ambiguity: false,
         }
         .evaluate(Gate::Plan {
-            complex: !impacts.is_empty(),
+            complex: !plan.impacts.is_empty(),
             require_confirmation: workspace.plan.is_some(),
         });
-        let mut plan = Plan {
-            rationale,
-            tasks,
-            impacts,
-            disposition: Disposition::Awaiting,
-            endorsements: BTreeMap::new(),
-        };
         // Preserve only identical tasks with unchanged prerequisite trees.
         // The asked branch was already invalidated when its question opened.
         if let Some(previous) = &workspace.plan {
@@ -271,6 +311,7 @@ impl Generation {
                 }
                 *current = task.clone();
                 plan.validate(&self.input)?;
+                plan.assess_repositories();
                 plan.invalidate(&task.id);
                 next.revision = self.revision.next()?;
             }

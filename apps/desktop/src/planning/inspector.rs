@@ -11,6 +11,8 @@ pub(super) fn Inspector(
     g: Generation,
     mut editing: Signal<bool>,
     disabled: bool,
+    stale: bool,
+    mut feedback: Signal<Option<Error>>,
     submit: EventHandler<Edit>,
 ) -> Element {
     let l = language.plan();
@@ -39,9 +41,11 @@ pub(super) fn Inspector(
                 small {"{language.graph_role(task.role)} · {task.id}"}
                 h2 {"{task.title}"}
                 p {"{task.objective}"}
-                if let Some(mark)=plan.endorsements.get(&task.id) {
-                    small {"{l.accepted} v{mark.revision.0}"}
-                } else {small {"{l.pending}"}}
+                if !stale {
+                    if let Some(mark)=plan.endorsements.get(&task.id) {
+                        small {"{l.accepted} v{mark.revision.0}"}
+                    } else {small {"{l.pending}"}}
+                }
             }
             div {
                 strong {"{l.projected}"}
@@ -67,8 +71,11 @@ pub(super) fn Inspector(
                         }
                     }
                     small {"{l.changed}"}
+                    if let Some(error @ Error::Invalid(_))=feedback.read().as_ref(){
+                        p {id:"revision-error",role:"alert",class:"notice","{language.plan_error(error)}"}
+                    }
                     button {class:"primary",id:"save-revision",disabled:disabled||*draft.read()==task,onclick:move |_|submit.call(Edit::Replace(draft.peek().clone())),"{l.save}"}
-                    button {disabled,onclick:move |_|{draft.set(original.clone());editing.set(false);},"{language.messages().close}"}
+                    button {id:"cancel-revision",disabled,onclick:move |_|{feedback.set(None);draft.set(original.clone());editing.set(false);},"{language.catalog().cancel}"}
                 }
             }else{
                 div {

@@ -439,9 +439,11 @@ mod review_tests {
             brief: "Add filters".into(),
             criteria: vec!["Filter by date".into()],
             conventions: "Rust".into(),
-            repositories: vec![project.repositories[0].id],
-            read: vec![".".into()],
-            write: vec![".".into()],
+            repositories: vec![Scope {
+                repository: project.repositories[0].id,
+                read: vec![".".into()],
+                write: vec![".".into()],
+            }],
             impacts: BTreeSet::new(),
         };
         (
@@ -640,9 +642,12 @@ mod review_tests {
         let reviewed = propose(&p, &g, vec![task(&g, "one", &[])], &[]).await;
         assert_eq!(reviewed.plan().unwrap().disposition, Disposition::Awaiting);
         assert_eq!(db.run_settings(req.run).await.unwrap(), Some(current));
-        db.change_catalog(2, Change::Detach(project.id, req.repositories[0]))
-            .await
-            .unwrap();
+        db.change_catalog(
+            2,
+            Change::Detach(project.id, req.repositories[0].repository),
+        )
+        .await
+        .unwrap();
         assert_eq!(edit(db, &reviewed, Edit::Approve).await, Err(Error::Stale));
     }
     #[tokio::test]
@@ -755,5 +760,175 @@ mod review_tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn count_repositories_in_the_graph_and_preserve_distinct_operator_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, project, mut req) = setup(dir.path()).await;
+        let db = &p.journal;
+        let other = dir.path().join("reference");
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-b", "main", "--quiet"])
+                .arg(&other)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let project = db
+            .change_catalog(
+                2,
+                Change::Attach(
+                    project.id,
+                    Registration {
+                        target: Target::Local(other),
+                        base: "main".into(),
+                        checks: vec!["cargo check".into()],
+                    },
+                ),
+            )
+            .await
+            .unwrap()
+            .projects
+            .remove(0);
+        let reference = project.repositories[1].id;
+        req.repositories[0].read = vec!["src".into()];
+        req.repositories[0].write = vec!["src/filters".into()];
+        req.repositories.push(Scope {
+            repository: reference,
+            read: vec!["contracts".into()],
+            write: vec![],
+        });
+        let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+        let mut invalid = req.clone();
+        invalid.repositories[0].write = vec![".".into()];
+        assert!(matches!(
+            p.request(&project, invalid, Model::SolMedium, settings.clone())
+                .await,
+            Err(Error::Invalid(Invalid::Scope(_)))
+        ));
+        assert_eq!(p.threads.launches.get(), 0);
+        let running = p
+            .request(&project, req.clone(), Model::SolMedium, settings.clone())
+            .await
+            .unwrap();
+        let grants = &running.input.repositories;
+        assert_eq!(grants[0].write, ["src/filters"]);
+        assert_eq!(grants[1].read, ["contracts"]);
+        assert!(grants[1].write.is_empty());
+        assert!(!grants[1].capabilities.contains(&Capability::Write));
+        let mut one = task(&running, "filter", &[]);
+        one.scopes[0] = req.repositories[0].clone();
+        let simple = propose(&p, &running, vec![one.clone()], &[]).await;
+        let plan = simple.plan().unwrap();
+        assert_eq!(plan.disposition, Disposition::Automatic);
+        assert!(plan.impacts.is_empty());
+
+        let mut joined = one.clone();
+        joined.scopes.push(req.repositories[1].clone());
+        let mut widened = joined.clone();
+        widened.scopes[1].write = vec!["contracts".into()];
+        assert_eq!(
+            edit(db, &simple, Edit::Replace(widened)).await,
+            Err(Error::Invalid(Invalid::Scope(reference)))
+        );
+        let broadened = edit(db, &simple, Edit::Replace(joined.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            broadened.plan().unwrap().impacts,
+            BTreeSet::from([Impact::MultipleRepositories])
+        );
+        let narrowed = edit(db, &broadened, Edit::Replace(one.clone()))
+            .await
+            .unwrap();
+        assert!(narrowed.plan().unwrap().impacts.is_empty());
+        req.request = RequestId::new();
+        req.run = RunId::new();
+        let second = p
+            .request(&project, req.clone(), Model::SolMedium, settings.clone())
+            .await
+            .unwrap();
+        let multiple = propose(&p, &second, vec![joined.clone()], &[]).await;
+        assert_eq!(multiple.plan().unwrap().disposition, Disposition::Awaiting);
+        assert_eq!(
+            multiple.plan().unwrap().impacts,
+            BTreeSet::from([Impact::MultipleRepositories])
+        );
+        req.request = RequestId::new();
+        req.run = RunId::new();
+        req.impacts.insert(Impact::NewProduct);
+        let third = p
+            .request(&project, req, Model::SolMedium, settings)
+            .await
+            .unwrap();
+        let reported = propose(
+            &p,
+            &third,
+            vec![joined],
+            &[Impact::MultipleRepositories, Impact::SharedContract],
+        )
+        .await;
+        let narrowed = edit(db, &reported, Edit::Replace(one)).await.unwrap();
+        assert_eq!(
+            narrowed.plan().unwrap().impacts,
+            BTreeSet::from([
+                Impact::MultipleRepositories,
+                Impact::NewProduct,
+                Impact::SharedContract
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn reopened_approval_becomes_read_only_when_its_registration_or_t3_binding_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, project, req) = setup(dir.path()).await;
+        let db = &p.journal;
+        let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+        let g = p
+            .request(&project, req, Model::SolMedium, settings)
+            .await
+            .unwrap();
+        let approved = propose(&p, &g, vec![task(&g, "one", &[])], &[]).await;
+        assert!(approved.current_grants(&db.catalog().await.unwrap()));
+        let mut catalog = db
+            .change_catalog(2, Change::Archive(project.id))
+            .await
+            .unwrap();
+        assert!(!approved.current_grants(&catalog));
+        assert!(
+            approved.current_grants(
+                &db.change_catalog(3, Change::Restore(project.id))
+                    .await
+                    .unwrap()
+            )
+        );
+        catalog = db
+            .change_catalog(4, Change::Edit(project.id, "Example".into(), None))
+            .await
+            .unwrap();
+        assert!(!approved.current_grants(&catalog));
+        db.change_catalog(
+            5,
+            Change::Edit(project.id, "Example".into(), project.local_t3),
+        )
+        .await
+        .unwrap();
+        let mut registration = project.repositories[0].registration.clone();
+        registration.checks = vec!["other test".into()];
+        db.change_catalog(
+            6,
+            Change::Update(project.id, project.repositories[0].id, registration),
+        )
+        .await
+        .unwrap();
+        p.journal.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let saved = db.generation(g.input.run).await.unwrap().unwrap();
+        assert_eq!(saved, approved);
+        assert!(!saved.current_grants(&db.catalog().await.unwrap()));
+        assert_eq!(edit(&db, &saved, Edit::Decline).await, Err(Error::Stale));
     }
 }

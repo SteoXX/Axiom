@@ -13,6 +13,7 @@ pub(crate) struct RequestDraft {
 
 impl RequestDraft {
     pub(super) fn retain_unchanged(&mut self, previous: &[Repository], current: &[Repository]) {
+        self.planning.retain_unchanged(current);
         self.repositories.retain(|id| {
             previous
                 .iter()
