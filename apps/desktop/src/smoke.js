@@ -79,7 +79,7 @@ for (const language of [nextLanguage, initialLanguage]) {
         || !start.disabled
         || !shell.querySelector("#implementation-billing")?.textContent.includes(billing)
         || !shell.querySelector("#implementation-command-help")?.textContent.includes(checkout)
-        || shell.querySelector("#send, #start, #implementation-verify")) {
+        || shell.querySelector("#send, #start, #implementation-verify, #delivery-publish, #delivery-reconcile")) {
         throw new Error("Missing CLI did not leave the localized implementation form unavailable");
     }
 }
@@ -92,9 +92,9 @@ for (const language of [nextLanguage, initialLanguage]) {
     if (language !== shell.lang) languageButton.click();
     await verifyMetadata(language);
     const expected = language === "it" ? "Percorso CLI non valido" : "Invalid CLI path";
-    if (shell.querySelector("#start, #send, #inspect, #implementation-start, .link")
+    if (shell.querySelector("#start, #send, #inspect, #implementation-start, #delivery-publish, #delivery-reconcile, .link")
         || !shell.querySelector(".links .notice")?.textContent.includes(expected)) {
         throw new Error("Missing CLI did not leave the linked view unavailable");
     }
 }
-return `${width}x${height}, Axiom, T3 setup, blocked implementation and links, ${initialLanguage} -> ${nextLanguage}`;
+return `${width}x${height}, Axiom, T3 setup, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
