@@ -96,6 +96,23 @@ impl LocalCli {
         }
     }
 
+    // With no selection flags, configure is a read on CLI 0.1.16.
+    // Show supplies the original thread and turn, but omits effort.
+    async fn check_selection(
+        &self,
+        thread: ThreadId,
+        model: &str,
+        effort: &str,
+    ) -> Result<(), Error> {
+        let selection: Selection = self
+            .call(
+                &["thread", "configure", &thread.to_string(), "--json"],
+                None,
+            )
+            .await?;
+        selection.check(model, effort)
+    }
+
     async fn start_turn(
         &self,
         project: ProjectId,
@@ -166,6 +183,34 @@ impl LocalCli {
             return Err(Error::Stale);
         }
         Ok(entries)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Selection {
+    instance_id: String,
+    model: String,
+    options: Vec<SelectionOption>,
+}
+
+#[derive(Deserialize)]
+struct SelectionOption {
+    id: String,
+    value: serde_json::Value,
+}
+
+impl Selection {
+    fn check(&self, model: &str, effort: &str) -> Result<(), Error> {
+        let mut efforts = self.options.iter().filter(|o| o.id == "reasoningEffort");
+        if self.instance_id != "codex"
+            || self.model != model
+            || !efforts.next().is_some_and(|o| o.value == effort)
+            || efforts.next().is_some()
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
     }
 }
 

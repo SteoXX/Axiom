@@ -106,7 +106,7 @@ async fn main() -> Result<(), String> {
                 .request(
                     catalog.project(owner).ok_or("Missing project")?,
                     request,
-                    Model::SolMedium,
+                    Model::SolHigh,
                     settings,
                 )
                 .await

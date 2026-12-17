@@ -6,8 +6,9 @@ use axiom_engine::planning::{
 
 fn profile(model: Model) -> (&'static str, &'static str) {
     match model {
-        Model::SolMedium => (Profile::MODEL, "reasoningEffort=medium"),
-        Model::AstraHigh => ("gpt-6.3-astra", "reasoningEffort=high"),
+        Model::SolMedium => (Profile::MODEL, "medium"),
+        Model::SolHigh => (Profile::MODEL, "high"),
+        Model::AstraHigh => ("gpt-6.3-astra", "high"),
     }
 }
 
@@ -138,6 +139,9 @@ impl PlanningThreads for LocalCli {
     async fn preflight(&self, g: &Generation) -> Result<(), Error> {
         prompt(g)?;
         super::require_thread_flags(&self.0).await?;
+        if g.model == Model::SolHigh {
+            super::require_flags(&self.0, "thread", "configure", &["--json"]).await?;
+        }
         self.check_project(g.t3_project).await
     }
 
@@ -149,7 +153,13 @@ impl PlanningThreads for LocalCli {
             Protocol::V3 => crate::cli::Input::Review(&text),
         };
         let (thread, turn) = self
-            .start_turn(g.t3_project, &g.thread_title(), input, model, effort)
+            .start_turn(
+                g.t3_project,
+                &g.thread_title(),
+                input,
+                model,
+                &format!("reasoningEffort={effort}"),
+            )
             .await?;
         Ok(Binding { thread, turn })
     }
@@ -181,7 +191,14 @@ impl PlanningThreads for LocalCli {
         let id = thread.to_string();
         let reply = crate::cli::inspect_plan(&self.0, &id).await;
         let report = Self::decode_reply(&["thread", "show", &id, "--json"], reply).await?;
-        observe(report, g, thread)
+        let result = observe(report, g, thread)?;
+        // The original profiles predate this extra capability requirement.
+        // Leave those sessions recoverable using their original evidence.
+        if g.model == Model::SolHigh {
+            let (model, effort) = profile(g.model);
+            self.check_selection(thread, model, effort).await?;
+        }
+        Ok(result)
     }
 }
 
@@ -210,6 +227,139 @@ mod tests {
         ] {
             assert_eq!(thread_link(&other, thread), None);
         }
+    }
+
+    #[test]
+    fn read_only_selection_requires_one_exact_effort() {
+        let expected = json!({"id":"reasoningEffort","value":"high"});
+        let selection = json!({
+            "instanceId": "codex",
+            "model":"gpt-6.2-sol",
+            "options":[expected, {"id":"future","value":true}]
+        });
+        let check = |value| {
+            let config: super::super::Selection = serde_json::from_value(value).unwrap();
+            config.check(Profile::MODEL, "high")
+        };
+        assert_eq!(check(selection.clone()), Ok(()));
+        for (field, invalid) in [
+            ("model", json!("gpt-6.3-astra")),
+            ("instanceId", json!("other")),
+            ("options", json!([])),
+            ("options", json!([expected, expected])),
+            (
+                "options",
+                json!([{"id":"reasoningEffort","value":"medium"}]),
+            ),
+        ] {
+            let mut changed = selection.clone();
+            changed[field] = invalid;
+            assert_eq!(check(changed), Err(Error::Stale));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sol_high_dispatch_and_recovery_check_the_original_selection() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let (mut g, mut report, thread) = fixture();
+        g.model = Model::SolHigh;
+        report["thread"]["model"] = json!("gpt-6.2-sol");
+        let dir = tempfile::tempdir().unwrap();
+        let cli = LocalCli(dir.path().join("t3"));
+        fs::write(
+            &cli.0,
+            r#"#!/bin/sh
+set -eu
+case "$2" in
+    start) printf '%s\n' "$@" >> args; cat > prompt; cat receipt ;;
+    show) printf '%s\n' "$@" >> args; cat report ;;
+    configure) printf '%s\n' "$@" >> args; cat selection ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let write =
+            |name: &str, data: Value| fs::write(dir.path().join(name), data.to_string()).unwrap();
+        write(
+            "receipt",
+            json!({"projectId":g.t3_project,"threadId":thread,"runId":report["thread"]["latestRunId"]}),
+        );
+        write("report", report.clone());
+        let selection = |effort: &str| {
+            write(
+                "selection",
+                json!({
+                    "instanceId":"codex","model":"gpt-6.2-sol",
+                    "options":[{"id":"reasoningEffort","value":effort}]
+                }),
+            )
+        };
+        selection("high");
+        let binding = PlanningThreads::launch(&cli, &g).await.unwrap();
+        g.binding = Some(binding.clone());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("prompt")).unwrap(),
+            prompt(&g).unwrap()
+        );
+        let (found, status) = PlanningThreads::inspect(&cli, &g).await.unwrap();
+        assert_eq!(found, binding);
+        assert!(matches!(
+            status,
+            Response::Proposed(Proposal::Clarify { .. })
+        ));
+        let args = fs::read_to_string(dir.path().join("args")).unwrap();
+        assert_eq!(
+            args.lines().collect::<Vec<_>>(),
+            [
+                "thread",
+                "start",
+                &g.t3_project.to_string(),
+                "-",
+                "--provider",
+                "codex",
+                "--model",
+                "gpt-6.2-sol",
+                "--option",
+                "reasoningEffort=high",
+                "--title",
+                &g.thread_title(),
+                "--json",
+                "thread",
+                "show",
+                &thread.to_string(),
+                "--messages",
+                "100",
+                "--json",
+                "thread",
+                "configure",
+                &thread.to_string(),
+                "--json",
+            ]
+        );
+        selection("medium");
+        assert!(matches!(
+            PlanningThreads::inspect(&cli, &g).await,
+            Err(Error::Stale)
+        ));
+        selection("high");
+        report["thread"]["model"] = json!("gpt-6.3-astra");
+        write("report", report);
+        assert!(matches!(
+            PlanningThreads::inspect(&cli, &g).await,
+            Err(Error::Stale)
+        ));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("args"))
+                .unwrap()
+                .lines()
+                .filter(|s| *s == "start")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -403,10 +553,13 @@ mod tests {
 
 #[test]
 fn persisted_profile_identifies_the_exact_requested_route() {
-    for model in [Model::SolMedium, Model::AstraHigh] {
+    for model in [Model::SolMedium, Model::SolHigh, Model::AstraHigh] {
         let (name, effort) = profile(model);
-        let effort = effort.strip_prefix("reasoningEffort=").unwrap();
         let label = format!("local/t3@0.1.16/codex/{name}/{effort}");
         assert_eq!(serde_json::to_value(model).unwrap(), label);
+        assert_eq!(
+            serde_json::from_value::<Model>(label.into()).unwrap(),
+            model
+        );
     }
 }

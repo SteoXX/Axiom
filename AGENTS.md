@@ -19,6 +19,12 @@ These instructions apply to contributors and coding agents building Axiom. Produ
 - Keep provider material in the OS credential store. Exclude machine-specific paths, personal data and raw conversations from published evidence. A paid API fallback needs explicit approval.
 - Localize desktop strings in English and Italian. Keep code, documentation and GitHub work items in English. Provide accessible keyboard and textual equivalents for graph interactions.
 
+## Development and live qualification
+
+Development of Axiom may use GPT-6.3 Astra High or Extra High. From M6 onward, authorized live Axiom tests, including T3 runs, use GPT-6.2 Sol High for planning and GPT-6.2 Sol Medium for implementation, fixes and independent review. Preserve ordinary user choices and historical evidence. Stop if the required route is unavailable. Never substitute Astra, paid APIs or another effort.
+
+Use [the qualification procedure](docs/TESTING.md#live-qualification-budget). M6 has at most five live AI turns total, shared across issues, revisions and restarts. Reuse the required integrated scenario. No benchmark or extra probe turns. Use deterministic fixtures for CI, retries, fault injection and stress.
+
 ## Verification and handoff
 
 Before Cargo exists, validate changed references and issue links. Once the workspace exists, use the commands in [testing](docs/TESTING.md). Record the command, outcome and any skipped live checks honestly. A fake provider cannot demonstrate interoperability.

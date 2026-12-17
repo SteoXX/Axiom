@@ -20,6 +20,7 @@ fn binding() -> Binding {
 #[derive(Default)]
 struct Fixture {
     launches: Cell<usize>,
+    last_model: Cell<Option<Model>>,
     lose_receipt: bool,
     rejected: Option<Result<bool, ProviderError>>,
     launched: Option<tokio::sync::Notify>,
@@ -32,7 +33,8 @@ impl PlanningThreads for Fixture {
         Ok(())
     }
 
-    async fn launch(&self, _: &Generation) -> Result<Binding, ProviderError> {
+    async fn launch(&self, g: &Generation) -> Result<Binding, ProviderError> {
+        self.last_model.set(Some(g.model));
         self.launches.set(self.launches.get() + 1);
         if let Some(notify) = &self.launched {
             notify.notify_one();
@@ -512,7 +514,7 @@ mod review_tests {
         let db = &p.journal;
         let frozen = db.settings(project.id).await.unwrap().effective().unwrap();
         let running = p
-            .request(&project, req, Model::SolMedium, frozen.clone())
+            .request(&project, req, Model::SolHigh, frozen.clone())
             .await
             .unwrap();
         let task = task(&running, "filter", &[]);
@@ -540,11 +542,21 @@ mod review_tests {
         )
         .await
         .unwrap();
+        assert_eq!(p.threads.last_model.get(), Some(Model::SolHigh));
+        p.journal.close().await;
+        let p = Planner {
+            journal: SqliteJournal::open(dir.path()).await.unwrap(),
+            threads: p.threads,
+        };
+        let db = &p.journal;
         let answered = db.generation(ctx.run).await.unwrap().unwrap();
+        assert_eq!(answered.model, Model::SolHigh);
         assert_eq!(p.threads.launches.get(), 1);
         let resumed = p.continue_after_answer(&answered).await.unwrap();
         assert_eq!(p.continue_after_answer(&answered).await, Err(Error::Stale));
         assert_eq!(p.threads.launches.get(), 2);
+        assert_eq!(p.threads.last_model.get(), Some(Model::SolHigh));
+        assert_eq!(resumed.model, Model::SolHigh);
         assert_eq!(resumed.id, g.id);
         assert_eq!(resumed.revision.0.get(), 2);
         assert_eq!(resumed.input, g.input);
@@ -934,5 +946,42 @@ mod review_tests {
         assert_eq!(saved, approved);
         assert!(!saved.current_grants(&db.catalog().await.unwrap()));
         assert_eq!(edit(&db, &saved, Edit::Decline).await, Err(Error::Stale));
+    }
+}
+
+#[tokio::test]
+async fn v12_planning_sessions_keep_their_original_route_after_upgrade() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let planner = Planner {
+        journal: SqliteJournal::open(dir.path()).await.unwrap(),
+        threads: Fixture::default(),
+    };
+    let mut originals = Vec::new();
+    for model in [Model::AstraHigh, Model::SolMedium] {
+        let mut request = input();
+        request.run = RunId::new();
+        request.request = axiom_engine::ids::RequestId::new();
+        let project = request.project;
+        originals.push(planner.start(request, project, model).await.unwrap());
+    }
+    planner.journal.close().await;
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    // v13 is a reader fence only. Both tables and legacy payloads are identical.
+    sqlx::query("PRAGMA user_version=12")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+    let journal = SqliteJournal::open(dir.path()).await.unwrap();
+    for original in originals {
+        assert_eq!(
+            journal.generation(original.input.run).await.unwrap(),
+            Some(original)
+        );
     }
 }

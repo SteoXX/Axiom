@@ -278,12 +278,23 @@ pub(crate) fn Generate(
             }
             if invalid_target {p {class:"notice","{l.missing}"}}
             label {r#for:"planning-model","{l.model}"}
-            select {id:"planning-model", disabled:busy(), value:if options.model==Model::SolMedium{"sol"}else{"astra"},
+            select {id:"planning-model", disabled:busy(), value:match options.model {
+                    Model::SolMedium=>"sol",
+                    Model::SolHigh=>"sol-high",
+                    Model::AstraHigh=>"astra",
+                },
                 onchange:move |e| {
                     authorized.set(None);
-                    draft.write().planning.model=if e.value()=="astra"{Model::AstraHigh}else{Model::SolMedium};
+                    let model=match e.value().as_str(){
+                        "sol"=>Model::SolMedium,
+                        "sol-high"=>Model::SolHigh,
+                        "astra"=>Model::AstraHigh,
+                        _=>return,
+                    };
+                    draft.write().planning.model=model;
                 },
                 option {value:"sol","{language.model(Model::SolMedium)}"}
+                option {value:"sol-high","{language.model(Model::SolHigh)}"}
                 option {value:"astra","{language.model(Model::AstraHigh)}"}
             }
             details {

@@ -141,7 +141,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 12 {
+        if version > 13 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -212,6 +212,13 @@ impl SqliteJournal {
         }
         if version < 12 {
             sqlx::raw_sql(include_str!("../migrations/0012_integration.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 13 {
+            // Previous clients cannot decode the new planning model variant.
+            sqlx::query("PRAGMA user_version = 13")
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -473,7 +480,7 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
     }
 
     #[tokio::test]
@@ -503,7 +510,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 13")
+        sqlx::query("PRAGMA user_version = 14")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -515,6 +522,6 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
     }
 }

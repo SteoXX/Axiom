@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Linux-only AXIOM_T3_PATH for the authorized M6 test. Never a production route."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+MODEL = "gpt-6.2-sol"
+EFFORT = {"plan": "high", "feature": "medium", "review": "medium"}
+LIMIT = 5
+HEADER = "axiom-m6-v1\n"
+UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+
+
+def require(ok):
+    if not ok:
+        sys.exit("M6 qualification refused. Check route, worker profile and turn ledger.")
+
+
+def route(title):
+    match = re.fullmatch(rf"Axiom (plan|feature|review) {UUID}( v[1-9][0-9]*)?", title)
+    require(match and (not match[2] or match[1] == "plan"))
+    return match[1]
+
+
+def ledger(path, *, init=False, title=None):
+    """Append and sync intent before exec. A lost receipt never refunds a turn."""
+    require(path.is_absolute() and not path.parent.stat().st_mode & 0o077
+            and path.parent.stat().st_uid == os.getuid())
+    flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW
+    if init:
+        flags |= os.O_CREAT | os.O_EXCL
+    with os.fdopen(os.open(path, flags, 0o600), "r+", encoding="ascii") as file:
+        meta = os.fstat(file.fileno())
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid()
+                and not meta.st_mode & 0o077)
+        fcntl.flock(file, fcntl.LOCK_EX)
+        if init:
+            file.write(HEADER)
+        else:
+            require(title is not None)
+            data = file.read(1025)
+            require(len(data) <= 1024 and data.startswith(HEADER) and data.endswith("\n"))
+            seen = set()
+            for index, row in enumerate(data.splitlines()[1:], 1):
+                match = re.fullmatch(rf"{index} (plan|feature|review) {re.escape(MODEL)} (high|medium) ([0-9a-f]{{64}})", row)
+                require(match and EFFORT[match[1]] == match[2] and match[3] not in seen)
+                seen.add(match[3])
+            key = hashlib.sha256(title.encode()).hexdigest()
+            require(len(seen) < LIMIT and key not in seen)
+            role = route(title)
+            file.write(f"{len(seen) + 1} {role} {MODEL} {EFFORT[role]} {key}\n")
+        file.flush()
+        os.fsync(file.fileno())
+    if init:
+        directory = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
+def read(t3, args, limit=65536):
+    # Bound private output. The calling adapter owns the process group and timeout.
+    with subprocess.Popen([t3, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as child:
+        output = child.stdout.read(limit + 1)
+        if len(output) > limit:
+            child.kill()
+        require(len(output) <= limit and child.wait() == 0)
+        return output
+
+
+def controls(help_text, command):
+    lines = help_text.splitlines()
+    usage = f"t3 thread {command} [flags]".encode()
+    require(any(line.strip() == usage or line.lstrip().startswith(usage + b" ") for line in lines))
+    names = set()
+    for line in lines[lines.index(b"FLAGS") + 1:]:
+        if not line.startswith(b" "):
+            break
+        if line.startswith(b"  --"):
+            names.add(line.split()[0])
+    return names
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result)
+        result[key] = value
+    return result
+
+
+def selection(t3, thread):
+    data = read(t3, ["thread", "configure", thread, "--json"])
+    selected = json.loads(data, object_pairs_hook=unique_object)
+    require(selected["instanceId"] == "codex" and selected["model"] == MODEL)
+    return data, [o["value"] for o in selected["options"] if o["id"] == "reasoningEffort"]
+
+
+def worker(t3):
+    home = Path(os.environ["T3CODE_HOME"])
+    require(home.is_absolute() and not home.is_symlink() and not home.stat().st_mode & 0o077)
+    settings = home / "userdata/settings.json"
+    if os.path.lexists(settings):
+        migration = (Path(__file__).resolve().parents[2] /
+                     "crates/providers/tests/fixtures/t3-worker-0.1.16.json").read_bytes()
+        require(not settings.parent.is_symlink() and not settings.is_symlink()
+                and settings.is_file() and settings.stat().st_size == len(migration)
+                and settings.read_bytes() == migration)
+    receipt = home / "axiom-worker-policy"
+    require(receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size <= 1024)
+    header, slots, saved = receipt.read_bytes().split(b"\n", 2)
+    require(header == b"axiom-single-worker-v2" and 1 <= int(slots) <= 65535)
+    require(read(t3, ["--version"]).strip() == b"t3 v0.1.16")
+    # Every role needs observable effort and exactly the supported controls.
+    # Do this before reserving quota, even if an earlier discovery succeeded.
+    for command, flags in {
+        "start": {b"--provider", b"--model", b"--option", b"--title", b"--json"},
+        "configure": {b"--json"},
+        "show": {b"--json", b"--messages"},
+        "list": {b"--project", b"--json"},
+    }.items():
+        help_text = read(t3, ["thread", command, "--help"])
+        require(flags <= controls(help_text, command))
+    require(b"The running server (pid " in saved and b", started " in saved
+            and read(t3, ["policy", "show"]).strip() == saved.strip())
+
+
+def show(t3, args):
+    data = read(t3, args, 512 * 1024)
+    thread = json.loads(data, object_pairs_hook=unique_object)["thread"]
+    require(thread["threadId"] == args[2] and thread["providerInstanceId"] == "codex"
+            and thread["model"] == MODEL)
+    effort = EFFORT[route(thread["title"])]
+    # No model flags. This reads the selection without changing the thread.
+    _, efforts = selection(t3, args[2])
+    require(efforts == [effort])
+    sys.stdout.buffer.write(data)
+
+
+def main(args):
+    path = Path(os.environ["AXIOM_M6_LEDGER"])
+    if args == ["init"]:
+        ledger(path, init=True)
+        return
+    t3 = Path(os.environ["AXIOM_M6_T3"])
+    require(t3.is_absolute() and t3.is_file() and not t3.samefile(__file__))
+    match args:
+        case ["thread", "start", project, "-", "--provider", "codex", "--model", model, \
+              "--option", option, "--title", title, "--json"]:
+            effort = EFFORT[route(title)]
+            require(re.fullmatch(UUID, project) and int(project.replace("-", ""), 16) != 0
+                    and model == MODEL and option == f"reasoningEffort={effort}")
+            worker(t3)
+            ledger(path, title=title)
+        case ["thread", "show", thread, "--messages", "100", "--json"] | ["thread", "show", thread, "--json"]:
+            require(re.fullmatch(rf"(mcp:)?{UUID}", thread))
+            return show(t3, args)
+        case ["thread", "configure", thread, "--json"]:
+            require(re.fullmatch(rf"(mcp:)?{UUID}", thread))
+            data, efforts = selection(t3, thread)
+            require(len(efforts) == 1 and efforts[0] in EFFORT.values())
+            return sys.stdout.buffer.write(data)
+        case ["thread", "list", "--project", project, "--json"]:
+            require(re.fullmatch(rf"(\./)?{UUID}", project))
+        case ["project", "add", checkout, "--title", title]:
+            require(Path(checkout).is_absolute() and re.fullmatch(rf"Axiom-{UUID}", title))
+        case ["--version" | "--help"] | ["status", "--help" | "--json"] | ["policy", "show"]:
+            pass
+        case ["thread", "--help"] | ["project", "add", "--help"]:
+            pass
+        case ["thread", "start" | "list" | "send" | "show" | "configure", "--help"]:
+            pass
+        case _:
+            require(False)
+    os.execv(t3, [str(t3), *args])
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+        sys.exit("M6 qualification unavailable. Check the original operation before continuing.")

@@ -285,13 +285,29 @@ await enterDraft("#request-conventions", "Conventions 4");
 await waitFor(".request-scope .plan-grant");
 await waitFor("#generate-plan:disabled");
 await waitFor("#plan-consent:disabled");
+const model = await waitFor("#planning-model:enabled");
+if (model.value !== "sol" || !model.querySelector('option[value="astra"]')) {
+    throw new Error("Missing original planning choices");
+}
+model.value = "sol-high";
+model.dispatchEvent(new Event("change", { bubbles: true }));
+for (const language of [initialLanguage, nextLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const option = await waitFor('#planning-model option[value="sol-high"]');
+    const label = language === "it" ? "gpt-6.2-sol · Alto" : "gpt-6.2-sol · High";
+    if (!option.selected || option.textContent !== label) {
+        throw new Error("Planning selection changed with the locale");
+    }
+}
 await switchTo(3, "draft");
-if (shell.querySelector("#request-brief").value || shell.querySelector(".request-repo input").checked) {
+if ((await waitFor("#planning-model:enabled")).value !== "sol" || shell.querySelector("#request-brief").value || shell.querySelector(".request-repo input").checked) {
     throw new Error("Project inherited a previous request");
 }
 await enterDraft("#request-brief", "Draft 3");
 await switchTo(4, "draft");
-if (shell.querySelector("#request-brief").value !== "Draft 4" ||
+if ((await waitFor("#planning-model:enabled")).value !== "sol-high" ||
+    shell.querySelector("#request-brief").value !== "Draft 4" ||
     shell.querySelector("#request-criteria").value !== "Criteria 4" ||
     shell.querySelector("#request-conventions").value !== "Conventions 4" ||
     !shell.querySelector(".request-repo input").checked) {
