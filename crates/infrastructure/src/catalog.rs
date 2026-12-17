@@ -27,7 +27,7 @@ impl SqliteJournal {
     async fn snapshot(&self) -> Result<Snapshot, Error> {
         let row: Option<(i64, String)> =
             sqlx::query_as("SELECT revision, state FROM catalog ORDER BY revision DESC LIMIT 1")
-                .fetch_optional(&self.0)
+                .fetch_optional(&self.pool)
                 .await
                 .map_err(|_| Error::Storage)?;
         let clarification = clarification::Journal::current(self)
@@ -39,11 +39,11 @@ impl SqliteJournal {
         // Planning sequences are per run. Capture the append-only table's
         // global high-water mark before reading any project-specific rows.
         let planning: i64 = sqlx::query_scalar("SELECT coalesce(max(rowid), 0) FROM planning")
-            .fetch_one(&self.0)
+            .fetch_one(&self.pool)
             .await
             .map_err(|_| Error::Storage)?;
         let scheduling: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM schedules")
-            .fetch_one(&self.0)
+            .fetch_one(&self.pool)
             .await
             .map_err(|_| Error::Storage)?;
         let mut snapshot = tokio::task::spawn_blocking(move || {
@@ -200,7 +200,7 @@ impl SqliteJournal {
         .bind(revisions.feature)
         .bind(revisions.planning)
         .bind(revisions.scheduling)
-        .execute(&self.0)
+        .execute(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
         if result.rows_affected() != 1 {
@@ -373,7 +373,7 @@ mod tests {
                INSERT INTO features(revision,state) VALUES(1,'unreadable');
              END;",
         )
-        .execute(&db.0)
+        .execute(&db.pool)
         .await
         .unwrap();
         assert_eq!(
@@ -382,7 +382,7 @@ mod tests {
             Err(Error::SavedNeedsRefresh)
         );
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM catalog")
-            .fetch_one(&db.0)
+            .fetch_one(&db.pool)
             .await
             .unwrap();
         assert_eq!(count, 1);
@@ -435,7 +435,7 @@ mod tests {
                 1,
             ),
         ] {
-            sqlx::query(intent).execute(&db.0).await.unwrap();
+            sqlx::query(intent).execute(&db.pool).await.unwrap();
             assert_eq!(
                 db.append_catalog(
                     0,

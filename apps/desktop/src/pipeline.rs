@@ -32,7 +32,7 @@ pub(crate) struct Driver {
     starting: std::collections::BTreeSet<OperationId>,
     wake: bool,
     revision: usize,
-    failure: bool,
+    failure: Option<Error>,
 }
 
 impl Driver {
@@ -160,12 +160,12 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
                 Command::Inspect(snapshot) => {
                     // Fence only operations visible when the operator clicked.
                     // Another project may be waiting for this reservation.
-                    for task in snapshot.tasks {
-                        let recover = driver.peek().recoverable(task.state);
-                        if let Some(op) = recover {
-                            db.recover_prelaunch(request, op).await?;
-                        }
-                    }
+                    let recover: Vec<_> = snapshot
+                        .tasks
+                        .iter()
+                        .filter_map(|t| driver.peek().recoverable(t.state))
+                        .collect();
+                    db.reconcile_prelaunch(request, &snapshot, &recover).await?;
                 }
             }
             Ok::<_, Error>(db)
@@ -173,7 +173,7 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
         .await;
         {
             let mut d = driver.write();
-            d.failure = result.is_err();
+            d.failure = result.as_ref().err().copied();
             d.revision += 1;
         }
         let (Ok(db), Some(cli)) = (result, cli) else {
@@ -186,8 +186,8 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
         driver.write().working = true;
         loop {
             driver.write().wake = false;
-            if coordinate(&db, &cli, driver).await.is_err() {
-                driver.write().failure = true;
+            if let Err(error) = coordinate(&db, &cli, driver).await {
+                driver.write().failure = Some(error);
             }
             driver.write().starting.clear();
             if !driver.peek().wake {
@@ -252,10 +252,10 @@ async fn coordinate(
                         Ok(Observation::Running) => running = true,
                         Ok(Observation::Unknown) => {}
                         Ok(_) => released = true,
-                        Err(_) => driver.write().failure = true,
+                        Err(_) => driver.write().failure = Some(Error::Storage),
                     }
                 }
-                Err(_) => driver.write().failure = true,
+                Err(_) => driver.write().failure = Some(Error::Storage),
             }
             driver.write().revision += 1;
         }
@@ -289,7 +289,7 @@ pub(crate) fn Controls(
     let online = crate::workspace::ready(discovery);
     let problem = driver.read().failure;
     rsx! {
-        if problem {p{role:"alert",class:"notice","{language.implementation_messages().stale_run}"}}
+        if let Some(error)=problem {p{role:"alert",class:"notice",{language.schedule_error(error)}}}
         if let Some(s)=snapshot.schedule {
             {{
                 let active=s.tasks.iter().any(|t|matches!(t.state,TaskState::Active(_)));
@@ -303,6 +303,7 @@ pub(crate) fn Controls(
                 rsx!{
                     div{class:"plan-actions pipeline-bar",
                         strong {role:"status", {l.execution} " · " {s.tasks.iter().filter(|t|t.state==TaskState::Succeeded).count().to_string()} " / {s.tasks.len()}"}
+                        if pending && !snapshot.controlled {span {{l.profile}}}
                         if s.state==State::Cancelled && active {
                             span{ {l.cancel_requested} }
                         } else if paused {span{ {l.paused} }}

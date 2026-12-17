@@ -45,7 +45,7 @@ async fn local_defaults(home: &std::path::Path, policy: &str) -> Result<(), Erro
     }
     // Only the explicit, process-bound test profile may have this exact
     // generated default. Never persist or log the contents.
-    const MIGRATION: &str = "{\n  \"projectSettingsFolded\": true,\n  \"providerDisplayNamesMigrated\": true,\n  \"idleCompaction\": \"onReturn\"\n}\n";
+    const MIGRATION: &str = include_str!("../../tests/fixtures/t3-worker-0.1.16.json");
     if cfg!(target_os = "linux")
         && worker_receipt(home, policy).await.is_ok()
         && tokio::fs::symlink_metadata(&file)
@@ -384,7 +384,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             let defaults = serde_json::json!({"projectSettingsFolded":true, "providerDisplayNamesMigrated":true, "idleCompaction":"onReturn"});
-            let text = "{\n  \"projectSettingsFolded\": true,\n  \"providerDisplayNamesMigrated\": true,\n  \"idleCompaction\": \"onReturn\"\n}\n";
+            let text = include_str!("../../tests/fixtures/t3-worker-0.1.16.json");
             assert_eq!(serde_json::from_str::<Value>(text).unwrap(), defaults);
             std::fs::write(data.join("settings.json"), text).unwrap();
             assert_eq!(local_defaults(root.path(), policy).await, Ok(()));

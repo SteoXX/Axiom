@@ -15,6 +15,10 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
             Blocked::Depth => tr("Depth limit", "Limite di profondità"),
             Blocked::Attempts => tr("Attempt limit", "Limite di tentativi"),
             Blocked::Files => tr("Files in use", "File occupati"),
+            Blocked::Unavailable => tr(
+                "Worker profile unavailable",
+                "Profilo worker non disponibile",
+            ),
             Blocked::Resource => tr("Resource in use", "Risorsa occupata"),
             Blocked::Project => tr("Project limit", "Limite del progetto"),
             Blocked::Global => tr("Global limit", "Limite globale"),
@@ -46,6 +50,26 @@ pub(crate) struct PipelineLabels {
     pub history: &'static str,
 }
 impl Language {
+    pub(crate) fn schedule_error(self, error: axiom_engine::scheduler::Error) -> &'static str {
+        use axiom_engine::scheduler::Error::*;
+        match error {
+            Storage => self.implementation_messages().storage,
+            Stale => self.implementation_messages().stale_run,
+            Limit => self.translated(
+                "The attempt limit has been reached. Inspect the last result.",
+                "Limite di tentativi raggiunto. Controlla l’ultimo esito.",
+            ),
+            Confirmation | Unapproved => self.translated(
+                "Review and approve this plan before starting.",
+                "Rivedi e approva il piano prima dell’avvio.",
+            ),
+            Invalid => self.translated(
+                "Check the plan, resource names and worker profile.",
+                "Controlla piano, nomi delle risorse e profilo worker.",
+            ),
+        }
+    }
+
     pub(crate) fn pipeline(self) -> PipelineLabels {
         let tr = |en, it| self.translated(en, it);
         PipelineLabels {

@@ -70,6 +70,7 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Blocked {
     Paused,
+    Unavailable,
     Dependency,
     Permission,
     PaidUsage,
@@ -198,6 +199,60 @@ pub struct Admission<'a> {
     pub budget: Budget,
     pub current_grants: bool,
     pub held: &'a [Launch],
+}
+
+fn conflict(
+    left: &Requirements,
+    task: &Task,
+    right: &Requirements,
+    other: &Task,
+) -> Option<Blocked> {
+    if !left.resources.is_disjoint(&right.resources) {
+        return Some(Blocked::Resource);
+    }
+    task.scopes
+        .iter()
+        .any(|x| {
+            other
+                .scopes
+                .iter()
+                .any(|y| planning::collides(x, y) || planning::collides(y, x))
+        })
+        .then_some(Blocked::Files)
+}
+
+/// Exists only during one ordered scan. An older waiter can keep a younger
+/// grant from reoccupying a needed resource. No lease or slot is issued.
+#[derive(Default)]
+pub struct Waiters(Vec<(Requirements, Task)>);
+
+impl Waiters {
+    fn conflicts(&self, requirements: &Requirements, task: &Task) -> bool {
+        self.0
+            .iter()
+            .any(|(r, t)| conflict(requirements, task, r, t).is_some())
+    }
+}
+
+impl Admission<'_> {
+    /// Only known running workers can be expected to drain. Never stall a
+    /// compatible project for a group which needs an unresolved lease to end.
+    fn can_drain(&self, req: &Requirements, task: &Task) -> bool {
+        let mut available = self.budget;
+        for held in self.held {
+            if held.lease.unknown {
+                if conflict(req, task, &held.requirements, &held.task).is_some() {
+                    return false;
+                }
+                continue;
+            }
+            available.global -= i64::from(held.lease.slots);
+            if held.task.project == task.project {
+                available.project -= i64::from(held.lease.slots);
+            }
+        }
+        available.check(req.slots(), self.provider.capacity).is_ok()
+    }
 }
 
 impl Schedule {
@@ -365,6 +420,9 @@ impl Schedule {
         }) {
             return Some(Dependency);
         }
+        if !a.provider.controlled && a.provider.capacity == 0 {
+            return Some(Unavailable);
+        }
         if !a.current_grants || !a.provider.permitted {
             return Some(Permission);
         }
@@ -389,21 +447,9 @@ impl Schedule {
             return Some(Attempts);
         }
         for other in a.held {
-            if !t
-                .requirements
-                .resources
-                .is_disjoint(&other.requirements.resources)
+            if let Some(reason) = conflict(&t.requirements, task, &other.requirements, &other.task)
             {
-                return Some(Resource);
-            }
-            if task.scopes.iter().any(|x| {
-                other
-                    .task
-                    .scopes
-                    .iter()
-                    .any(|y| planning::collides(x, y) || planning::collides(y, x))
-            }) {
-                return Some(Files);
+                return Some(reason);
             }
         }
         a.budget
@@ -468,48 +514,37 @@ impl Schedule {
         })
     }
 
-    /// The journal supplies the oldest project first. A multi-slot grant that
-    /// fits the limits must be allowed to drain global capacity, otherwise a
-    /// stream of one-slot tasks can bypass that project forever.
+    /// The same rule covers weighted grants and single workers with
+    /// narrower frozen limits than the other queued projects.
     pub fn select(
         &mut self,
         g: &Generation,
         admission: &Admission<'_>,
+        waiters: &mut Waiters,
     ) -> Result<Selection, Error> {
         self.project_queue(g, admission)?;
-        for i in 0..self.tasks.len() {
+        let tasks = &g.plan().ok_or(Error::Storage)?.tasks;
+        for (i, task) in tasks.iter().enumerate() {
             let t = &mut self.tasks[i];
+            if waiters.conflicts(&t.requirements, task) {
+                continue;
+            }
             match t.state {
                 TaskState::Queued(None) => {}
                 TaskState::Queued(Some(
-                    reason @ (Blocked::Project | Blocked::Global | Blocked::Provider),
-                )) => {
-                    let slots = t.requirements.slots();
-                    let b = admission.budget;
-                    // An uncertain lease may never drain. Protect weighted
-                    // waiters only when confirmed running workers can free
-                    // enough capacity. Other compatible projects can still run.
-                    let mut global = i64::from(
-                        b.global_limit
-                            .min(b.provider_limit)
-                            .min(admission.provider.capacity),
-                    ) - b.global;
-                    let mut project = i64::from(b.project_limit) - b.project;
-                    for held in admission.held.iter().filter(|l| !l.lease.unknown) {
-                        global += i64::from(held.lease.slots);
-                        if held.task.project == self.project {
-                            project += i64::from(held.lease.slots);
-                        }
+                    reason @ (Blocked::Project
+                    | Blocked::Global
+                    | Blocked::Provider
+                    | Blocked::Resource
+                    | Blocked::Files),
+                )) if admission.can_drain(&t.requirements, task) => match reason {
+                    Blocked::Project => return Ok(Selection::DrainProject),
+                    Blocked::Resource | Blocked::Files => {
+                        waiters.0.push((t.requirements.clone(), task.clone()));
+                        continue;
                     }
-                    if slots > 1 && i64::from(slots) <= global.min(project) {
-                        return Ok(if reason == Blocked::Project {
-                            Selection::DrainProject
-                        } else {
-                            Selection::Drain
-                        });
-                    }
-                    continue;
-                }
+                    _ => return Ok(Selection::Drain),
+                },
                 _ => continue,
             }
             let lease = Lease {

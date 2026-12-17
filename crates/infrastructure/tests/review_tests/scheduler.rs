@@ -458,6 +458,7 @@ async fn stage_approval_provider_and_catalog_are_independent_gates() {
         .await
         .unwrap();
     for (pool, reason) in [
+        (Provider::default(), Blocked::Unavailable),
         (
             Provider {
                 permitted: false,
@@ -934,4 +935,141 @@ async fn dedicated_provider_limit_is_enforced_before_any_worker_lease() {
         Err(Error::Limit)
     );
     assert!(p.journal.active().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn narrower_frozen_global_budget_drains_for_a_single_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let b = project(dir.path(), db, "Wider").await;
+    set(db, a.id, Layer::NextRun, &[(Limit::GlobalAgents, 1)]).await;
+    let ga = graph(&p, &a, &request, &["narrow"]).await;
+    let gb = graph(&p, &b, &request, &["b1", "b2", "b3"]).await;
+    db.enqueue(RequestId::new(), &gb, Default::default(), false)
+        .await
+        .unwrap();
+    let mut keys = vec![];
+    for _ in 0..2 {
+        let active = db.reserve(&provider()).await.unwrap().unwrap();
+        db.observe(active.lease.operation, Observation::Running)
+            .await
+            .unwrap();
+        keys.push(active.lease.operation);
+    }
+    db.enqueue(RequestId::new(), &ga, Default::default(), false)
+        .await
+        .unwrap();
+    for op in keys {
+        assert!(db.reserve(&provider()).await.unwrap().is_none());
+        db.observe(op, Observation::Succeeded).await.unwrap();
+    }
+    assert_eq!(
+        db.reserve(&provider()).await.unwrap().unwrap().task.project,
+        a.id
+    );
+}
+
+#[tokio::test]
+async fn older_waiter_gets_both_shared_resources_without_blocking_disjoint_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let b = project(dir.path(), db, "Resource B").await;
+    let c = project(dir.path(), db, "Resource C").await;
+    let ga = graph(&p, &a, &request, &["needs-both"]).await;
+    let gb = graph(&p, &b, &request, &["left", "left2", "independent"]).await;
+    let gc = graph(&p, &c, &request, &["right", "right2"]).await;
+    let resources = |g: &Generation, n: usize, keys: &[&str]| {
+        (
+            g.plan().unwrap().tasks[n].id.clone(),
+            Requirements {
+                resources: keys.iter().copied().map(String::from).collect(),
+                ..Default::default()
+            },
+        )
+    };
+    for (g, key) in [(&gb, "r1"), (&gc, "r2")] {
+        db.enqueue(
+            RequestId::new(),
+            g,
+            [resources(g, 0, &[key]), resources(g, 1, &[key])].into(),
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    let left = db.reserve(&provider()).await.unwrap().unwrap();
+    // Join before the second grant. While the first start is still
+    // uncertain, it cannot stop another project from taking r2.
+    db.enqueue(
+        RequestId::new(),
+        &ga,
+        [resources(&ga, 0, &["r1", "r2"])].into(),
+        false,
+    )
+    .await
+    .unwrap();
+    let right = db.reserve(&provider()).await.unwrap().unwrap();
+    for l in [&left, &right] {
+        db.observe(l.lease.operation, Observation::Running)
+            .await
+            .unwrap();
+    }
+    assert_eq!(left.task.project, b.id);
+    assert_eq!(right.task.project, c.id);
+    db.observe(left.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    let disjoint = db.reserve(&provider()).await.unwrap().unwrap();
+    assert_eq!(disjoint.task.id.to_string(), "independent");
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.observe(right.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.reserve(&provider()).await.unwrap().unwrap().task.project,
+        a.id
+    );
+}
+
+#[tokio::test]
+async fn stale_reconcile_after_a_pause_cannot_fence_original_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let other = SqliteJournal::open(dir.path()).await.unwrap();
+    let g = graph(&p, &a, &request, &["first", "second"]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let op = db
+        .reserve(&provider())
+        .await
+        .unwrap()
+        .unwrap()
+        .lease
+        .operation;
+    let second = db
+        .reserve(&provider())
+        .await
+        .unwrap()
+        .unwrap()
+        .lease
+        .operation;
+    let before = view(db, &g).await;
+    other
+        .control(RequestId::new(), &before, Control::Pause)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.reconcile_prelaunch(RequestId::new(), &before, &[op, second])
+            .await,
+        Err(ScheduleError::Stale)
+    );
+    assert_eq!(db.active().await.unwrap().len(), 2);
+    db.reconcile_prelaunch(RequestId::new(), &view(db, &g).await, &[op, second])
+        .await
+        .unwrap();
+    assert!(db.active().await.unwrap().is_empty());
 }

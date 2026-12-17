@@ -48,7 +48,7 @@ impl SqliteJournal {
              ) ORDER BY run_id",
         )
         .bind(project.map(|id| id.to_string()))
-        .fetch_all(&self.0)
+        .fetch_all(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
         tokio::task::spawn_blocking(move || rows.into_iter().map(decode).collect())
@@ -96,7 +96,7 @@ impl Journal for SqliteJournal {
              WHERE run_id = ?1 ORDER BY sequence DESC LIMIT 1",
         )
         .bind(run.to_string())
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
         row.map(decode).transpose()
@@ -115,7 +115,7 @@ impl Journal for SqliteJournal {
             }
         }
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
@@ -144,7 +144,7 @@ impl Journal for SqliteJournal {
             .map_err(|_| Error::Storage)?;
         guard(&mut tx, next).await?;
         if next.state == State::Launching
-            && !crate::history::within_capacity(&mut tx, next.input.run, self.1)
+            && !crate::history::within_capacity(&mut tx, next.input.run, self.provider_limit)
                 .await
                 .map_err(|_| Error::Storage)?
         {
@@ -163,20 +163,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
-            .execute(&db.0)
+            .execute(&db.pool)
             .await
             .unwrap();
         sqlx::raw_sql(
             "DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 4;
              INSERT INTO features (revision, state) VALUES (1, 'existing')",
         )
-        .execute(&db.0)
+        .execute(&db.pool)
         .await
         .unwrap();
         db.close().await;
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         let state: String = sqlx::query_scalar("SELECT state FROM features")
-            .fetch_one(&db.0)
+            .fetch_one(&db.pool)
             .await
             .unwrap();
         assert_eq!(state, "existing");

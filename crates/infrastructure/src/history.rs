@@ -325,7 +325,7 @@ type Row = (
 
 impl SqliteJournal {
     pub async fn history(&self, project: ProjectId) -> Result<History, Error> {
-        let mut tx = self.0.begin().await.map_err(storage)?;
+        let mut tx = self.pool.begin().await.map_err(storage)?;
         let filter: Option<String> =
             sqlx::query_scalar("SELECT selection FROM history_filters WHERE project_id=?")
                 .bind(project.to_string())
@@ -394,7 +394,7 @@ impl SqliteJournal {
         )
         .bind(encode(&filter)?)
         .bind(project.to_string())
-        .execute(&self.0)
+        .execute(&self.pool)
         .await
         .map_err(storage)?;
         if result.rows_affected() != 1 {

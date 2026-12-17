@@ -6,7 +6,7 @@ use axiom_engine::{
     planning::{self as plan, Generation, TaskId},
     scheduler::{
         Admission, Control, Error, Launch, Observation, OperationId, Provider, Requirements,
-        Schedule, Selection, TaskState,
+        Schedule, Selection, TaskState, Waiters,
     },
 };
 use sqlx::SqliteConnection;
@@ -191,7 +191,7 @@ impl SqliteJournal {
     ) -> Result<Schedule, Error> {
         let schedule = Schedule::new(expected, requirements, stage_confirmed)?;
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
@@ -223,12 +223,12 @@ impl SqliteJournal {
         run: RunId,
         provider: &Provider,
     ) -> Result<Option<Schedule>, Error> {
-        let mut tx = self.0.begin().await.map_err(storage)?;
+        let mut tx = self.pool.begin().await.map_err(storage)?;
         let Some((mut schedule, g)) = load(&mut tx, run).await? else {
             return Ok(None);
         };
         let held = held(&mut tx).await?;
-        let a = admission(&mut tx, &g, provider, &held, self.1).await?;
+        let a = admission(&mut tx, &g, provider, &held, self.provider_limit).await?;
         schedule.project_queue(&g, &a)?;
         tx.commit().await.map_err(storage)?;
         Ok(Some(schedule))
@@ -236,7 +236,7 @@ impl SqliteJournal {
 
     /// Inspection only. Launch authority is returned once, by reserve.
     pub async fn active(&self) -> Result<Vec<Launch>, Error> {
-        let mut tx = self.0.begin().await.map_err(storage)?;
+        let mut tx = self.pool.begin().await.map_err(storage)?;
         let result = held(&mut tx).await?;
         tx.commit().await.map_err(storage)?;
         Ok(result)
@@ -246,11 +246,11 @@ impl SqliteJournal {
     /// blocking reservation between reserve() and this read, so ready work
     /// must keep the driver awake as well.
     pub async fn waiting_for_capacity(&self, provider: &Provider) -> Result<bool, Error> {
-        let mut tx = self.0.begin().await.map_err(storage)?;
+        let mut tx = self.pool.begin().await.map_err(storage)?;
         let held = held(&mut tx).await?;
         for run in queued(&mut tx).await? {
             let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
-            let a = admission(&mut tx, &g, provider, &held, self.1).await?;
+            let a = admission(&mut tx, &g, provider, &held, self.provider_limit).await?;
             schedule.project_queue(&g, &a)?;
             if schedule.waiting_for_capacity(&a) {
                 tx.commit().await.map_err(storage)?;
@@ -267,19 +267,20 @@ impl SqliteJournal {
     /// Permanent priority for new projects would starve an older waiter.
     pub async fn reserve(&self, provider: &Provider) -> Result<Option<Launch>, Error> {
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
         let held = held(&mut tx).await?;
         let mut draining = Vec::new();
+        let mut waiters = Waiters::default();
         for run in queued(&mut tx).await? {
             let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
             if draining.contains(&schedule.project) {
                 continue;
             }
-            let a = admission(&mut tx, &g, provider, &held, self.1).await?;
-            match schedule.select(&g, &a)? {
+            let a = admission(&mut tx, &g, provider, &held, self.provider_limit).await?;
+            match schedule.select(&g, &a, &mut waiters)? {
                 Selection::Grant(launch) => {
                     append(
                         &mut tx,
@@ -307,7 +308,7 @@ impl SqliteJournal {
         command: Control,
     ) -> Result<(), Error> {
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
@@ -332,7 +333,7 @@ impl SqliteJournal {
         observation: Observation,
     ) -> Result<(), Error> {
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
@@ -367,53 +368,53 @@ impl SqliteJournal {
         operation: OperationId,
     ) -> Result<bool, Error> {
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        let safe: Option<(String, bool)> = sqlx::query_as(
-            "SELECT run_id, cancel_requested FROM active_leases
-             WHERE operation=?1 AND (
-                NOT EXISTS (SELECT 1 FROM worker_steps WHERE operation=?1)
-                OR (SELECT json_extract(state,'$.phase') FROM worker_steps
-                    WHERE operation=?1 ORDER BY revision DESC LIMIT 1)
-                    IN ('Preparing','Prepared','Registering','Registered','Collision','Rejected')
-             )",
-        )
-        .bind(operation.to_string())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(storage)?;
-        let Some((id, cancelled)) = safe else {
-            tx.commit().await.map_err(storage)?;
-            return Ok(false);
-        };
-        let run = RunId::parse(&id).map_err(storage)?;
-        let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
-        schedule.observe(
-            operation,
-            if cancelled {
-                Observation::Cancelled
-            } else {
-                Observation::Failed
-            },
-        )?;
-        append(
-            &mut tx,
-            &schedule,
-            request,
-            Event::RecoverPrelaunch(operation),
-        )
-        .await?;
+        let changed = fence(&mut tx, request, operation).await?;
         tx.commit().await.map_err(storage)?;
-        Ok(true)
+        Ok(changed)
+    }
+
+    /// One operator gesture may see several interrupted workers. Validate
+    /// that original schedule once and fence the exact attempts atomically.
+    pub async fn reconcile_prelaunch(
+        &self,
+        request: RequestId,
+        expected: &Schedule,
+        operations: &[OperationId],
+    ) -> Result<(), Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        let (saved, _) = load(&mut tx, expected.run).await?.ok_or(Error::Stale)?;
+        if saved.sequence != expected.sequence
+            || saved.project != expected.project
+            || saved.plan_sequence != expected.plan_sequence
+        {
+            return Err(Error::Stale);
+        }
+        for &op in operations {
+            if !saved
+                .tasks
+                .iter()
+                .any(|t| matches!(t.state,TaskState::Active(l) if l.operation==op))
+            {
+                return Err(Error::Stale);
+            }
+            fence(&mut tx, request, op).await?;
+        }
+        tx.commit().await.map_err(storage)
     }
 
     /// The caller has rechecked this exact successful operation and found
     /// its checkout stale. Preserve the earlier evidence in the journal.
     pub async fn invalidate_worker(&self, run: RunId, operation: OperationId) -> Result<(), Error> {
         let mut tx = self
-            .0
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
@@ -428,4 +429,39 @@ impl SqliteJournal {
         .await?;
         tx.commit().await.map_err(storage)
     }
+}
+
+async fn fence(
+    db: &mut SqliteConnection,
+    request: RequestId,
+    operation: OperationId,
+) -> Result<bool, Error> {
+    let safe: Option<(String, bool)> = sqlx::query_as(
+        "SELECT run_id, cancel_requested FROM active_leases
+             WHERE operation=?1 AND (
+                NOT EXISTS (SELECT 1 FROM worker_steps WHERE operation=?1)
+                OR (SELECT json_extract(state,'$.phase') FROM worker_steps
+                    WHERE operation=?1 ORDER BY revision DESC LIMIT 1)
+                    IN ('Preparing','Prepared','Registering','Registered','Collision','Rejected')
+             )",
+    )
+    .bind(operation.to_string())
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(storage)?;
+    let Some((id, cancelled)) = safe else {
+        return Ok(false);
+    };
+    let run = RunId::parse(&id).map_err(storage)?;
+    let (mut schedule, _) = load(db, run).await?.ok_or(Error::Storage)?;
+    schedule.observe(
+        operation,
+        if cancelled {
+            Observation::Cancelled
+        } else {
+            Observation::Failed
+        },
+    )?;
+    append(db, &schedule, request, Event::RecoverPrelaunch(operation)).await?;
+    Ok(true)
 }

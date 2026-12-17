@@ -43,7 +43,7 @@ impl SqliteJournal {
     pub async fn worker_run(&self, operation: OperationId) -> Result<Option<Run>, Error> {
         let row: Option<(i64,String)> = sqlx::query_as(
             "SELECT revision,state FROM worker_steps WHERE operation=? ORDER BY revision DESC LIMIT 1")
-            .bind(operation.to_string()).fetch_optional(&self.0).await.map_err(|_| Error::Storage)?;
+            .bind(operation.to_string()).fetch_optional(&self.pool).await.map_err(|_| Error::Storage)?;
         tokio::task::spawn_blocking(move || {
             row.map(|(revision, state)| {
                 let run: Run = serde_json::from_str(&state).map_err(|_| Error::Storage)?;
@@ -122,7 +122,7 @@ impl Journal for Attempt<'_> {
              AND (?2=1 OR EXISTS(SELECT 1 FROM worker_steps WHERE operation=?1 AND revision=?2-1 AND json_extract(state,'$.id')=?6))")
             .bind(self.launch.lease.operation.to_string()).bind(next.revision).bind(data)
             .bind(self.launch.generation.input.run.to_string()).bind(intent).bind(next.id.to_string())
-            .execute(&self.db.0).await.map_err(|_| Error::Storage)?;
+            .execute(&self.db.pool).await.map_err(|_| Error::Storage)?;
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
         }

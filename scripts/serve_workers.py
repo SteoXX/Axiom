@@ -68,7 +68,7 @@ def main():
     if home.is_symlink() or home.stat().st_mode & 0o077:
         sys.exit("Use a private, uncustomized profile")
     settings = home / "userdata/settings.json"
-    migration = b'{\n  "projectSettingsFolded": true,\n  "providerDisplayNamesMigrated": true,\n  "idleCompaction": "onReturn"\n}\n'
+    migration = (Path(__file__).resolve().parents[1] / 'crates/providers/tests/fixtures/t3-worker-0.1.16.json').read_bytes()
     if os.path.lexists(settings) and (
             not (home / "axiom-worker-policy").is_file() or settings.is_symlink()
             or not settings.is_file() or settings.stat().st_size != len(migration)
