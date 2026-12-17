@@ -65,6 +65,7 @@ async fn fixture() -> (tempfile::TempDir, Run) {
             status: AgentStatus::Completed,
         }),
         implementation: None,
+        delivery: None,
     };
     Git.create(&run).await.unwrap();
     (tmp, run)

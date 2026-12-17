@@ -1,5 +1,7 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
 mod candidate;
+mod delivery;
+pub use delivery::Github;
 mod git;
 pub use git::Git;
 
@@ -109,7 +111,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 3 {
+        if version > 4 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -124,9 +126,9 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
-        if version < 3 {
-            // Older engines must not drop implementation data on their next append.
-            sqlx::query("PRAGMA user_version = 3")
+        if version < 4 {
+            // Older engines must not drop implementation or delivery intent on their next append.
+            sqlx::query("PRAGMA user_version = 4")
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -297,14 +299,33 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
+    }
+
+    #[tokio::test]
+    async fn upgrade_preserves_pre_delivery_request_without_authorization() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(r#"PRAGMA user_version = 3;
+            INSERT INTO features (revision, state) VALUES (1,
+              '{"id":"e286e9b4-9a65-448c-ad64-49564c133c76","profile":"local/t3@0.1.16/codex/gpt-6.2-sol/medium",
+                "revision":1,"repository":"source","base":"abc","branch":"fixture","path":"checkout",
+                "phase":"Preparing","cancelled":false,"project":null,"binding":null,
+                "implementation":{"request":{"brief":"add reports","criteria":"keep order","command":"test"},
+                "stage":"Worker","candidate":null,"evidence":null}}')"#)
+            .execute(&db.0).await.unwrap();
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let run = feature::Journal::current(&db).await.unwrap().unwrap();
+        assert_eq!(run.implementation.unwrap().request.brief, "add reports");
+        assert!(run.delivery.is_none());
     }
 
     #[tokio::test]
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 4")
+        sqlx::query("PRAGMA user_version = 5")
             .execute(&db.0)
             .await
             .unwrap();
@@ -316,6 +337,6 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
     }
 }

@@ -1,3 +1,5 @@
+mod delivery;
+
 use crate::{
     canvas::{WorkspaceView, launcher},
     discovery::{DiscoveryPanel, Report},
@@ -6,11 +8,13 @@ use crate::{
 };
 use axiom_engine::{
     clarification::{Profile, valid_input},
+    delivery::{publish, reconcile},
     feature::{AgentStatus, Error, Feature, Phase, Run},
     implementation::{Implementation, Request, Stage, TestCommand, inspect_local},
 };
-use axiom_infrastructure::{Git, SqliteJournal};
+use axiom_infrastructure::{Git, Github, SqliteJournal};
 use axiom_providers::LocalCli;
+use delivery::{Authorization, DeliveryPanel};
 use dioxus::prelude::*;
 use std::{
     path::{Path, PathBuf},
@@ -47,6 +51,8 @@ enum Action {
     Start(PathBuf, Request),
     Verify,
     Cancel(Cancellation),
+    Publish(Authorization),
+    ReconcileDelivery(i64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,15 +68,23 @@ enum Activity {
     Starting,
     Verifying,
     Cancelling,
+    Publishing,
+    ReconcilingDelivery,
 }
 
 impl Action {
+    fn is_delivery(&self) -> bool {
+        matches!(self, Self::Publish(_) | Self::ReconcileDelivery(_))
+    }
+
     fn activity(&self) -> Activity {
         match self {
             Self::Inspect => Activity::Inspecting,
             Self::Start(..) => Activity::Starting,
             Self::Verify => Activity::Verifying,
             Self::Cancel(_) => Activity::Cancelling,
+            Self::Publish(_) => Activity::Publishing,
+            Self::ReconcileDelivery(_) => Activity::ReconcilingDelivery,
         }
     }
 }
@@ -79,7 +93,9 @@ impl Action {
 pub(crate) struct View {
     run: Option<Run>,
     activity: Option<Activity>,
+    queued_delivery: Option<Action>,
     error: Option<Error>,
+    delivery_error: Option<Error>,
     loaded: bool,
     auto_verify: Option<PathBuf>,
 }
@@ -102,6 +118,32 @@ impl View {
         self.loaded && self.run.as_ref().is_some_and(can_verify)
     }
 
+    fn publishable_run(&self) -> Option<&Run> {
+        self.run.as_ref().filter(|run| {
+            self.loaded
+                && self.error.is_none()
+                && run.delivery.is_none()
+                && run.verified_head().is_some()
+        })
+    }
+
+    // A background inspection must not disable the focused delivery button.
+    // Accept one explicit click and recheck its approval after the read.
+    fn accepts_delivery(&self) -> bool {
+        matches!(self.activity, None | Some(Activity::Inspecting)) && self.queued_delivery.is_none()
+    }
+
+    fn can_reconcile(&self, revision: i64) -> bool {
+        self.loaded
+            && self.run.as_ref().is_some_and(|run| {
+                run.revision == revision
+                    && run
+                        .delivery
+                        .as_ref()
+                        .is_some_and(|delivery| delivery.pending())
+            })
+    }
+
     fn cancellation(&self) -> Option<Cancellation> {
         let run = self.run.as_ref()?;
         if !self.loaded || run.cancelled {
@@ -117,6 +159,9 @@ impl View {
     }
 
     fn observe(&mut self, run: Option<Run>) {
+        if self.run.as_ref().map(|run| run.id) != run.as_ref().map(|run| run.id) {
+            self.delivery_error = None;
+        }
         self.run = run;
         self.loaded = true;
     }
@@ -184,25 +229,49 @@ fn begin(
     let cli = launcher(discovery);
     {
         let current = state.peek();
-        if current.busy()
+        if (current.busy() && !(action.is_delivery() && current.accepts_delivery()))
             || match &action {
                 Action::Inspect => false,
                 Action::Start(..) => cli.is_none() || !current.can_start(),
                 Action::Verify => cli.is_none() || !current.can_verify(),
                 Action::Cancel(kind) => cli.is_none() || current.cancellation() != Some(*kind),
+                Action::Publish(approval) => !current
+                    .publishable_run()
+                    .is_some_and(|run| approval.matches(run)),
+                Action::ReconcileDelivery(revision) => !current.can_reconcile(*revision),
             }
         {
             return;
         }
     }
-    state.write().activity = Some(action.activity());
+    {
+        let mut current = state.write();
+        if current.activity == Some(Activity::Inspecting) {
+            current.queued_delivery = Some(action);
+            return;
+        }
+        current.activity = Some(action.activity());
+        if action.is_delivery() {
+            current.delivery_error = None;
+        }
+    }
     spawn(async move {
         if let Err(error) = drive(state, cli, action).await {
             let mut current = state.write();
             current.loaded = false;
             current.error = Some(error);
         }
-        state.write().activity = None;
+        let next = {
+            let mut current = state.write();
+            current.activity = None;
+            current
+                .queued_delivery
+                .take()
+                .filter(|_| current.error.is_none())
+        };
+        if let Some(next) = next {
+            begin(selected, state, discovery, next);
+        }
     });
 }
 
@@ -218,6 +287,7 @@ async fn drive(
         git: Git,
         threads,
     });
+    let delivery = action.is_delivery();
     let result = execute(state, &journal, engine.as_ref(), &profile, action).await;
     match result {
         Ok(run) => {
@@ -228,11 +298,15 @@ async fn drive(
         Err(error) => {
             let recovered = inspect_local(&journal, &Git).await;
             let mut current = state.write();
-            current.error = Some(error);
             if let Ok(run) = recovered {
                 current.observe(run);
             } else {
                 current.loaded = false;
+            }
+            if delivery && current.loaded {
+                current.delivery_error = Some(error);
+            } else {
+                current.error = Some(error);
             }
         }
     }
@@ -246,6 +320,24 @@ async fn execute(
     profile: &Path,
     action: Action,
 ) -> Result<Option<Run>, Error> {
+    let action = match action {
+        Action::Publish(approval) => {
+            return publish(
+                journal,
+                &Git,
+                &Github,
+                approval.revision,
+                approval.target,
+                &approval.head,
+            )
+            .await
+            .map(Some);
+        }
+        Action::ReconcileDelivery(revision) => {
+            return reconcile(journal, &Git, &Github, revision).await.map(Some);
+        }
+        action => action,
+    };
     if matches!(action, Action::Inspect) {
         let Some(mut run) = inspect_local(journal, &Git).await? else {
             return Ok(None);
@@ -285,7 +377,9 @@ async fn execute(
             state.write().auto_verify = None;
             engine.cancel(revision).await?
         }
-        Action::Inspect => unreachable!("inspections return before dispatch"),
+        Action::Inspect | Action::Publish(_) | Action::ReconcileDelivery(_) => {
+            unreachable!("inspection and delivery return before T3 dispatch")
+        }
     };
     Ok(Some(run))
 }
@@ -314,6 +408,9 @@ pub(crate) fn ImplementationPanel(
     let (active, status, tone) = status(language, &current);
     let labels = language.messages();
     let text = language.implementation_messages();
+    let pending_delivery = run
+        .and_then(|run| run.delivery.as_ref())
+        .is_some_and(|delivery| delivery.pending());
     let steps = [labels.request, text.implementation, text.verification];
     let dispatch = !current.busy() && online;
     let cancellation = current.cancellation();
@@ -324,14 +421,14 @@ pub(crate) fn ImplementationPanel(
                 strong { "T3 Code" }
                 span { "{labels.local_project}" }
                 if let Some(run) = run {
-                    span { ""{text.branch}"" }
+                    span { "{text.branch}" }
                     code { "{run.branch}" }
                     span { "{text.base_revision}" }
                     code { "{run.base}" }
                     span { "{text.isolated_checkout}" }
                     code { "{run.path.display()}" }
                     if let Some(binding) = &run.binding {
-                        span { ""{text.thread}"" }
+                        span { "{text.thread}" }
                         code { id: "implementation-thread", "{binding.thread}" }
                     }
                 }
@@ -351,7 +448,7 @@ pub(crate) fn ImplementationPanel(
                 div { role: "status", class: "implementation-status {tone}", id: "implementation-status",
                     strong { "{status}" }
                     if let Some(error) = current.error {
-                        p { {problem(language, error)} }
+                        p { {problem(language, error, pending_delivery)} }
                     }
                     if !online && discovery.read().is_some() {
                         p { "{text.offline}" }
@@ -381,6 +478,7 @@ pub(crate) fn ImplementationPanel(
                 }
                 if let Some(task) = task {
                     {details(language, task)}
+                    DeliveryPanel { language, selected, discovery, state }
                 }
                 if run.is_none() {
                     RequestForm { language, selected, discovery, state, draft }
@@ -525,6 +623,12 @@ fn status(language: Language, view: &View) -> (usize, &'static str, &'static str
     if view.activity == Some(Activity::Cancelling) {
         return (1, text.cancelling, "working");
     }
+    if view.activity == Some(Activity::Publishing) {
+        return (2, language.delivery_messages().publishing, "working");
+    }
+    if view.activity == Some(Activity::ReconcilingDelivery) {
+        return (2, language.delivery_messages().reconciling, "working");
+    }
     let Some(run) = &view.run else {
         return if view.loaded {
             (0, text.new_local, "")
@@ -602,11 +706,13 @@ fn verification_status(
     }
 }
 
-fn problem(language: Language, error: Error) -> &'static str {
+fn problem(language: Language, error: Error, pending_delivery: bool) -> &'static str {
     let text = language.implementation_messages();
     match error {
         Error::InvalidInput => text.invalid_input,
         Error::Git => text.git_error,
+        Error::Destination => language.delivery_messages().destination_error,
+        Error::Forge => language.delivery_messages().forge_error,
         Error::NoChanges => text.no_changes,
         Error::InvalidCandidate => text.invalid_candidate,
         Error::TestUnavailable => text.test_unavailable,
@@ -616,6 +722,7 @@ fn problem(language: Language, error: Error) -> &'static str {
         Error::Storage => text.storage,
         Error::Stale => text.stale_run,
         Error::Busy => text.busy,
+        Error::Uncertain if pending_delivery => language.delivery_messages().unconfirmed_error,
         Error::Uncertain => text.uncertain,
         Error::Provider(error) => language.problem(error),
     }
@@ -648,7 +755,7 @@ mod tests {
         implementation::{Candidate, Evidence},
     };
 
-    fn task(stage: Stage, exit: Option<i32>) -> Implementation {
+    pub(super) fn task(stage: Stage, exit: Option<i32>) -> Implementation {
         Implementation {
             request: Request {
                 brief: "Add the feature".to_owned(),
@@ -671,9 +778,13 @@ mod tests {
         }
     }
 
-    fn finished_run(task: Implementation) -> Run {
+    pub(super) fn finished_run(mut task: Implementation) -> Run {
         let id = "11111111-2222-4333-8444-555555555555";
         let project = ProjectId::parse(id).unwrap();
+        let path = PathBuf::from("worktrees").join(id);
+        if let Some(evidence) = &mut task.evidence {
+            evidence.directory = path.with_file_name(format!("{id}-check"));
+        }
         Run {
             id: id.parse().unwrap(),
             profile: Profile::LocalCodex,
@@ -681,7 +792,7 @@ mod tests {
             repository: PathBuf::from("fixture"),
             base: "base".into(),
             branch: "axiom/test".into(),
-            path: PathBuf::from("worktrees").join(id),
+            path,
             phase: Phase::Bound,
             cancelled: false,
             project: Some(project),
@@ -692,6 +803,7 @@ mod tests {
                 status: AgentStatus::Completed,
             }),
             implementation: Some(task),
+            delivery: None,
         }
     }
 

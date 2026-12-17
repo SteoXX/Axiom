@@ -1,0 +1,5 @@
+Fieldwork’s operations team needs to limit the completed-jobs report to a calendar date window. Add optional `from` and `to` query parameters to `GET /reports/completed-jobs`. Apply the window to each job’s completion date before calculating totals and customer rows. Either bound may be omitted and both endpoints are inclusive. Keep validation at the HTTP boundary and date filtering in the reporting library.
+
+Use the accompanying acceptance criteria as the contract. Extend the existing offline regression suite. Keep the .NET version and dependency-free build, and leave the sample data unchanged. Work in the assigned repository only and return the implementation and test results. Opening or merging a pull request is outside this coding task.
+
+Work in one turn without subagents, with at most two attempts on the same problem.

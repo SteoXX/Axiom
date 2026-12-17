@@ -8,5 +8,6 @@
 | [004 · Persist clarification intent before invoking T3](004-clarification-journal.md) | Proposed |
 | [005 · One Git worktree per local feature](005-local-feature-worktree.md) | Proposed |
 | [006 · Record the authorized implementation and its independent check](006-implementation-evidence.md) | Proposed |
+| [007 · Publish one reviewed local candidate as a GitHub draft](007-github-draft.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.

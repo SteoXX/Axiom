@@ -806,3 +806,195 @@ async fn cancelled_worker_completion_does_not_authorize_a_commit_or_check() {
     assert!(!run.check_path().exists());
     assert!(run.path.join("feature.txt").exists());
 }
+
+mod publication {
+    use super::*;
+    use axiom_engine::delivery::{Delivery, Forge, Remote, State, Target, publish, reconcile};
+
+    struct Host {
+        remote: Cell<Remote>,
+        pushes: Cell<usize>,
+        creates: Cell<usize>,
+        visible: Cell<bool>,
+        conflict: Cell<bool>,
+        alter_after_push: bool,
+    }
+
+    impl Host {
+        fn new() -> Self {
+            Self {
+                remote: Cell::new(Remote::Missing),
+                pushes: Cell::default(),
+                creates: Cell::default(),
+                visible: Cell::new(true),
+                conflict: Cell::new(false),
+                alter_after_push: false,
+            }
+        }
+        fn counts(&self) -> (usize, usize) {
+            (self.pushes.get(), self.creates.get())
+        }
+    }
+
+    impl Forge for Host {
+        async fn inspect(&self, _: &Run, _: &Delivery) -> Result<Remote, Error> {
+            if self.conflict.get() && self.creates.get() != 0 {
+                return Err(Error::Destination);
+            }
+            if !self.visible.get()
+                && self.remote.get() == Remote::Open(std::num::NonZeroU64::new(42).unwrap())
+            {
+                return Ok(Remote::Pushed);
+            }
+            Ok(self.remote.get())
+        }
+        async fn push(&self, run: &Run, delivery: &Delivery) -> Result<(), Error> {
+            assert_eq!(delivery.state, State::Pushing);
+            assert_eq!(run.delivery.as_ref(), Some(delivery));
+            assert_eq!(run.verified_head(), Some(&delivery.head));
+            self.pushes.set(self.pushes.get() + 1);
+            self.remote.set(Remote::Pushed);
+            if self.alter_after_push {
+                fs::write(run.path.join("feature.txt"), "edited").unwrap();
+            }
+            Err(Error::Uncertain)
+        }
+        async fn create(&self, run: &Run, delivery: &Delivery) -> Result<(), Error> {
+            assert_eq!(delivery.state, State::Creating);
+            assert_eq!(run.delivery.as_ref(), Some(delivery));
+            let body = delivery.body(run)?;
+            assert!(
+                body.contains(delivery.head.as_str())
+                    && body.contains("Contains implementation")
+                    && body.contains("exit 0")
+            );
+            assert!(!body.contains("private") && !body.contains("Add a file"));
+            self.creates.set(self.creates.get() + 1);
+            self.remote
+                .set(Remote::Open(std::num::NonZeroU64::new(42).unwrap()));
+            Err(Error::Uncertain)
+        }
+    }
+
+    fn target() -> Target {
+        Target::parse("org/repo", "main", "Add feature").unwrap()
+    }
+
+    async fn verified(repo: &Repo) -> (SqliteJournal, Run) {
+        let fake = Fake::default();
+        let engine = repo.feature(&fake).await;
+        let worker = engine
+            .implement(0, &repo.main, &repo.root, request("print('private')"))
+            .await
+            .unwrap();
+        let run = engine.verify_candidate(worker.revision).await.unwrap();
+        assert!(run.verified_head().is_some());
+        (engine.journal, run)
+    }
+
+    #[tokio::test]
+    async fn lost_receipts_reconcile_one_draft_even_with_delayed_visibility_and_restart() {
+        for visible in [true, false] {
+            let repo = Repo::new();
+            let (journal, run) = verified(&repo).await;
+            let host = Host::new();
+            host.visible.set(visible);
+            let head = run.verified_head().unwrap();
+            let result = publish(&journal, &Git, &host, run.revision, target(), head).await;
+            assert_eq!(result.is_ok(), visible);
+            if !visible {
+                assert_eq!(result, Err(Error::Uncertain));
+            }
+            assert_eq!(host.counts(), (1, 1));
+            journal.close().await;
+            let journal = SqliteJournal::open(repo.dir.path()).await.unwrap();
+            let recovered = journal.current().await.unwrap().unwrap();
+            assert_eq!(recovered.permits_replacement(), visible);
+            let rev = recovered.revision;
+            assert_eq!(
+                publish(&journal, &Git, &host, rev, target(), head).await,
+                Err(Error::Stale)
+            );
+            if !visible {
+                assert_eq!(
+                    reconcile(&journal, &Git, &host, rev).await,
+                    Err(Error::Uncertain)
+                );
+                host.visible.set(true);
+            }
+            let done = reconcile(&journal, &Git, &host, rev).await.unwrap();
+            assert_eq!(
+                done.delivery.as_ref().unwrap().url().unwrap(),
+                "https://github.com/org/repo/pull/42"
+            );
+            assert_eq!(
+                reconcile(&journal, &Git, &host, done.revision)
+                    .await
+                    .unwrap(),
+                done
+            );
+            assert_eq!(host.counts(), (1, 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn changed_remote_head_during_create_never_confirms_or_replays_the_write() {
+        let repo = Repo::new();
+        let (journal, run) = verified(&repo).await;
+        let host = Host::new();
+        host.conflict.set(true);
+        assert_eq!(
+            publish(
+                &journal,
+                &Git,
+                &host,
+                run.revision,
+                target(),
+                run.verified_head().unwrap()
+            )
+            .await,
+            Err(Error::Destination)
+        );
+        let saved = journal.current().await.unwrap().unwrap();
+        assert_eq!(saved.delivery.as_ref().unwrap().state, State::Creating);
+        assert!(saved.delivery.as_ref().unwrap().url().is_none());
+        assert_eq!(
+            reconcile(&journal, &Git, &host, saved.revision).await,
+            Err(Error::Destination)
+        );
+        assert_eq!(host.counts(), (1, 1));
+        assert!(serde_json::from_str::<State>(r#"{"Open":0}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn changed_target_head_or_files_never_trigger_an_unauthorized_effect() {
+        let repo = Repo::new();
+        let (journal, run) = verified(&repo).await;
+        let mut host = Host::new();
+        let head = run.verified_head().unwrap();
+        let other = "b".repeat(40).try_into().unwrap();
+        assert_eq!(
+            publish(&journal, &Git, &host, run.revision, target(), &other).await,
+            Err(Error::Stale)
+        );
+        host.remote.set(Remote::Pushed);
+        assert_eq!(
+            publish(&journal, &Git, &host, run.revision, target(), head).await,
+            Err(Error::Destination)
+        );
+        assert_eq!(host.counts(), (0, 0));
+        host.remote.set(Remote::Missing);
+        host.alter_after_push = true;
+        assert_eq!(
+            publish(&journal, &Git, &host, run.revision, target(), head).await,
+            Err(Error::Stale)
+        );
+        let stale = journal.current().await.unwrap().unwrap();
+        assert!(stale.verified_head().is_none());
+        assert_eq!(
+            reconcile(&journal, &Git, &host, stale.revision).await,
+            Err(Error::Stale)
+        );
+        assert_eq!(host.counts(), (1, 0));
+    }
+}
