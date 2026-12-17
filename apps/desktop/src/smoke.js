@@ -248,6 +248,8 @@ await enter("#request-brief", "Draft 4");
 await enter("#request-criteria", "Criteria 4");
 await enter("#request-conventions", "Conventions 4");
 (await waitFor(".request-repo input")).click();
+await waitFor("#generate-plan:disabled");
+await waitFor("#plan-consent:disabled");
 await switchTo(3, "draft");
 if (shell.querySelector("#request-brief").value || shell.querySelector(".request-repo input").checked) {
     throw new Error("Project inherited a previous request");
@@ -274,6 +276,14 @@ await switchTo(4, "dashboard");
 const savedTask = await waitFor('[data-task="step-2"]');
 if (!savedTask.textContent.includes("Project 4 task 2") || shell.querySelectorAll(".run-row").length !== 2) {
     throw new Error("Run or task selection crossed project boundaries");
+}
+// A proposal created before registration stays inspectable offline. The
+// linked registration must not confer permission to approve an old plan.
+(await waitFor("#open-review:enabled")).click();
+(await waitFor(".map-node")).click();
+await waitFor('[data-legacy-task="step-1"]');
+if (shell.querySelector("#approve-plan,#continue-plan,#edit-task")) {
+    throw new Error("A legacy proposal was granted review permissions");
 }
 (await waitFor("#overview:enabled")).click();
 await waitFor(".workspace-repo");

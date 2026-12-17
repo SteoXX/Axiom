@@ -500,7 +500,7 @@ fn PendingPlan(language: Language, run: RunId) -> Element {
                     p { "{plan.input.brief}" }
                     for criterion in &plan.input.criteria { p { "{criterion}" } }
                     p { "T3 Code · {plan.t3_project}" }
-                    code { "Axiom plan {plan.id}" }
+                    code { "{plan.thread_title()}" }
                     crate::history::RecordedSettings { language, run }
                     if let Some(binding) = &plan.binding {
                         p { "T3 Code · {binding.thread}" }

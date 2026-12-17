@@ -8,10 +8,12 @@ pub(crate) struct RequestDraft {
     pub criteria: String,
     pub conventions: String,
     pub repositories: Vec<RepositoryId>,
+    pub planning: crate::planning::Options,
 }
 
 impl RequestDraft {
     pub(super) fn retain_unchanged(&mut self, previous: &[Repository], current: &[Repository]) {
+        self.planning.retain_unchanged(current);
         self.repositories.retain(|id| {
             previous
                 .iter()
@@ -45,6 +47,7 @@ pub(super) fn NewRequest(
     mut draft: Signal<RequestDraft>,
     language: Language,
     discovery: Report,
+    review: EventHandler<RunId>,
 ) -> Element {
     let copy = language.workspace();
     let id = project.id;
@@ -57,7 +60,8 @@ pub(super) fn NewRequest(
             .map_err(Error::Invalid)
     });
     let text = draft.read();
-    let archived = project.archived;
+    let locked = use_context::<crate::planning::Busy>().0();
+    let archived = project.archived || locked;
     rsx! {
         section { class: "workspace", "data-draft": "{id}",
             div { class: "workspace-title",
@@ -117,9 +121,11 @@ pub(super) fn NewRequest(
                                 }
                             }}
                         }
-                        if archived { p { class: "notice", "{language.catalog().archived}" } }
+                        if project.archived { p { class: "notice", "{language.catalog().archived}" } }
                         if !ready(discovery) { p { class: "notice", "{copy.offline}" } }
-                        small { "{language.implementation_messages().billing_warning}" }
+                        if let Some(Ok(settings))=settings.read().as_ref() {
+                            crate::planning::Generate {project:project.clone(),draft,language,discovery,settings:settings.clone(),review}
+                        }
                     }
                 }
             }

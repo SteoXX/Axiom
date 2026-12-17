@@ -153,6 +153,66 @@ pub(super) async fn record(
     Ok(())
 }
 
+/// Count the new intent as part of the same serialized SQLite transaction.
+/// An unowned run consumes global capacity but never another project's budget.
+/// Recovery and terminal observations must always be able to release capacity.
+pub(super) async fn within_capacity(db: &mut SqliteConnection, run: RunId) -> Result<bool, Error> {
+    use axiom_engine::settings::{EffectiveSettings, Limit};
+    let (owner, snapshot): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT project_id,settings FROM runs JOIN requests USING(request_id) WHERE run_id=?",
+    )
+    .bind(run.to_string())
+    .fetch_one(&mut *db)
+    .await
+    .map_err(storage)?;
+    let project = owner
+        .as_deref()
+        .map(ProjectId::parse)
+        .transpose()
+        .map_err(storage)?;
+    let current = settings::read(db, project).await?;
+    let frozen: EffectiveSettings = match snapshot {
+        Some(text) => decode(&text)?,
+        // A pre-v7 clarification can still have an unsent answer. Do not
+        // retroactively give it the next run's overrides or store a policy.
+        None => {
+            let mut inherited = current.clone();
+            inherited.next_run = Default::default();
+            inherited.effective().map_err(Error::Invalid)?
+        }
+    };
+    // T3 may continue background work while asking a native question or
+    // resume it outside this process. Keep that reservation until observed.
+    // Local plan questions follow a completed turn and need no active slot.
+    let (global, local): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER(WHERE project_id=?)
+         FROM runs JOIN requests USING(request_id) JOIN progress USING(run_id)
+         WHERE revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
+         AND (json_extract(status,'$')='Active' OR
+              (json_extract(intent,'$.workflow')='Planning' AND EXISTS (
+                 SELECT 1 FROM planning g
+                 WHERE g.run_id=substr(runs.run_id,-36) AND g.sequence=progress.revision
+                 AND json_extract(g.state,'$.state')='NativePending'
+              )))",
+    )
+    .bind(owner)
+    .fetch_one(db)
+    .await
+    .map_err(storage)?;
+    for (limit, used) in [(Limit::GlobalAgents, global), (Limit::ProjectAgents, local)] {
+        let cap = frozen
+            .limits
+            .get(&limit)
+            .ok_or(Error::Storage)?
+            .value
+            .min(current.hard_ceiling(limit));
+        if used > i64::from(cap) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) async fn upgrade(db: &mut SqliteConnection) -> Result<(), Error> {
     // Read one bounded workflow snapshot at a time. Leave the source bytes
     // untouched, including old non-JSON rows that cannot identify a run.

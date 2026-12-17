@@ -8,6 +8,8 @@ mod implementation;
 mod inbox;
 mod linked;
 mod messages;
+mod plan_graph;
+mod planning;
 mod workspace;
 
 use std::env::{self, consts};

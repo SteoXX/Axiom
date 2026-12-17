@@ -316,20 +316,27 @@ fn Native(
             let db = journal().await.ok()?;
             let g = db.generation(expected.run).await.ok()??;
             expected.current(&g).ok()?;
-            let link = cli?.planning_link(&g).await.ok()??;
+            let link = match cli {
+                Some(cli) => cli.planning_link(&g).await.ok().flatten(),
+                None => None,
+            };
             expected
                 .current(&db.generation(expected.run).await.ok()??)
                 .ok()?;
-            Some(link)
+            Some((g.thread_title(), link))
         }
     });
     rsx! {
         h2 { "{labels.native}" }
-        if let Some(Some(url)) = link.read().as_ref() {
+        if let Some(Some((_,Some(url)))) = link.read().as_ref() {
             a { href: "{url}", rel:"noreferrer noopener", target:"_blank", "{labels.open}" }
         }
         p { "{labels.fallback}" }
-        code { "Axiom plan {id}" }
+        if let Some(Some((title,_)))=link.read().as_ref(){
+            code { "{title}" }
+        } else {
+            code { "Axiom plan {id}" }
+        }
         code { "{language.messages().project_id} · {project}" }
         code { "Thread · {binding.thread}" }
         button { class:"primary", disabled, onclick: move |_| inspect.call(context.clone()), "{labels.inspect}" }

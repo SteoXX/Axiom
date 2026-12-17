@@ -44,6 +44,7 @@ impl Language {
             Overview => self.translated("Overview", "Panoramica"),
             Projects => self.messages().projects,
             Request => self.translated("New request", "Nuova richiesta"),
+            Review => self.plan().review,
             Runs => self.translated("Runs", "Esecuzioni"),
             History => self.history().history,
             Settings => self.history().settings,

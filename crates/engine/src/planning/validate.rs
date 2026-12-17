@@ -192,7 +192,10 @@ impl Proposal {
                     Err(Invalid::EmptyField)
                 };
             }
-            Self::Plan { rationale, tasks } => (rationale, tasks),
+            Self::Plan { rationale, tasks }
+            | Self::Assessed {
+                rationale, tasks, ..
+            } => (rationale, tasks),
         };
         if !valid_input(rationale) {
             return Err(Invalid::EmptyField);

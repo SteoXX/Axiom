@@ -208,6 +208,9 @@ fn Overview(
 }
 
 fn tasks(generation: &Generation) -> &[Task] {
+    if let Some(plan) = generation.plan() {
+        return &plan.tasks;
+    }
     match &generation.state {
         State::NonExecutable { tasks, .. } => tasks,
         State::TaskQuestion { affected, .. } => std::slice::from_ref(affected.as_ref()),
@@ -299,6 +302,14 @@ fn Runs(
                     small { "{language.workflow(entry.request.workflow)} · {language.run_status(entry.status)}" }
                     if let Some(brief) = &entry.request.brief { p { "{brief}" } }
                     for criterion in &entry.request.criteria { p { "{criterion}" } }
+                    if let Some(g)=plan {
+                        {{
+                            let id=g.input.run;
+                            rsx! { button { id:"open-review", class:"primary", onclick:move |_|{
+                                focus.write().run=Some(id); navigate.call(WorkspaceView::Review);
+                            }, "{language.plan().review} →" } }
+                        }}
+                    }
                     if let Some(decision) = data.decisions.iter().find(|d| d.context.run == entry.run) {
                         {{
                             let id = decision.context.id;

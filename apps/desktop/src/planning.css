@@ -1,0 +1,32 @@
+.plan-generate, .plan-inspector, .plan-form, .plan-main { display:grid; min-width:0; gap:.8rem; }
+.plan-generate { max-width:42rem; }
+.plan-generate summary, .plan-inspector summary { cursor:pointer; color:var(--accent); padding:.3rem 0; }
+.plan-generate details > :not(summary), .plan-inspector details > :not(summary) { display:block; margin-top:.5rem; }
+.plan-generate select, .plan-generate textarea, .plan-form textarea, .plan-form input:not([type=checkbox]) { box-sizing:border-box; width:100%; min-width:0; border-radius:.4rem; border:1px solid #474b53; color:inherit; background:#101113; padding:.55rem .65rem; font:inherit; }
+.plan-generate .plan-check, .plan-check { display:flex; align-items:baseline; gap:.65rem; font-size:.88rem; line-height:1.55; }
+.plan-check input { flex:none; width:1rem; height:1rem; margin:0; accent-color:var(--accent); }
+.plan-review { padding-top:1.65rem; }
+.plan-review .workspace-title { margin-bottom:1.4rem; }
+.plan-toolbar, .plan-actions, .plan-overview, .plan-reasons { display:flex; align-items:center; gap:.8rem; flex-wrap:wrap; }
+.plan-overview { justify-content:space-between; margin-bottom:1.1rem; padding-bottom:1rem; border-bottom:1px solid var(--line); }
+.plan-overview > div:first-child { flex:1 1 22rem; }
+.plan-overview > div:first-child strong { font-size:1.08rem; line-height:1.4; }
+.plan-overview p { margin:.25rem 0; }
+.plan-body { display:grid; grid-template-columns:minmax(0,1.8fr) minmax(19rem,1fr); align-items:start; gap:1.25rem; }
+.plan-inspector { padding:1.1rem; }
+.plan-inspector h2,.plan-inspector p { margin:0; }
+.plan-reasons small { color:#bcd3f9; background:#1b2636; border-radius:.34rem; padding:.37rem .65rem; }
+.plan-actions strong { color:var(--accent); }
+.plan-review .notice { margin-bottom:1rem; }
+.plan-inspector code { display:block; white-space:pre-wrap; }
+.plan-inspector > div { min-width:0; }
+.plan-inspector > div + div { border-top:1px solid var(--line); padding-top:.9rem; }
+.plan-inspector strong { display:block; margin-bottom:.3rem; }
+.plan-form label { display:grid; gap:.3rem; }
+@media(max-width:1020px) { .plan-body { grid-template-columns:minmax(0,1fr); } }
+
+.plan-canvas { display:grid; border:0; margin:0; padding:0; min-width:0; }
+.plan-form .plan-check { display:flex; }
+
+.plan-grant { min-width:0; border:1px solid var(--line); padding:.75rem; border-radius:.4rem; }
+.plan-grant label,.plan-grant code { display:block; margin:.55rem 0 .25rem; }

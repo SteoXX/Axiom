@@ -35,6 +35,14 @@ Progress checkpoints allow resuming after interrupted work without replanning co
 
 Show criteria with evidence, reviewed revision, remaining risks, per-repository delivery links, user time and provider usage where available. For partial results distinguish usable work, blocked work and the next decision.
 
+## Review a local plan
+
+1. In **Projects**, bind the local T3 project UUID and attach each local checkout with its allowed checks. Use an isolated project and an authorized Codex account. The host CLI cannot attest to billing, remaining quota or the provider sandbox. T3 may run with full access.
+2. Open **New request**. Enter a brief, one criterion per line and repository conventions. Select local repositories and a planning model. Use **Proposed permissions** to inspect commands and set the scope separately for each repository. Each read and write field starts with a dot for the entire repository. Choose one relative path per line. An empty write field means read-only. Mark applicable product, shared contract and data changes.
+3. Check the T3 destination before authorizing one turn. Choose **Generate plan**, then **Check original thread**. After switching projects, use **Reopen last planning run** on the original draft. Reopen from **Runs → Plan review** after a restart. Refresh reads saved state. Checking the thread observes the existing operation. Never repeat a launch after a lost receipt.
+4. Select graph nodes or use the task list and arrow keys. The inspector shows the projected route, scope, outputs and criterion checks. **Edit task** lets you change its title, objective, outputs and prerequisites. Saving validates the graph and creates another revision. If a change would cause a cycle, correct the highlighted dependency error or choose **Cancel**. Finish editing before selecting another task or approving the plan. **Ask in Inbox** records a blocking task question. After answering, reopen the run, check the destination and authorize **Update plan with answer**. A native T3 question stays in its original thread.
+5. Check the [impact and policy](PRODUCT.md#autonomy) labels. Approve the displayed revision or decline it. Simple requests can be accepted by policy. Every outcome remains at the planning stage.
+
 ## One local implementation
 
 Use a trusted disposable Git project with a committed base. Prepare the [dedicated local T3 environment](PROVIDERS.md#local-feature-checkout) with its unmodified defaults and an authorized Codex login. Start the server from outside the repository. Launch Axiom with the same absolute `T3CODE_HOME`, an independent private `AXIOM_DATA_DIR` outside all Git checkouts and the required development tools on PATH.

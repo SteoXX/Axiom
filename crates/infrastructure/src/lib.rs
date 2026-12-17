@@ -115,7 +115,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 8 {
+        if version > 9 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -165,6 +165,13 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
+        if version < 9 {
+            // Reviewed plans retain their catalog grants, decisions and v3 prompt.
+            sqlx::query("PRAGMA user_version = 9")
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
         tx.commit().await.map_err(|_| Error::Storage)?;
         Ok(Self(pool))
     }
@@ -208,9 +215,18 @@ impl Journal for SqliteJournal {
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
         }
+        let run = event.run;
         history::record(&mut tx, event, None)
             .await
             .map_err(|_| Error::Storage)?;
+        use axiom_engine::clarification::Phase;
+        if matches!(next.phase, Phase::Launching | Phase::Sending)
+            && !history::within_capacity(&mut tx, run)
+                .await
+                .map_err(|_| Error::Storage)?
+        {
+            return Err(Error::Limit);
+        }
         tx.commit().await.map_err(|_| Error::Storage)
     }
 }
@@ -262,9 +278,19 @@ impl feature::Journal for SqliteJournal {
         if result.rows_affected() != 1 {
             return Err(feature::Error::Stale);
         }
+        let run = event.run;
         history::record(&mut tx, event, None)
             .await
             .map_err(|_| feature::Error::Storage)?;
+        if matches!(
+            next.phase,
+            feature::Phase::Preparing | feature::Phase::Launching
+        ) && !history::within_capacity(&mut tx, run)
+            .await
+            .map_err(|_| feature::Error::Storage)?
+        {
+            return Err(feature::Error::Provider(Error::Limit));
+        }
         tx.commit().await.map_err(|_| feature::Error::Storage)
     }
 }
@@ -358,7 +384,7 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
     }
 
     #[tokio::test]
@@ -388,7 +414,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 9")
+        sqlx::query("PRAGMA user_version = 10")
             .execute(&db.0)
             .await
             .unwrap();
@@ -400,6 +426,6 @@ mod tests {
             .fetch_one(&db.0)
             .await
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
     }
 }

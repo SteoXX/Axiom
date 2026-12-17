@@ -133,6 +133,7 @@ pub struct Run {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
+    Limit,
     Storage,
     NewerSchema,
     InvalidInput,

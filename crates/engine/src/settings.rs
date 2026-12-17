@@ -145,6 +145,17 @@ impl Settings {
         })
     }
 
+    /// A newer hard ceiling can restrict a frozen run before its next effect.
+    pub fn hard_ceiling(&self, key: Limit) -> u16 {
+        self.ceilings.limits.get(&key).copied().unwrap_or_else(|| {
+            if key == Limit::GlobalAgents {
+                key.builtin()
+            } else {
+                u16::MAX
+            }
+        })
+    }
+
     pub fn effective(&self) -> Result<EffectiveSettings, Invalid> {
         use Limit::*;
         if !self.ceilings.flags.is_empty() || self.ceilings.autonomy.is_some() {
@@ -161,17 +172,7 @@ impl Settings {
         let mut limits = BTreeMap::new();
         for key in Limit::ALL {
             let mut selected = self.resolve(key.builtin(), |p| p.limits.get(&key).copied());
-            let default_cap = if key == GlobalAgents {
-                key.builtin()
-            } else {
-                u16::MAX
-            };
-            let cap = self
-                .ceilings
-                .limits
-                .get(&key)
-                .copied()
-                .unwrap_or(default_cap);
+            let cap = self.hard_ceiling(key);
             if selected.value > cap {
                 selected = Resolved {
                     value: cap,

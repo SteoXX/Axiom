@@ -22,6 +22,7 @@ pub struct Binding {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
+    Review,
     Options(Question),
     TaskQuestion {
         affected: Box<Task>,
@@ -32,6 +33,7 @@ pub enum State {
     Launching,
     Running,
     NativePending,
+    ModelRejected,
     Interrupted,
     Failed,
     Malformed,
@@ -67,6 +69,7 @@ pub enum Protocol {
     #[default]
     V1,
     V2,
+    V3,
 }
 
 /// The plan identity also correlates its one generation operation. Journal
@@ -81,8 +84,21 @@ pub struct Generation {
     pub model: Model,
     #[serde(default)]
     pub protocol: Protocol,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Box<review::Workspace>>,
     pub binding: Option<Binding>,
     pub state: State,
+}
+
+impl Generation {
+    /// Correlation marker for the active turn. Reviewed edits have no turn.
+    pub fn thread_title(&self) -> String {
+        if self.protocol == Protocol::V3 {
+            format!("Axiom plan {} v{}", self.id, self.revision.0)
+        } else {
+            format!("Axiom plan {}", self.id)
+        }
+    }
 }
 
 pub enum Response {
@@ -96,6 +112,7 @@ pub enum Response {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
+    Limit,
     Invalid(Invalid),
     Storage,
     Stale,
@@ -120,6 +137,11 @@ pub trait PlanningThreads {
         &self,
         generation: &Generation,
     ) -> impl Future<Output = Result<Binding, ProviderError>>;
+    /// Only a complete listing scoped to the original project may prove absence.
+    fn launch_absent(
+        &self,
+        generation: &Generation,
+    ) -> impl Future<Output = Result<bool, ProviderError>>;
     fn inspect(
         &self,
         generation: &Generation,
@@ -138,29 +160,61 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
         t3_project: ProjectId,
         model: Model,
     ) -> Result<Generation, Error> {
+        self.begin(input, t3_project, model, None).await
+    }
+
+    pub(super) async fn begin(
+        &self,
+        input: Input,
+        t3_project: ProjectId,
+        model: Model,
+        workspace: Option<review::Workspace>,
+    ) -> Result<Generation, Error> {
         input.validate().map_err(Error::Invalid)?;
         ProjectId::parse(&t3_project.to_string())?;
         if self.journal.generation(input.run).await?.is_some() {
             return Err(Error::Stale);
         }
-        let mut generation = Generation {
+        let generation = Generation {
             id: PlanId::new(),
             revision: Revision::FIRST,
             sequence: 1,
             input,
             t3_project,
             model,
-            protocol: Protocol::V2,
+            protocol: if workspace.is_some() {
+                Protocol::V3
+            } else {
+                Protocol::V2
+            },
+            workspace: workspace.map(Box::new),
             binding: None,
             state: State::Launching,
         };
+        self.launch(generation).await
+    }
+
+    pub(super) async fn launch(&self, mut generation: Generation) -> Result<Generation, Error> {
         self.threads.preflight(&generation).await?;
         // Reserve the run atomically before any provider mutation. A cancelled
         // future or lost receipt leaves only inspection available.
         self.journal.append(&generation).await?;
-        generation.binding = Some(self.threads.launch(&generation).await?);
-        generation.state = State::Running;
-        generation.sequence += 1;
+        match self.threads.launch(&generation).await {
+            Err(ProviderError::ModelUnavailable) => {
+                if !self.threads.launch_absent(&generation).await? {
+                    return Err(ProviderError::Uncertain.into());
+                }
+                generation.state = State::ModelRejected;
+                generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;
+                self.journal.append(&generation).await?;
+                return Err(ProviderError::ModelUnavailable.into());
+            }
+            result => {
+                generation.binding = Some(result?);
+                generation.state = State::Running;
+            }
+        }
+        generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;
         self.journal.append(&generation).await?;
         Ok(generation)
     }
@@ -168,6 +222,18 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
     pub async fn inspect(&self, run: RunId) -> Result<Generation, Error> {
         let generation = self.journal.generation(run).await?.ok_or(Error::Stale)?;
         self.observe(generation).await
+    }
+
+    pub async fn inspect_exact(&self, expected: &Generation) -> Result<Generation, Error> {
+        let current = self
+            .journal
+            .generation(expected.input.run)
+            .await?
+            .ok_or(Error::Stale)?;
+        if &current != expected {
+            return Err(Error::Stale);
+        }
+        self.observe(current).await
     }
 
     /// Recheck exactly the native question the operator saw, even when
@@ -225,6 +291,12 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
                     Proposal::Clarify { question, reason } => {
                         State::NeedsInput { question, reason }
                     }
+                    Proposal::Assessed {
+                        rationale,
+                        tasks,
+                        impacts,
+                    } => generation.assessed(rationale, tasks, impacts),
+                    Proposal::Plan { .. } if generation.workspace.is_some() => State::Malformed,
                     Proposal::Plan { rationale, tasks } => {
                         State::NonExecutable { rationale, tasks }
                     }
@@ -234,7 +306,7 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
         if generation.state != state {
             generation.binding = Some(binding);
             generation.state = state;
-            generation.sequence += 1;
+            generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;
             self.journal.append(&generation).await?;
         }
         Ok(generation)

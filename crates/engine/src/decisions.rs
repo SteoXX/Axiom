@@ -219,7 +219,7 @@ impl From<planning::Error> for Error {
             planning::Error::Stale => Self::Stale,
             planning::Error::Storage => Self::Storage,
             planning::Error::Invalid(_) => Self::Invalid,
-            planning::Error::Provider(_) => Self::Unavailable,
+            planning::Error::Limit | planning::Error::Provider(_) => Self::Unavailable,
         }
     }
 }

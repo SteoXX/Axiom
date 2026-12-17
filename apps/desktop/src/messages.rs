@@ -1,8 +1,10 @@
 mod catalog;
 mod delivery;
+mod graph;
 mod history;
 mod implementation;
 mod inbox;
+mod planning;
 mod workspace;
 
 use axiom_engine::linked::{Access, Link, LinkError, Status};
@@ -235,6 +237,10 @@ impl Language {
     pub fn problem(self, error: axiom_engine::clarification::Error) -> &'static str {
         use axiom_engine::clarification::Error::*;
         match error {
+            Limit => self.translated(
+                "Agent limit reached. Wait for active work to finish before starting another turn.",
+                "Limite di agenti raggiunto. Attendi la conclusione delle attività prima di avviare un altro turno.",
+            ),
             Storage => self.translated(
                 "Cannot read or save local state. Check storage and restart.",
                 "Impossibile leggere o salvare i dati locali. Verifica lo spazio e riavvia.",
