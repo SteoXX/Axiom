@@ -244,26 +244,65 @@ fn access_issue(error: std::io::Error) -> CheckoutIssue {
     }
 }
 
+// A linked worktree stores a single "gitdir: <path>" line instead of a
+// directory. Its relative paths are based at the marker's parent.
+async fn git_directory(root: &Path) -> Result<PathBuf, CheckoutIssue> {
+    use tokio::io::AsyncReadExt;
+
+    let marker = root.join(".git");
+    let metadata = tokio::fs::symlink_metadata(&marker)
+        .await
+        .map_err(access_issue)?;
+    if metadata.is_dir() {
+        return Ok(marker);
+    }
+    const LIMIT: u64 = 128 * 1024;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return Err(CheckoutIssue::Unavailable);
+    }
+    let mut line = String::new();
+    tokio::fs::File::open(&marker)
+        .await
+        .map_err(access_issue)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut line)
+        .await
+        .map_err(access_issue)?;
+    if line.len() as u64 > LIMIT {
+        return Err(CheckoutIssue::Unavailable);
+    }
+    let path = line
+        .strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .unwrap_or(&line);
+    let path = path
+        .strip_prefix("gitdir: ")
+        .filter(|s| !s.is_empty() && !s.contains(['\0', '\n', '\r']))
+        .ok_or(CheckoutIssue::Unavailable)?;
+    Ok(root.join(path))
+}
+
 /// Keep missing registrations and denied access distinct from Git failures.
 pub async fn checkout_status(target: &Target) -> Result<Checkout, CheckoutIssue> {
     let Target::Local(root) = target else {
         return Err(CheckoutIssue::Unavailable);
     };
     let _ = tokio::fs::read_dir(root).await.map_err(access_issue)?;
-    // Stat alone succeeds on an unreadable directory. Also check access
-    // to the metadata itself, including Git's file marker for worktrees.
-    let marker = root.join(".git");
-    let metadata = tokio::fs::metadata(&marker).await.map_err(access_issue)?;
-    if metadata.is_dir() {
-        let _ = tokio::fs::read_dir(&marker).await.map_err(access_issue)?;
-        tokio::fs::metadata(marker.join("HEAD"))
-            .await
-            .map_err(access_issue)?;
-    } else if metadata.is_file() {
-        tokio::fs::File::open(&marker).await.map_err(access_issue)?;
-    } else {
+    let directory = git_directory(root).await?;
+    let _ = tokio::fs::read_dir(&directory)
+        .await
+        .map_err(access_issue)?;
+    // Stat succeeds on unreadable files. Check the actual open, but avoid
+    // opening special files such as named pipes in place of HEAD.
+    let head = directory.join("HEAD");
+    if !tokio::fs::symlink_metadata(&head)
+        .await
+        .map_err(access_issue)?
+        .is_file()
+    {
         return Err(CheckoutIssue::Unavailable);
     }
+    tokio::fs::File::open(&head).await.map_err(access_issue)?;
     inspect_checkout(target)
         .await
         .map_err(|_| CheckoutIssue::Unavailable)
