@@ -4,7 +4,8 @@ use crate::{
     catalog::{Registration, Target},
     feature::{AgentStatus, Error, Feature, FeatureThreads, Journal, Phase, Run, Worktrees},
     implementation::{CandidateOps, Request, Stage, inspect_local},
-    planning::{Generation, Task},
+    parallel::Suite,
+    planning::{Generation, Scope, Task},
     scheduler::{Launch, Observation},
 };
 use std::path::Path;
@@ -15,7 +16,36 @@ pub trait WorkerThreads: FeatureThreads {
     fn for_grant(self, launch: &Launch) -> Self;
 }
 
-/// One checked writer. A graph with prerequisites needs an integration adapter.
+/// A task can write one repository and read pinned revisions in others.
+pub fn writer(task: &Task) -> Option<&Scope> {
+    let mut targets = task.scopes.iter().filter(|s| !s.write.is_empty());
+    let scope = targets.next()?;
+    targets.next().is_none().then_some(scope)
+}
+
+pub fn supported(g: &Generation) -> bool {
+    let (Some(plan), Some(workspace)) = (g.plan(), g.workspace.as_ref()) else {
+        return false;
+    };
+    !plan.tasks.is_empty()
+        && plan.tasks.iter().all(|task| {
+            !task.scopes.is_empty()
+                && !task.checks.is_empty()
+                && task.scopes.iter().all(|s| {
+                    workspace.registrations.iter().any(|r| {
+                        r.id == s.repository && matches!(r.registration.target, Target::Local(_))
+                    })
+                })
+                && (task.scopes.iter().all(|s| s.write.is_empty())
+                    || writer(task).is_some_and(|scope| {
+                        task.checks.iter().all(|c| {
+                            c.repository == scope.repository && c.command == task.checks[0].command
+                        })
+                    }))
+        })
+}
+
+/// Legacy unpinned schedules can only resume the one-writer path.
 pub fn local_writer(g: &Generation) -> Option<(&Task, &Registration)> {
     let [task] = g.plan()?.tasks.as_slice() else {
         return None;
@@ -23,29 +53,20 @@ pub fn local_writer(g: &Generation) -> Option<(&Task, &Registration)> {
     let [scope] = task.scopes.as_slice() else {
         return None;
     };
-    let check = task.checks.first()?;
-    if scope.write.is_empty()
-        || task
-            .checks
-            .iter()
-            .any(|c| c.repository != scope.repository || c.command != check.command)
-    {
+    if !supported(g) || scope.write.is_empty() {
         return None;
     }
-    let repo = &g
+    let repo = g
         .workspace
         .as_ref()?
         .registrations
         .iter()
-        .find(|r| r.id == scope.repository)?
-        .registration;
-    matches!(repo.target, Target::Local(_)).then_some((task, repo))
+        .find(|r| r.id == scope.repository)?;
+    Some((task, &repo.registration))
 }
 
 pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
-    let [scope] = task.scopes.as_slice() else {
-        return Err(Error::InvalidInput);
-    };
+    let scope = writer(task).ok_or(Error::InvalidInput)?;
     let repo = g
         .input
         .repositories
@@ -54,7 +75,11 @@ pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
         .ok_or(Error::InvalidInput)?;
     let brief = format!(
         "Request context: {}\nTask {}: {}\n{}\nExpected output: {}\nConventions: {}\nRead only within: {}\nWrite only within: {}\nLeave all changes in the checkout. Axiom runs the checks independently.",
-        g.input.brief,
+        if g.plan().is_some_and(|p| p.tasks.len() == 1) {
+            g.input.brief.as_str()
+        } else {
+            "Implement only the selected task. Do not edit dependencies or other modules."
+        },
         task.id,
         task.title,
         task.objective,
@@ -108,6 +133,42 @@ pub async fn start<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads>(
     worker
         .implement(0, path, root, request(&launch.generation, task)?)
         .await
+}
+
+/// The Git adapter resolves the writer checkout against the recorded vector.
+/// Only extra read scopes expose another repository to the worker.
+pub async fn start_pinned<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads>(
+    worker: &Feature<J, G, P>,
+    launch: &Launch,
+    root: &Path,
+    suite: &Suite,
+) -> Result<Run, Error> {
+    let task = &launch.task;
+    let scope = writer(task).ok_or(Error::InvalidInput)?;
+    if !supported(&launch.generation) || launch.lease.cancel_requested || launch.lease.slots != 1 {
+        return Err(Error::Stale);
+    }
+    let repo = suite
+        .pins
+        .get(&scope.repository)
+        .ok_or(Error::Destination)?;
+    let mut request = request(&launch.generation, task)?;
+    for read in task
+        .scopes
+        .iter()
+        .filter(|s| s.repository != scope.repository)
+    {
+        let copy = suite
+            .copies
+            .get(&read.repository)
+            .ok_or(Error::Destination)?;
+        let path = copy.check_path();
+        request.brief.push_str(&format!(
+            "\nRead-only prerequisite {} at Git revision {} in {}. Read only {}. Never modify that copy.",
+            read.repository, copy.base, path.to_str().ok_or(Error::InvalidInput)?, read.read.join(", ")
+        ));
+    }
+    worker.implement(0, repo.path()?, root, request).await
 }
 
 pub fn permitted_files(writes: &[String], files: &[String]) -> bool {

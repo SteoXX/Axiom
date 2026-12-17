@@ -1,9 +1,11 @@
 //! The write lock covers selection, admission and the durable grant only.
 //! No checkout inspection, provider call or subprocess runs in a transaction.
-use crate::{SqliteJournal, history, planning};
+use crate::{SqliteJournal, history, integration, parallel, planning};
 use axiom_engine::{
     clarification::ProjectId,
     ids::{RequestId, RunId},
+    linked::Target,
+    parallel::Pins,
     planning::{self as plan, Generation, TaskId},
     scheduler::{
         Admission, Control, Error, Launch, Observation, OperationId, Pending, Provider,
@@ -11,7 +13,7 @@ use axiom_engine::{
     },
 };
 use sqlx::SqliteConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn storage<T>(_: T) -> Error {
     Error::Storage
@@ -89,7 +91,7 @@ async fn append(
     Ok(())
 }
 
-async fn load(
+pub(super) async fn load(
     db: &mut SqliteConnection,
     run: RunId,
 ) -> Result<Option<(Schedule, Generation)>, Error> {
@@ -250,6 +252,23 @@ pub(super) async fn allows_start(
     Ok(!queue.iter().any(|row| row.displaced_by_start(owner)))
 }
 
+async fn check_enqueue(db: &mut SqliteConnection, expected: &Generation) -> Result<(), Error> {
+    let saved: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM planning WHERE run_id=? ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(expected.input.run.to_string())
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(storage)?;
+    if history::decode::<Generation>(&saved.ok_or(Error::Stale)?).map_err(storage)? != *expected {
+        return Err(Error::Stale);
+    }
+    planning::guard(db, expected).await.map_err(|e| match e {
+        plan::Error::Stale => Error::Stale,
+        _ => Error::Storage,
+    })
+}
+
 impl SqliteJournal {
     /// Bind one immutable review snapshot to this run. A new review or a
     /// second enqueue from a stale window cannot supersede the grant.
@@ -261,29 +280,72 @@ impl SqliteJournal {
         stage_confirmed: bool,
     ) -> Result<Schedule, Error> {
         let schedule = Schedule::new(expected, requirements, stage_confirmed)?;
+        self.enqueue_schedule(request, expected, schedule, None)
+            .await
+    }
+
+    /// Pin exactly the local repositories touched by the reviewed graph.
+    /// Authenticate the supplied paths before reading Git, then compare the
+    /// same generation and grants again inside the enqueue transaction.
+    pub async fn enqueue_local(
+        &self,
+        request: RequestId,
+        expected: &Generation,
+        requirements: BTreeMap<TaskId, Requirements>,
+        stage_confirmed: bool,
+    ) -> Result<Schedule, Error> {
+        let schedule = Schedule::new(expected, requirements, stage_confirmed)?;
+        let workspace = expected.workspace.as_ref().ok_or(Error::Unapproved)?;
+        let tasks = &expected.plan().ok_or(Error::Unapproved)?.tasks;
+        if !axiom_engine::execution::supported(expected)
+            || tasks.iter().any(|t| t.target != Target::Local)
+        {
+            return Err(Error::Invalid);
+        }
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        check_enqueue(&mut tx, expected).await?;
+        tx.commit().await.map_err(storage)?;
+
+        let repositories: BTreeSet<_> = tasks
+            .iter()
+            .flat_map(|t| t.scopes.iter().map(|s| s.repository))
+            .collect();
+        let mut pins = Pins::new();
+        for id in repositories {
+            let repo = workspace
+                .registrations
+                .iter()
+                .find(|r| r.id == id)
+                .ok_or(Error::Invalid)?;
+            let pin = parallel::pin(repo).await.map_err(|_| Error::Worker)?;
+            pins.insert(id, pin);
+        }
+        self.enqueue_schedule(request, expected, schedule, Some(pins))
+            .await
+    }
+
+    async fn enqueue_schedule(
+        &self,
+        request: RequestId,
+        expected: &Generation,
+        schedule: Schedule,
+        pins: Option<Pins>,
+    ) -> Result<Schedule, Error> {
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        let saved: Option<String> = sqlx::query_scalar(
-            "SELECT state FROM planning WHERE run_id=? ORDER BY sequence DESC LIMIT 1",
-        )
-        .bind(schedule.run.to_string())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(storage)?;
-        if history::decode::<Generation>(&saved.ok_or(Error::Stale)?).map_err(storage)? != *expected
-        {
-            return Err(Error::Stale);
-        }
-        planning::guard(&mut tx, expected)
-            .await
-            .map_err(|e| match e {
-                plan::Error::Stale => Error::Stale,
-                _ => Error::Storage,
-            })?;
+        check_enqueue(&mut tx, expected).await?;
         append(&mut tx, &schedule, request, Event::Enqueue).await?;
+        if let Some(pins) = pins {
+            sqlx::query("INSERT INTO schedule_pins(run_id, state) VALUES (?, ?)")
+                .bind(schedule.run.to_string())
+                .bind(history::encode(&pins).map_err(storage)?)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+        }
         tx.commit().await.map_err(storage)?;
         Ok(schedule)
     }
@@ -404,19 +466,25 @@ impl SqliteJournal {
                 .await
                 .map_err(storage)?;
         let run = RunId::parse(&run.ok_or(Error::Stale)?).map_err(storage)?;
-        let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
+        let (mut schedule, generation) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
         let before = schedule.tasks.clone();
-        schedule.observe(operation, observation)?;
+        let outcome =
+            integration::settle(&mut tx, &schedule, &generation, operation, observation).await?;
+        schedule.observe(operation, outcome)?;
         if before != schedule.tasks {
             append(
                 &mut tx,
                 &schedule,
                 RequestId::new(),
-                Event::Observe(operation, observation),
+                Event::Observe(operation, outcome),
             )
             .await?;
         }
-        tx.commit().await.map_err(storage)
+        tx.commit().await.map_err(storage)?;
+        if outcome != observation {
+            return Err(Error::Stale);
+        }
+        Ok(())
     }
 
     /// No provider launch was journalled, or the launch was proven absent.
@@ -477,14 +545,40 @@ impl SqliteJournal {
             .await
             .map_err(storage)?;
         let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Stale)?;
+        let request = RequestId::new();
         schedule.invalidate_worker(operation)?;
         append(
             &mut tx,
             &schedule,
-            RequestId::new(),
+            request,
             Event::InvalidateWorker(operation),
         )
         .await?;
+        // Inputs include every transitive prerequisite. Keep other branches
+        // valid and retain the original evidence for each revoked attempt.
+        let descendants: Vec<String> = sqlx::query_scalar(
+            "SELECT i.operation FROM current_integrations i
+             JOIN schedules g ON g.operation=i.operation
+             WHERE g.run_id=? AND EXISTS(
+                 SELECT 1 FROM json_each(i.state,'$.inputs') input WHERE input.value=?
+             ) ORDER BY g.id",
+        )
+        .bind(run.to_string())
+        .bind(operation.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(storage)?;
+        for descendant in descendants {
+            let op = OperationId::parse(&descendant).map_err(storage)?;
+            if schedule
+                .tasks
+                .iter()
+                .any(|t| t.operation == Some(op) && t.state == TaskState::Succeeded)
+            {
+                schedule.invalidate_worker(op)?;
+                append(&mut tx, &schedule, request, Event::InvalidateWorker(op)).await?;
+            }
+        }
         tx.commit().await.map_err(storage)
     }
 }
@@ -496,7 +590,10 @@ async fn fence(
 ) -> Result<bool, Error> {
     let safe: Option<(String, bool)> = sqlx::query_as(
         "SELECT run_id, cancel_requested FROM active_leases
-             WHERE operation=?1 AND (
+             WHERE operation=?1 AND NOT EXISTS (
+                 SELECT 1 FROM current_integrations WHERE operation=?1
+                 AND coalesce(json_extract(state,'$.phase'),'') NOT IN ('Composing','Preparing','Writing')
+             ) AND (
                 NOT EXISTS (SELECT 1 FROM worker_steps WHERE operation=?1)
                 OR (SELECT json_extract(state,'$.phase') FROM worker_steps
                     WHERE operation=?1 ORDER BY revision DESC LIMIT 1)

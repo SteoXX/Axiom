@@ -10,7 +10,7 @@ use axiom_engine::{
 use axiom_infrastructure::worker::{Step, drive};
 use std::{cell::RefCell, fs, path::PathBuf, process::Command};
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(dir)
         .args([
@@ -761,7 +761,7 @@ esac
         assert_ne!(grant.instance(), current.instance.as_ref());
         assert_eq!(
             drive(db, grant, worker.clone(), Step::Start(&root)).await,
-            Err(feature::Error::Provider(ProviderError::Limit))
+            Err(feature::Error::Provider(ProviderError::ProjectAmbiguous))
         );
         let snapshot = db
             .schedule(grant.generation.input.run, &current)

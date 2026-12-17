@@ -51,8 +51,45 @@ pub(super) fn Inspector(
             if let Some(view)=execution.as_ref() && let Some(s)=&view.schedule && let Some(t)=s.tasks.iter().find(|t|t.id==task.id) {
                 div {class:"worker-record",
                     strong {"{crate::pipeline::label(language,t.state)}"}
-                    p {"{language.workspace().local} · T3 Code · Codex"}
-                    p {"{language.model(Model::SolMedium)}"}
+                    if axiom_engine::execution::writer(&task).is_some() {
+                        p {"{language.workspace().local} · T3 Code · Codex"}
+                        p {"{language.model(Model::SolMedium)}"}
+                    } else {
+                        p {{language.pipeline().local_suite}}
+                    }
+                    if t.operation.is_some() && t.operation==view.operation && let Some(record)=&view.integration {
+                        if let axiom_infrastructure::integration::Phase::Conflict{repository,left,right}=&record.phase {
+                            strong {role:"alert",{language.pipeline().conflict}}
+                            small {"{repository}"}
+                            code {"{left}"}
+                            code {"{right}"}
+                        }
+                        if let Some(suite)=&record.suite {
+                            if !suite.commands.is_empty() {
+                                strong {{language.pipeline().integrated}}
+                                if !suite.evidence.is_empty() && t.state!=axiom_engine::scheduler::TaskState::Succeeded {small {{language.pipeline().history}}}
+                                for (repo,sha) in &suite.vector {
+                                    small {"{repo}"}
+                                    code {"{sha}"}
+                                }
+                                for (command,e) in suite.commands.iter().zip(&suite.evidence) {
+                                    p {"{command.command}"}
+                                    {check_evidence(language,e)}
+                                }
+                            }
+                            if !suite.sources.is_empty(){
+                                details {
+                                    summary {{language.pipeline().prerequisites}}
+                                    for sources in suite.sources.values() {
+                                        for (id,source) in sources {
+                                            small {"{id}"}
+                                            code {"{source.candidate}"}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if !t.requirements.resources.is_empty() {
                         small {{language.pipeline().resources} " · " {t.requirements.resources.iter().cloned().collect::<Vec<_>>().join(", ")}}
                     }
@@ -69,8 +106,7 @@ pub(super) fn Inspector(
                             }
                             if let Some(e)=&i.evidence {
                                 if t.state!=axiom_engine::scheduler::TaskState::Succeeded {strong {{language.pipeline().history}}}
-                                p {"{language.implementation_messages().exit_code} " {e.exit.map(|n|n.to_string()).unwrap_or_else(||"—".into())} " · {e.duration_ms} ms"}
-                                details {summary {"{language.implementation_messages().test_output}"} pre {tabindex:"0","{e.output}"}}
+                                {check_evidence(language,e)}
                             }
                         }
                     }
@@ -78,9 +114,15 @@ pub(super) fn Inspector(
             } else {
                 div {
                     strong {"{l.projected}"}
-                    p {"{language.workspace().local} · T3 Code · Codex"}
-                    p {"{language.model(Model::SolMedium)}"}
-                    small {"{l.billing}"}
+                    if task.scopes.iter().all(|scope|scope.write.is_empty()) {
+                        p {{language.pipeline().local_suite}}
+                    } else if axiom_engine::execution::writer(&task).is_some(){
+                        p {"{language.workspace().local} · T3 Code · Codex"}
+                        p {"{language.model(Model::SolMedium)}"}
+                        small {"{l.billing}"}
+                    } else {
+                        small {{language.pipeline().adapter}}
+                    }
                 }
             }
             if editing(){
@@ -147,5 +189,12 @@ pub(super) fn Inspector(
                 }
             }
         }
+    }
+}
+
+fn check_evidence(language: Language, e: &axiom_engine::implementation::Evidence) -> Element {
+    rsx! {
+        p {"{language.implementation_messages().exit_code} " {e.exit.map(|n|n.to_string()).unwrap_or_else(||"—".into())} " · {e.duration_ms} ms"}
+                                    details {summary {"{language.implementation_messages().test_output}"} pre {tabindex:"0","{e.output}"}}
     }
 }
