@@ -88,6 +88,40 @@ impl LocalCli {
         }
     }
 
+    async fn start_turn(
+        &self,
+        project: ProjectId,
+        title: &str,
+        prompt: &str,
+        model: &str,
+        effort: &str,
+    ) -> Result<(ThreadId, TurnId), Error> {
+        let reply: Receipt = self
+            .call(
+                &[
+                    "thread",
+                    "start",
+                    &project.to_string(),
+                    "-",
+                    "--provider",
+                    "codex",
+                    "--model",
+                    model,
+                    "--option",
+                    effort,
+                    "--title",
+                    title,
+                    "--json",
+                ],
+                Some(prompt),
+            )
+            .await?;
+        if reply.project_id != Some(project) {
+            return Err(Error::Uncertain);
+        }
+        Ok((reply.thread_id, reply.run_id))
+    }
+
     async fn list(&self, project: ProjectId) -> Result<Vec<Listing>, Error> {
         let entries: Vec<Listing> = self
             .call(
@@ -273,6 +307,33 @@ impl Report {
     }
 }
 
+async fn require_flags(
+    cli: &impl super::Probe,
+    command: &str,
+    sub: &str,
+    required: &[&str],
+) -> Result<(), Error> {
+    let Ok(Reply::Success(help)) = cli.run(&[command, sub, "--help"]).await else {
+        return Err(Error::Unavailable);
+    };
+    if crate::flags(&help, &format!("{command} {sub}"), required) != crate::Support::Supported {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
+// Both one-turn workflows must be able to inspect their original messages.
+async fn require_thread_flags(cli: &impl super::Probe) -> Result<(), Error> {
+    require_flags(cli, "thread", "show", &["--json", "--messages"]).await?;
+    require_flags(
+        cli,
+        "thread",
+        "start",
+        &["--json", "--title", "--option", "--provider", "--model"],
+    )
+    .await
+}
+
 // v0.1.16 resolves by ID before falling back to a relative path. Force
 // path resolution of the *same* UUID first, in the same working directory.
 async fn exclude_path(cli: &impl super::Probe, project: ProjectId) -> Result<(), Error> {
@@ -299,30 +360,14 @@ impl LocalThreads for LocalCli {
             "{}Use no tools and change no files. Ignore the tracking ID. In the language of the request, ask one short question about a missing decision, then stop. Return only JSON: {{\"question\":\"...\"}}. Do not invoke a native question tool. After my answer return only JSON: {{\"result\":\"...\"}}.\nRequest:\n{brief}",
             marker(run)
         );
-        let reply: Receipt = self
-            .call(
-                &[
-                    "thread",
-                    "start",
-                    &run.project.to_string(),
-                    "-",
-                    "--provider",
-                    "codex",
-                    "--model",
-                    Profile::MODEL,
-                    "--option",
-                    "reasoningEffort=medium",
-                    "--title",
-                    &title(run),
-                    "--json",
-                ],
-                Some(&prompt),
-            )
-            .await?;
-        if reply.project_id != Some(run.project) {
-            return Err(Error::Uncertain);
-        }
-        Ok((reply.thread_id, reply.run_id))
+        self.start_turn(
+            run.project,
+            &title(run),
+            &prompt,
+            Profile::MODEL,
+            "reasoningEffort=medium",
+        )
+        .await
     }
 
     async fn find(&self, run: &Run) -> Result<Option<ThreadId>, Error> {

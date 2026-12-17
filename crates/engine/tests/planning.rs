@@ -226,3 +226,39 @@ fn require_real_outputs_and_scoped_checks_covering_all_criteria() {
         Err(Invalid::Check(id("contract")))
     );
 }
+
+#[test]
+fn read_only_context_does_not_grant_check_or_write_access() {
+    let context = RepositoryId::new();
+    let add_context = |input: &mut Input, tasks: &mut Vec<Task>| {
+        let mut reference = input.repositories[0].clone();
+        reference.id = context;
+        reference.write.clear();
+        reference.commands.clear();
+        reference.capabilities = vec![Capability::Read];
+        tasks[0].scopes.push(Scope {
+            repository: context,
+            read: reference.read.clone(),
+            write: vec![],
+        });
+        input.repositories.push(reference);
+    };
+    check(add_context).unwrap();
+    assert_eq!(
+        check(|input, tasks| {
+            add_context(input, tasks);
+            tasks[0].checks[0].repository = context;
+            input.repositories[1]
+                .commands
+                .push(tasks[0].checks[0].command.clone());
+        }),
+        Err(Invalid::Capability(context))
+    );
+    assert_eq!(
+        check(|input, tasks| {
+            add_context(input, tasks);
+            tasks[0].scopes[1].write.push("src".into());
+        }),
+        Err(Invalid::Scope(context))
+    );
+}

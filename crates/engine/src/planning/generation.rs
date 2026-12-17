@@ -4,7 +4,9 @@ use crate::clarification::{Error as ProviderError, ThreadId, TurnId};
 /// An explicit, local T3 planning profile. No automatic model selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Model {
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-6.2-sol/medium")]
     SolMedium,
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-6.3-astra/high")]
     AstraHigh,
 }
 

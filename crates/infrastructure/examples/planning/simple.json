@@ -16,5 +16,5 @@
       "commands": ["python3 -m unittest names.test_format"]
     }
   ],
-  "single_task": true
+  "single_task": false
 }

@@ -1,5 +1,5 @@
 //! One local T3 planning turn. No answer, worker, linked route or fallback.
-use super::{Error, LocalCli, LocalThreads, Profile, Receipt, Report, ThreadId, decode};
+use super::{Error, LocalCli, LocalThreads, Profile, Report, ThreadId, decode};
 use axiom_engine::planning::{Binding, Generation, Model, PlanningThreads, Proposal, Response};
 
 fn profile(model: Model) -> (&'static str, &'static str) {
@@ -65,38 +65,16 @@ fn observe(report: Report, g: &Generation, thread: ThreadId) -> Result<(Binding,
 impl PlanningThreads for LocalCli {
     async fn preflight(&self, g: &Generation) -> Result<(), Error> {
         prompt(g)?;
+        super::require_thread_flags(&self.0).await?;
         self.check_project(g.t3_project).await
     }
 
     async fn launch(&self, g: &Generation) -> Result<Binding, Error> {
         let (model, effort) = profile(g.model);
-        let receipt: Receipt = self
-            .call(
-                &[
-                    "thread",
-                    "start",
-                    &g.t3_project.to_string(),
-                    "-",
-                    "--provider",
-                    "codex",
-                    "--model",
-                    model,
-                    "--option",
-                    effort,
-                    "--title",
-                    &title(g),
-                    "--json",
-                ],
-                Some(&prompt(g)?),
-            )
+        let (thread, turn) = self
+            .start_turn(g.t3_project, &title(g), &prompt(g)?, model, effort)
             .await?;
-        if receipt.project_id != Some(g.t3_project) {
-            return Err(Error::Uncertain);
-        }
-        Ok(Binding {
-            thread: receipt.thread_id,
-            turn: receipt.run_id,
-        })
+        Ok(Binding { thread, turn })
     }
 
     async fn inspect(&self, g: &Generation) -> Result<(Binding, Response), Error> {
@@ -216,5 +194,15 @@ mod tests {
             changed["thread"][field] = value;
             assert!(matches!(read(&changed), Ok((_, Response::NativePending))));
         }
+    }
+}
+
+#[test]
+fn persisted_profile_identifies_the_exact_requested_route() {
+    for model in [Model::SolMedium, Model::AstraHigh] {
+        let (name, effort) = profile(model);
+        let effort = effort.strip_prefix("reasoningEffort=").unwrap();
+        let label = format!("local/t3@0.1.16/codex/{name}/{effort}");
+        assert_eq!(serde_json::to_value(model).unwrap(), label);
     }
 }

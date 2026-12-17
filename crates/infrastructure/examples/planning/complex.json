@@ -2,7 +2,7 @@
   "project": "41000000-0000-4000-8000-000000000001",
   "request": "42000000-0000-4000-8000-000000000002",
   "run": "43000000-0000-4000-8000-000000000002",
-  "brief": "Add the in-stock search filter. First update the shared query contract. Develop API and desktop in parallel against that committed contract, then integrate and verify the full journey. Split into four tasks.",
+  "brief": "Add the in-stock search filter. First update the shared query contract. Develop API and desktop in parallel against that committed contract, then integrate and verify the full journey.",
   "criteria": [
     "Contract accepts an optional boolean inStock.",
     "API filters results only when requested.",

@@ -88,7 +88,6 @@ impl Input {
             }
             if !ids.insert(r.id)
                 || !text(&r.conventions)
-                || r.commands.is_empty()
                 || r.commands.iter().any(|s| TestCommand::parse(s).is_err())
             {
                 return Err(Invalid::Repository(r.id));
@@ -102,7 +101,6 @@ impl Input {
             }
             if !unique(&r.capabilities)
                 || !r.capabilities.contains(&Read)
-                || !r.capabilities.contains(&Check)
                 || (!r.write.is_empty() && !r.capabilities.contains(&Write))
             {
                 return Err(Invalid::Capability(r.id));
@@ -157,26 +155,20 @@ impl Task {
             {
                 return Err(Invalid::Scope(repo.id));
             }
-            if self
-                .capabilities
-                .iter()
-                .any(|c| (*c != Write || !scope.write.is_empty()) && !repo.capabilities.contains(c))
-            {
-                return Err(Invalid::Capability(repo.id));
-            }
         }
         if self.checks.is_empty() {
             return Err(Invalid::Check(self.id.clone()));
         }
         for check in &self.checks {
             let index = usize::from(check.criterion.get() - 1);
-            if !repos.contains(&check.repository)
-                || !input
-                    .repository(check.repository)?
-                    .commands
-                    .contains(&check.command)
-                || index >= covered.len()
-            {
+            if !repos.contains(&check.repository) || index >= covered.len() {
+                return Err(Invalid::Check(self.id.clone()));
+            }
+            let repo = input.repository(check.repository)?;
+            if !repo.capabilities.contains(&Check) {
+                return Err(Invalid::Capability(repo.id));
+            }
+            if !repo.commands.contains(&check.command) {
                 return Err(Invalid::Check(self.id.clone()));
             }
             covered[index] = true;

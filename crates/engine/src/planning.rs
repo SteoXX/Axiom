@@ -24,8 +24,19 @@ impl Revision {
 #[serde(try_from = "String")]
 pub struct TaskId(String);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidTaskId;
+
+impl std::fmt::Display for InvalidTaskId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("expected 1 to 64 ASCII letters, digits, hyphens or underscores")
+    }
+}
+
+impl std::error::Error for InvalidTaskId {}
+
 impl TryFrom<String> for TaskId {
-    type Error = &'static str;
+    type Error = InvalidTaskId;
     fn try_from(value: String) -> Result<Self, Self::Error> {
         if (1..=64).contains(&value.len())
             && value
@@ -34,7 +45,7 @@ impl TryFrom<String> for TaskId {
         {
             Ok(Self(value))
         } else {
-            Err("invalid task identifier")
+            Err(InvalidTaskId)
         }
     }
 }
