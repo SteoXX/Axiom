@@ -568,7 +568,7 @@ async fn v9_approval_survives_without_worker_intent_and_join_requires_every_succ
     .unwrap();
     sqlx::raw_sql(
         "DROP VIEW active_leases; DROP VIEW current_schedules; DROP TABLE worker_steps;
-         DROP TABLE schedules; PRAGMA user_version=9",
+         DROP TABLE turn_observations; DROP TABLE schedules; PRAGMA user_version=9",
     )
     .execute(&mut connection)
     .await
@@ -1451,4 +1451,37 @@ async fn lost_standalone_observation_cannot_drain_a_compatible_spare_slot() {
         after.reserve(&pool).await.unwrap().unwrap().task.project,
         a.id
     );
+}
+
+#[tokio::test]
+async fn v10_upgrade_keeps_the_existing_grant_and_fences_old_capacity_readers() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let g = graph(&p, &a, &request, &["old"]).await;
+    p.journal
+        .enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let original = p.journal.reserve(&provider()).await.unwrap().unwrap();
+    p.journal.close().await;
+    let options = SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3"));
+    let mut before = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql("DROP TABLE turn_observations; PRAGMA user_version=10")
+        .execute(&mut before)
+        .await
+        .unwrap();
+    before.close().await.unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let active = db.active().await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].lease, original.lease);
+    assert!(!active[0].may_start());
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    let mut after = SqliteConnection::connect_with(&options).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut after)
+        .await
+        .unwrap();
+    assert_eq!(version, 11);
 }

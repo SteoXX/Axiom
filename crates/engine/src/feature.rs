@@ -154,6 +154,14 @@ pub trait Worktrees {
     fn removed(&self, run: &Run) -> impl Future<Output = Result<bool, Error>>;
 }
 
+/// Only a check that failed before dispatch can attest that no turn was sent.
+/// A provider error alone cannot distinguish that case from a lost receipt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LaunchError {
+    Unsent(clarification::Error),
+    PossiblySent(clarification::Error),
+}
+
 /// Only a dedicated local project at the recorded worktree may receive this turn.
 /// `find` must attest the original launch marker, working directory and identities.
 pub trait FeatureThreads {
@@ -164,11 +172,7 @@ pub trait FeatureThreads {
     fn before_launch(&self, _run: &Run) -> impl Future<Output = Result<(), clarification::Error>> {
         std::future::ready(Ok(()))
     }
-    fn launch(
-        &self,
-        run: &Run,
-        brief: &str,
-    ) -> impl Future<Output = Result<Binding, clarification::Error>>;
+    fn launch(&self, run: &Run, brief: &str) -> impl Future<Output = Result<Binding, LaunchError>>;
     fn find(
         &self,
         run: &Run,
@@ -274,13 +278,19 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         self.save(&mut run, Phase::Registering).await?;
         run.project = Some(self.threads.register(&run).await?);
         self.save(&mut run, Phase::Registered).await?;
-        // Reserve dispatch only after every read. A concurrent cancellation
-        // changes the revision, so the launch intent cannot then be appended.
+        // A concurrent cancellation changes the revision, so the launch
+        // intent cannot then be appended. A profile can still expire between
+        // this check and the provider's final qualification.
         self.threads.before_launch(&run).await?;
         self.git.verify(&run).await?;
         self.save(&mut run, Phase::Launching).await?;
         let binding = match self.threads.launch(&run, brief).await {
-            Err(clarification::Error::ModelUnavailable) => {
+            Ok(binding) => binding,
+            Err(LaunchError::Unsent(error)) => {
+                self.outcome(&mut run, Phase::Rejected).await?;
+                return Err(error.into());
+            }
+            Err(LaunchError::PossiblySent(clarification::Error::ModelUnavailable)) => {
                 // A verified rejection plus an empty dedicated project distinguishes
                 // a known failure from a missing launch acknowledgement.
                 if self.threads.find(&run).await?.is_some() {
@@ -289,7 +299,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
                 self.outcome(&mut run, Phase::Rejected).await?;
                 return Err(Error::Provider(clarification::Error::ModelUnavailable));
             }
-            result => result?,
+            Err(LaunchError::PossiblySent(error)) => return Err(error.into()),
         };
         run.bind(binding)?;
         self.save(&mut run, Phase::Bound).await?;

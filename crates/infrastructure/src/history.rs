@@ -164,14 +164,36 @@ pub(super) async fn inspection(
     revision: i64,
     confirmed: bool,
 ) -> Result<(), Error> {
+    // A concurrent feature cancellation advances the revision but preserves
+    // the binding. Carry only a failed read over that exact transition, and
+    // only until there is an observation of the newer revision itself.
     sqlx::query(
-        "INSERT INTO turn_observations (run_id,revision,confirmed)
-         SELECT r.run_id,?1,?2 FROM runs r JOIN requests USING(request_id)
-         WHERE r.run_id IN (?3,?4) AND json_extract(intent,'$.workflow')=?5
-           AND ?1=(SELECT max(p.revision) FROM progress p WHERE p.run_id=r.run_id)
-           AND ?2<>coalesce((SELECT o.confirmed FROM turn_observations o
-                             WHERE o.run_id=r.run_id AND (o.revision=?1 OR ?5='Implementation')
-                             ORDER BY o.id DESC LIMIT 1),1)",
+        "WITH current AS (
+            SELECT r.run_id,
+                   (SELECT max(p.revision) FROM progress p WHERE p.run_id=r.run_id) AS latest
+            FROM runs r JOIN requests USING(request_id)
+            WHERE r.run_id IN (?3,?4) AND json_extract(intent,'$.workflow')=?5
+         )
+         INSERT INTO turn_observations (run_id,revision,confirmed)
+         SELECT c.run_id,?1,?2 FROM current c
+         WHERE (c.latest=?1 OR (
+             ?5='Implementation' AND ?2=0 AND c.latest=?1+1
+             AND NOT EXISTS (SELECT 1 FROM turn_observations o
+                             WHERE o.run_id=c.run_id AND o.revision=c.latest)
+             AND EXISTS (
+                 SELECT 1 FROM features before JOIN features after
+                   ON before.revision=?1 AND after.revision=c.latest
+                 WHERE json_extract(before.state,'$.id')=?3 AND json_extract(after.state,'$.id')=?3
+                   AND json_extract(before.state,'$.cancelled')=0
+                   AND json_extract(after.state,'$.cancelled')=1
+                   AND json_extract(after.state,'$.phase')='Bound'
+                   AND json_extract(after.state,'$.binding.status')='Running'
+                   AND json_extract(after.state,'$.binding')=json_extract(before.state,'$.binding')
+             )
+         ))
+         AND ?2<>coalesce((SELECT o.confirmed FROM turn_observations o
+                           WHERE o.run_id=c.run_id AND (o.revision=?1 OR (?5='Implementation' AND ?2=0))
+                           ORDER BY o.id DESC LIMIT 1),CASE WHEN ?5='Implementation' THEN -1 ELSE 1 END)",
     )
     .bind(revision)
     .bind(confirmed)

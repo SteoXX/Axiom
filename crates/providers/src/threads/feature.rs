@@ -1,7 +1,7 @@
 //! T3 0.1.16 may resolve an external Git worktree to its sibling project.
 //! Register the exact checkout, then use only that fresh project's UUID.
 use super::{Error, LocalCli, Profile, ProjectId, Reply, Report, ThreadId, cli};
-use axiom_engine::feature::{AgentStatus, Binding, FeatureThreads, Run};
+use axiom_engine::feature::{AgentStatus, Binding, FeatureThreads, LaunchError, Run};
 use serde::Deserialize;
 
 fn project_receipt(text: &str, title: &str, path: &str) -> Result<ProjectId, Error> {
@@ -170,8 +170,8 @@ impl FeatureThreads for LocalCli {
         self.check_defaults().await
     }
 
-    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, Error> {
-        let project = run.project.ok_or(Error::Stale)?;
+    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, LaunchError> {
+        let project = run.project.ok_or(LaunchError::Unsent(Error::Stale))?;
         let (thread, turn) = self
             .start_turn(
                 project,
@@ -180,7 +180,8 @@ impl FeatureThreads for LocalCli {
                 Profile::MODEL,
                 "reasoningEffort=medium",
             )
-            .await?;
+            .await
+            .map_err(LaunchError::PossiblySent)?;
         Ok(Binding {
             project,
             thread,
@@ -341,8 +342,8 @@ impl FeatureThreads for WorkerCli {
         self.0.before_launch(run).await?;
         self.qualified().await.map(|_| ())
     }
-    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, Error> {
-        self.qualified().await?;
+    async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, LaunchError> {
+        self.qualified().await.map_err(LaunchError::Unsent)?;
         self.0.launch(run, brief).await
     }
     async fn find(&self, run: &Run) -> Result<Option<Binding>, Error> {
@@ -432,13 +433,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_a_single_matching_turn_in_the_registered_checkout_can_finish() {
-        let mut report: Value = serde_json::from_str(include_str!(
+    fn launch_fixture() -> (Run, Value) {
+        let report: Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/clarification-0.1.16.json"
         ))
         .unwrap();
-        let thread = serde_json::from_value(report["thread"]["threadId"].clone()).unwrap();
         let run = Run {
             profile: Profile::LocalCodex,
             id: "e286e9b4-9a65-448c-ad64-49564c133c76".parse().unwrap(),
@@ -454,6 +453,32 @@ mod tests {
             implementation: None,
             delivery: None,
         };
+        (run, report)
+    }
+
+    #[tokio::test]
+    async fn final_worker_qualification_failure_is_unsent_even_after_launch_intent() {
+        let (run, _) = launch_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = LocalCli(dir.path().join("missing-t3"));
+        assert!(matches!(
+            cli.worker().launch(&run, "brief").await,
+            Err(LaunchError::Unsent(
+                Error::Unavailable | Error::ProjectAmbiguous
+            ))
+        ));
+        // Once the adapter enters thread start it no longer has proof that
+        // a generic CLI failure was a pre-dispatch failure.
+        assert!(matches!(
+            cli.launch(&run, "brief").await,
+            Err(LaunchError::PossiblySent(_))
+        ));
+    }
+
+    #[test]
+    fn only_a_single_matching_turn_in_the_registered_checkout_can_finish() {
+        let (run, mut report) = launch_fixture();
+        let thread = serde_json::from_value(report["thread"]["threadId"].clone()).unwrap();
         report["thread"]["branch"] = json!(run.branch);
         report["thread"]["title"] = json!(title(&run));
         report["thread"]["worktreePath"] = Value::Null;

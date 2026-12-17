@@ -75,6 +75,8 @@ struct Threads {
     path: RefCell<Option<PathBuf>>,
     status: Cell<AgentStatus>,
     lose_receipt: bool,
+    launches: Cell<usize>,
+    qualification_error: Option<ProviderError>,
     preflight_error: Option<ProviderError>,
     lookup_error: Cell<Option<ProviderError>>,
     wrong_turn: Cell<bool>,
@@ -87,6 +89,8 @@ impl Default for Threads {
             path: Default::default(),
             status: Cell::new(AgentStatus::Running),
             lose_receipt: false,
+            launches: Cell::new(0),
+            qualification_error: None,
             preflight_error: None,
             lookup_error: Cell::new(None),
             wrong_turn: Cell::new(false),
@@ -105,8 +109,16 @@ impl FeatureThreads for &Threads {
         ProjectId::parse("01111111-2222-4333-a444-555555555555")
     }
 
-    async fn launch(&self, run: &Run, brief: &str) -> Result<feature::Binding, ProviderError> {
+    async fn launch(
+        &self,
+        run: &Run,
+        brief: &str,
+    ) -> Result<feature::Binding, feature::LaunchError> {
         assert_eq!(run.phase, Phase::Launching);
+        if let Some(error) = self.qualification_error {
+            return Err(feature::LaunchError::Unsent(error));
+        }
+        self.launches.set(self.launches.get() + 1);
         assert!(
             self.path.replace(Some(run.path.clone())).is_none(),
             "second worker launch"
@@ -119,9 +131,13 @@ impl FeatureThreads for &Threads {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "synthetic change").unwrap();
         if self.lose_receipt {
-            return Err(ProviderError::Timeout);
+            return Err(feature::LaunchError::PossiblySent(ProviderError::Timeout));
         }
-        Ok(self.find(run).await?.unwrap())
+        Ok(self
+            .find(run)
+            .await
+            .map_err(feature::LaunchError::PossiblySent)?
+            .unwrap())
     }
 
     async fn find(&self, run: &Run) -> Result<Option<feature::Binding>, ProviderError> {
@@ -155,7 +171,10 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
         drive(&db, &launch, &threads, Step::Start(&root)).await,
         Err(feature::Error::Provider(ProviderError::Timeout))
     );
-    assert!(db.active().await.unwrap()[0].lease.unknown);
+    assert_eq!(threads.launches.get(), 1);
+    let held = db.active().await.unwrap().pop().unwrap();
+    assert!(held.lease.unknown);
+    assert_eq!(held.lease.operation, operation);
     assert!(
         !db.recover_prelaunch(RequestId::new(), operation)
             .await
@@ -177,6 +196,7 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
         drive(&db, &held, &threads, Step::Inspect).await,
         Ok(Observation::Succeeded)
     );
+    assert_eq!(threads.launches.get(), 1);
     let saved = db.worker_run(operation).await.unwrap().unwrap();
     assert_eq!(saved.id, pending.id);
     let work = saved.implementation.as_ref().unwrap();
@@ -450,6 +470,37 @@ async fn stale_and_unavailable_inspections_keep_the_lease_and_the_specific_error
         assert_eq!(held.lease.operation, launch.lease.operation);
         assert!(held.lease.unknown);
         threads.lookup_error.set(None);
+    }
+}
+
+#[tokio::test]
+async fn expired_final_qualification_records_rejection_without_sending_a_turn() {
+    for cause in [ProviderError::ProjectAmbiguous, ProviderError::Unavailable] {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, launch, root) = admitted(dir.path()).await;
+        let threads = Threads {
+            qualification_error: Some(cause),
+            ..Default::default()
+        };
+        assert_eq!(
+            drive(&db, &launch, &threads, Step::Start(&root)).await,
+            Err(feature::Error::Provider(cause))
+        );
+        assert_eq!(threads.launches.get(), 0);
+        assert!(threads.path.borrow().is_none());
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let op = launch.lease.operation;
+        let saved = db.worker_run(op).await.unwrap().unwrap();
+        assert_eq!(saved.phase, Phase::Rejected);
+        assert!(saved.project.is_some());
+        assert!(saved.binding.is_none());
+        assert!(db.active().await.unwrap().is_empty());
+        let run = launch.generation.input.run;
+        let schedule = db.schedule(run, &provider()).await.unwrap().unwrap();
+        assert_eq!(schedule.tasks[0].state, TaskState::Failed);
+        assert_eq!(schedule.tasks[0].operation, Some(op));
+        assert!(db.reserve(&provider()).await.unwrap().is_none());
     }
 }
 

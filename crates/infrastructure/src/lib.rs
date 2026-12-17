@@ -139,7 +139,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 10 {
+        if version > 11 {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -196,12 +196,14 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
-        // The v10 tables and views are additive. A pre-release v10 profile
-        // may lack the observation index but already own live worker leases.
-        if version < 10 || sqlx::query_scalar::<_,i64>(
-            "SELECT count(*) FROM sqlite_schema WHERE name='turn_observations' AND type='table'"
-        ).fetch_one(&mut *tx).await.map_err(|_| Error::Storage)? == 0 {
+        if version < 10 {
             sqlx::raw_sql(include_str!("../migrations/0010_scheduler.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 11 {
+            sqlx::raw_sql(include_str!("../migrations/0011_turn_observations.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -463,7 +465,7 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
     }
 
     #[tokio::test]
@@ -493,7 +495,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 11")
+        sqlx::query("PRAGMA user_version = 12")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -505,6 +507,6 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
     }
 }
