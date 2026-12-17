@@ -211,18 +211,21 @@ impl LocalCli {
     }
 }
 
-fn matches_server(receipt: &str, policy: &str) -> bool {
-    receipt
-        .strip_prefix("axiom-single-worker-v1\n")
-        .is_some_and(|body| {
-            body.trim_end() == policy.trim_end()
-                && body.contains("The running server (pid ")
-                && body.contains(", started ")
-        })
+fn worker_slots(receipt: &str, policy: &str) -> Option<u16> {
+    let (slots, body) = receipt
+        .strip_prefix("axiom-single-worker-v2\n")?
+        .split_once('\n')?;
+    if body.trim_end() != policy.trim_end()
+        || !body.contains("The running server (pid ")
+        || !body.contains(", started ")
+    {
+        return None;
+    }
+    slots.parse::<u16>().ok().filter(|n| *n > 0)
 }
 
 impl WorkerCli {
-    async fn qualified(&self) -> Result<(), Error> {
+    async fn qualified(&self) -> Result<u16, Error> {
         if !cfg!(target_os = "linux") {
             return Err(Error::Unavailable);
         }
@@ -243,22 +246,20 @@ impl WorkerCli {
             return Err(Error::Unavailable);
         };
         local_defaults(home, &policy).await?;
-        if !matches_server(&saved, &policy) {
-            return Err(Error::Unavailable);
-        }
-        Ok(())
+        worker_slots(&saved, &policy).ok_or(Error::Unavailable)
     }
 
     /// The caller has separately authorized the approved plan, its commands
     /// and subscription route. No additional paid route can be selected here.
     pub async fn pool(&self) -> axiom_engine::scheduler::Provider {
         use axiom_engine::planning::Capability::*;
+        let capacity = self.qualified().await.ok();
         axiom_engine::scheduler::Provider {
-            capacity: u16::MAX,
+            capacity: capacity.unwrap_or_default(),
             capabilities: [Read, Write, Check].into(),
             permitted: true,
             paid_usage_allowed_or_unused: true,
-            controlled: self.qualified().await.is_ok(),
+            controlled: capacity.is_some(),
         }
     }
 }
@@ -273,7 +274,7 @@ impl FeatureThreads for WorkerCli {
     }
     async fn before_launch(&self, run: &Run) -> Result<(), Error> {
         self.0.before_launch(run).await?;
-        self.qualified().await
+        self.qualified().await.map(|_| ())
     }
     async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, Error> {
         self.qualified().await?;
@@ -292,14 +293,21 @@ mod tests {
     fn worker_receipt_expires_when_t3_restarts() {
         let session =
             "The running server (pid 4, started now) runs without a policy, as installed.";
-        let receipt = format!("axiom-single-worker-v1\n{session}\n");
-        assert!(matches_server(&receipt, session));
-        assert!(!matches_server(&receipt, &session.replace("now", "later")));
-        assert!(!matches_server(
-            &receipt,
-            &session.replace("pid 4", "pid 5")
-        ));
-        assert!(!matches_server(session, session));
+        let receipt = format!("axiom-single-worker-v2\n2\n{session}\n");
+        assert_eq!(worker_slots(&receipt, session), Some(2));
+        for other in [
+            session.replace("now", "later"),
+            session.replace("pid 4", "pid 5"),
+        ] {
+            assert_eq!(worker_slots(&receipt, &other), None);
+        }
+        for bad in ["0", "65536", "", "-1"] {
+            assert_eq!(
+                worker_slots(&receipt.replace("\n2\n", &format!("\n{bad}\n")), session),
+                None
+            );
+        }
+        assert_eq!(worker_slots(session, session), None);
     }
 
     use axiom_engine::feature::Phase;

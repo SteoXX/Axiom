@@ -42,7 +42,7 @@ fn area(path: &str) -> bool {
             }))
 }
 
-fn contains(root: &str, path: &str) -> bool {
+pub(crate) fn contains(root: &str, path: &str) -> bool {
     root == "." || root == path || path.strip_prefix(root).is_some_and(|s| s.starts_with('/'))
 }
 

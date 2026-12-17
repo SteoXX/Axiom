@@ -5,7 +5,9 @@ use axiom_engine::{
     catalog::Target,
     execution::{self, permitted_files},
     feature::{Error, Feature, FeatureThreads, Journal, Phase, Run},
-    implementation::Stage,
+    ids::RunId,
+    implementation::{CandidateOps, Stage},
+    planning::{Generation, Journal as PlanJournal, Task},
     scheduler::{Launch, Observation, OperationId},
 };
 use std::path::Path;
@@ -16,6 +18,34 @@ struct Attempt<'a> {
 }
 
 impl SqliteJournal {
+    /// Refresh terminal evidence without contacting the provider. Preserve
+    /// the original result, but never restore a stale grant automatically.
+    pub async fn revalidate_worker(&self, id: RunId, op: OperationId) -> Result<bool, Error> {
+        let g = self
+            .generation(id)
+            .await
+            .map_err(|_| Error::Storage)?
+            .ok_or(Error::Stale)?;
+        let (task, _) = execution::local_writer(&g).ok_or(Error::Stale)?;
+        let run = self.worker_run(op).await?.ok_or(Error::Stale)?;
+        let work = run.implementation.as_ref().ok_or(Error::Stale)?;
+        let candidate = work.candidate.as_ref().ok_or(Error::Stale)?;
+        let valid = run.completed()
+            && work.stage == Stage::Passed
+            && work.evidence.as_ref().is_some_and(|e| {
+                e.exit == Some(0) && e.directory == run.check_path() && !e.checkout_changed
+            })
+            && check_base(&g, task, &run).await.is_ok()
+            && Git.inspect(&run).await.as_ref().ok() == Some(candidate)
+            && Git.check_copy(&run, &candidate.sha).await.is_ok();
+        if !valid {
+            self.invalidate_worker(id, op)
+                .await
+                .map_err(|_| Error::Stale)?;
+        }
+        Ok(valid)
+    }
+
     pub async fn worker_run(&self, operation: OperationId) -> Result<Option<Run>, Error> {
         let row: Option<(i64,String)> = sqlx::query_as(
             "SELECT revision,state FROM worker_steps WHERE operation=? ORDER BY revision DESC LIMIT 1")
@@ -35,9 +65,9 @@ impl SqliteJournal {
     }
 }
 
-async fn check_base(launch: &Launch, run: &Run) -> Result<(), Error> {
-    let (task, repo) = execution::local_writer(&launch.generation).ok_or(Error::Stale)?;
-    if task != &launch.task || repo.target != Target::Local(run.repository.clone()) {
+async fn check_base(g: &Generation, expected: &Task, run: &Run) -> Result<(), Error> {
+    let (task, repo) = execution::local_writer(g).ok_or(Error::Stale)?;
+    if task != expected || repo.target != Target::Local(run.repository.clone()) {
         return Err(Error::Stale);
     }
     let base = git::line(
@@ -72,7 +102,7 @@ impl Journal for Attempt<'_> {
             Phase::Preparing | Phase::Registering | Phase::Launching
         ) || matches!(stage, Stage::Committing | Stage::Testing);
         if intent {
-            check_base(self.launch, next).await?;
+            check_base(&self.launch.generation, &self.launch.task, next).await?;
         }
         if stage == Stage::Testing {
             let files = &next
@@ -119,6 +149,9 @@ pub async fn drive(
     threads: impl FeatureThreads,
     step: Step<'_>,
 ) -> Result<Observation, Error> {
+    if matches!(step, Step::Start(_)) && !launch.may_start() {
+        return Err(Error::Stale);
+    }
     // Never let a stale client substitute a command, a different registration
     // or a changed graph under an otherwise valid lease.
     let saved = db
@@ -179,7 +212,10 @@ pub async fn drive(
         Step::Inspect => match execution::follow(&worker, launch.lease.cancel_requested).await {
             Ok(Observation::Succeeded) => {
                 let run = worker.journal.current().await?.ok_or(Error::Uncertain)?;
-                if check_base(launch, &run).await.is_ok() {
+                if check_base(&launch.generation, &launch.task, &run)
+                    .await
+                    .is_ok()
+                {
                     Observation::Succeeded
                 } else {
                     Observation::Failed

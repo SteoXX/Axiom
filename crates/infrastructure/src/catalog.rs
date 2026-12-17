@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 
 struct Snapshot {
     catalog: Catalog,
+    revisions: WorkRevisions,
+}
+
+struct WorkRevisions {
     clarification: i64,
     feature: i64,
     planning: i64,
@@ -80,11 +84,13 @@ impl SqliteJournal {
                 }
             }
             Ok::<_, Error>(Snapshot {
-                scheduling,
-                planning,
                 catalog,
-                clarification: clarification.map_or(0, |r| r.revision),
-                feature: feature.map_or(0, |r| r.revision),
+                revisions: WorkRevisions {
+                    scheduling,
+                    planning,
+                    clarification: clarification.map_or(0, |r| r.revision),
+                    feature: feature.map_or(0, |r| r.revision),
+                },
             })
         })
         .await
@@ -168,15 +174,8 @@ impl SqliteJournal {
         })
         .await
         .map_err(|_| Error::Storage)??;
-        self.append_catalog(
-            expected,
-            snapshot.clarification,
-            snapshot.feature,
-            snapshot.planning,
-            snapshot.scheduling,
-            &state,
-        )
-        .await?;
+        self.append_catalog(expected, snapshot.revisions, &state)
+            .await?;
         // An attachment or a new T3 binding can reveal pre-existing work.
         self.catalog().await.map_err(|_| Error::SavedNeedsRefresh)
     }
@@ -184,10 +183,7 @@ impl SqliteJournal {
     async fn append_catalog(
         &self,
         expected: i64,
-        clarification: i64,
-        feature: i64,
-        planning: i64,
-        scheduling: i64,
+        revisions: WorkRevisions,
         state: &str,
     ) -> Result<(), Error> {
         let result = sqlx::query(
@@ -200,10 +196,10 @@ impl SqliteJournal {
         )
         .bind(expected)
         .bind(state)
-        .bind(clarification)
-        .bind(feature)
-        .bind(planning)
-        .bind(scheduling)
+        .bind(revisions.clarification)
+        .bind(revisions.feature)
+        .bind(revisions.planning)
+        .bind(revisions.scheduling)
         .execute(&self.0)
         .await
         .map_err(|_| Error::Storage)?;
@@ -441,8 +437,17 @@ mod tests {
         ] {
             sqlx::query(intent).execute(&db.0).await.unwrap();
             assert_eq!(
-                db.append_catalog(0, clarification, feature, 0, 0, "stale")
-                    .await,
+                db.append_catalog(
+                    0,
+                    WorkRevisions {
+                        clarification,
+                        feature,
+                        planning: 0,
+                        scheduling: 0
+                    },
+                    "stale"
+                )
+                .await,
                 Err(Error::Stale)
             );
         }

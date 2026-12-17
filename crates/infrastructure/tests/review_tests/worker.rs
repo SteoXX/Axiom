@@ -139,6 +139,7 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
         drive(&db, &launch, &threads, Step::Start(&root)).await,
         Ok(Observation::Unknown)
     );
+    assert!(!db.recover_prelaunch(operation).await.unwrap());
     let pending = db.worker_run(operation).await.unwrap().unwrap();
     assert_eq!(pending.phase, Phase::Launching);
     db.close().await;
@@ -175,6 +176,50 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
     );
     assert!(db.active().await.unwrap().is_empty());
     assert!(db.reserve(&provider()).await.unwrap().is_none());
+    let id = launch.generation.input.run;
+    assert!(db.revalidate_worker(id, operation).await.unwrap());
+    fs::write(saved.path.join("untracked"), "changed").unwrap();
+    assert!(!db.revalidate_worker(id, operation).await.unwrap());
+    assert_eq!(
+        db.schedule(id, &provider()).await.unwrap().unwrap().tasks[0].state,
+        TaskState::Failed
+    );
+    assert_eq!(db.worker_run(operation).await.unwrap().unwrap(), saved);
+}
+
+#[tokio::test]
+async fn inspection_cannot_start_a_grant_and_recovery_fences_the_original_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let held = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Start(&root)).await,
+        Err(feature::Error::Stale)
+    );
+    assert!(db.recover_prelaunch(held.lease.operation).await.unwrap());
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Err(feature::Error::Stale)
+    );
+    assert!(db.active().await.unwrap().is_empty());
+    assert!(threads.path.borrow().is_none());
+    let s = db
+        .schedule(launch.generation.input.run, &provider())
+        .await
+        .unwrap()
+        .unwrap();
+    db.control(&s, Control::Retry(launch.task.id.clone()))
+        .await
+        .unwrap();
+    let next = db.reserve(&provider()).await.unwrap().unwrap();
+    assert_ne!(next.lease.operation, held.lease.operation);
+    assert_eq!(
+        drive(&db, &next, &threads, Step::Start(&root)).await,
+        Ok(Observation::Running)
+    );
 }
 
 #[tokio::test]

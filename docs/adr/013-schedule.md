@@ -14,7 +14,7 @@ Only the holder of a new grant starts a worker. An [operation journal](../../cra
 
 ## Consequences
 
-The in-process driver can be stopped by exiting Axiom. Reopening does not grant another start for an outstanding attempt. A lost registration receipt or interrupted check can require manual investigation. No independent service or remote executor is installed. A dedicated Linux T3 profile can disable provider delegation for a local worker. Ordinary profiles lack the required evidence. The profile, CLI installation, registered projects and local account must be trusted. The controls restrict delegation tools and do not sandbox a worker's shell.
+The in-process driver can be stopped by exiting Axiom. Reopening does not grant another start for an outstanding attempt. Explicit reconciliation without a durable launch intent atomically fences the previous owner. Any unfinished registration or checkout is retained. A lost launch receipt or interrupted check can require manual investigation. No independent service or remote executor is installed. A dedicated Linux T3 profile can disable provider delegation for a local worker. Ordinary profiles lack the required evidence. The profile, CLI installation, registered projects and local account must be trusted. The controls restrict delegation tools and do not sandbox a worker's shell.
 
 ## Verification
 

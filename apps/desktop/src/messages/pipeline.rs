@@ -1,0 +1,83 @@
+use super::Language;
+use axiom_engine::scheduler::{Blocked, TaskState};
+
+pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
+    let tr = |en, it| l.translated(en, it);
+    match state {
+        TaskState::Queued(None) => tr("Ready", "Pronta"),
+        TaskState::Queued(Some(b)) => match b {
+            Blocked::Paused => tr("Paused", "In pausa"),
+            Blocked::Dependency => tr("Waiting for dependencies", "In attesa di dipendenze"),
+            Blocked::Permission => tr("Permission required", "Servono permessi"),
+            Blocked::PaidUsage => tr("Billing blocked", "Spesa bloccata"),
+            Blocked::Capability => tr("Missing capability", "Funzione mancante"),
+            Blocked::Opaque => tr("Delegation unbounded", "Deleghe senza limite"),
+            Blocked::Depth => tr("Depth limit", "Limite di profondità"),
+            Blocked::Attempts => tr("Attempt limit", "Limite di tentativi"),
+            Blocked::Files => tr("Files in use", "File occupati"),
+            Blocked::Resource => tr("Resource in use", "Risorsa occupata"),
+            Blocked::Project => tr("Project limit", "Limite del progetto"),
+            Blocked::Global => tr("Global limit", "Limite globale"),
+            Blocked::Provider => tr("Provider limit", "Limite del provider"),
+        },
+        TaskState::Active(a) if a.unknown => tr("Outcome unknown", "Esito incerto"),
+        TaskState::Active(a) if a.cancel_requested => tr("Stop requested", "Arresto richiesto"),
+        TaskState::Active(_) => tr("Running", "In esecuzione"),
+        TaskState::Succeeded => tr("Verified", "Verificata"),
+        TaskState::Failed => tr("Failed", "Non riuscita"),
+        TaskState::Cancelled => tr("Cancelled", "Annullata"),
+    }
+}
+
+pub(crate) struct PipelineLabels {
+    pub execution: &'static str,
+    pub cancel_requested: &'static str,
+    pub paused: &'static str,
+    pub resume: &'static str,
+    pub pause: &'static str,
+    pub cancel: &'static str,
+    pub inspect: &'static str,
+    pub adapter: &'static str,
+    pub profile: &'static str,
+    pub consent: &'static str,
+    pub run: &'static str,
+    pub resources: &'static str,
+    pub retry: &'static str,
+    pub history: &'static str,
+}
+impl Language {
+    pub(crate) fn pipeline(self) -> PipelineLabels {
+        let tr = |en, it| self.translated(en, it);
+        PipelineLabels {
+            execution: tr("Execution", "Esecuzione"),
+            cancel_requested: tr(
+                "Cancellation requested. T3 may still be working.",
+                "Annullamento richiesto. T3 potrebbe essere ancora attivo.",
+            ),
+            paused: tr("New starts paused", "Nuovi avvii sospesi"),
+            resume: tr("Resume scheduling", "Riprendi pianificazione"),
+            pause: tr("Pause new starts", "Sospendi nuovi avvii"),
+            cancel: tr("Request cancellation", "Richiedi annullamento"),
+            inspect: tr("Reconcile and continue", "Riconcilia e continua"),
+            adapter: tr(
+                "This plan requires an integration adapter.",
+                "Il piano richiede un adattatore di integrazione.",
+            ),
+            profile: tr(
+                "Start the dedicated T3 worker profile with delegation disabled.",
+                "Avvia il profilo T3 dedicato con delega disabilitata.",
+            ),
+            consent: tr(
+                "Authorize local Codex Sol Medium and the listed checks. Worktrees do not sandbox commands.",
+                "Autorizzo Codex Sol Medium locale e le verifiche indicate. I worktree non isolano i comandi.",
+            ),
+            run: tr("Run plan", "Esegui piano"),
+            resources: tr(
+                "Exclusive resources, separated by commas",
+                "Risorse esclusive separate da virgole",
+            ),
+            retry: tr("Retry failed task", "Riprova attività non riuscita"),
+            history: tr("Previous evidence", "Esito precedente"),
+        }
+    }
+}

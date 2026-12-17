@@ -11,7 +11,7 @@ use axiom_engine::{
     ids::RunId,
     planning::{Generation, TaskId},
     scheduler::{
-        Blocked, Control, Error, Launch, Observation, Provider, Schedule, State, TaskState,
+        Control, Error, Launch, Observation, Provider, Requirements, Schedule, State, TaskState,
     },
 };
 use axiom_infrastructure::{
@@ -79,7 +79,21 @@ pub(crate) fn use_snapshot(
                 Some(cli) => cli.worker().pool().await,
                 None => Provider::default(),
             };
-            let schedule = db.schedule(run, &pool).await?;
+            let mut schedule = db.schedule(run, &pool).await?;
+            if let Some(s) = &schedule {
+                for task in &s.tasks {
+                    if task.state == TaskState::Succeeded
+                        && let Some(op) = task.operation
+                        && !db
+                            .revalidate_worker(run, op)
+                            .await
+                            .map_err(|_| Error::Storage)?
+                    {
+                        schedule = db.schedule(run, &pool).await?;
+                        break;
+                    }
+                }
+            }
             let operation = schedule
                 .as_ref()
                 .and_then(|s| s.tasks.iter().find(|t| Some(&t.id) == id.as_ref()))
@@ -99,9 +113,9 @@ pub(crate) fn use_snapshot(
 }
 
 enum Command {
-    Enqueue(Box<Generation>),
+    Enqueue(Box<Generation>, String),
     Control(Schedule, Control),
-    Inspect,
+    Inspect(RunId),
 }
 
 fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
@@ -110,16 +124,37 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
         let result = async {
             let db = open().await?;
             match command {
-                Command::Enqueue(g) => {
+                Command::Enqueue(g, resources) => {
                     if execution::local_writer(&g).is_none()
                         || !cli.as_ref().ok_or(Error::Invalid)?.pool().await.controlled
                     {
                         return Err(Error::Invalid);
                     }
-                    db.enqueue(&g, Default::default(), true).await?;
+                    let (task, _) = execution::local_writer(&g).ok_or(Error::Invalid)?;
+                    let requirements = Requirements {
+                        resources: resources
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .collect(),
+                        ..Default::default()
+                    };
+                    db.enqueue(&g, [(task.id.clone(), requirements)].into(), true)
+                        .await?;
                 }
                 Command::Control(s, c) => db.control(&s, c).await?,
-                Command::Inspect => {}
+                Command::Inspect(run) => {
+                    // Explicit recovery after a restart. Never steal the in-process
+                    // driver's grant while its preflight is still in progress.
+                    if !driver.peek().working {
+                        for launch in db.active().await? {
+                            if launch.generation.input.run == run {
+                                db.recover_prelaunch(launch.lease.operation).await?;
+                            }
+                        }
+                    }
+                }
             }
             Ok::<_, Error>(db)
         }
@@ -180,7 +215,14 @@ async fn coordinate(
             queue(launch, true);
         }
         if jobs.is_empty() {
-            return Ok(());
+            if !db.waiting_for_capacity(&pool).await? {
+                return Ok(());
+            }
+            // Other clients and earlier workflows also release shared slots.
+            // Back off while waiting without a scheduled worker of our own.
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            delay = (delay * 2).min(15);
+            continue;
         }
         driver.write().revision += 1;
         let mut running = false;
@@ -195,7 +237,7 @@ async fn coordinate(
             driver.write().revision += 1;
         }
         if !released {
-            if !running {
+            if !running && !db.waiting_for_capacity(&pool).await? {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_secs(delay)).await;
@@ -206,33 +248,7 @@ async fn coordinate(
     }
 }
 
-pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
-    let tr = |en, it| l.translated(en, it);
-    match state {
-        TaskState::Queued(None) => tr("Ready", "Pronta"),
-        TaskState::Queued(Some(b)) => match b {
-            Blocked::Paused => tr("Paused", "In pausa"),
-            Blocked::Dependency => tr("Waiting for dependencies", "In attesa di dipendenze"),
-            Blocked::Permission => tr("Permission required", "Servono permessi"),
-            Blocked::PaidUsage => tr("Billing blocked", "Spesa bloccata"),
-            Blocked::Capability => tr("Missing capability", "Funzione mancante"),
-            Blocked::Opaque => tr("Delegation unbounded", "Deleghe senza limite"),
-            Blocked::Depth => tr("Depth limit", "Limite di profondità"),
-            Blocked::Attempts => tr("Attempt limit", "Limite di tentativi"),
-            Blocked::Files => tr("Files in use", "File occupati"),
-            Blocked::Resource => tr("Resource in use", "Risorsa occupata"),
-            Blocked::Project => tr("Project limit", "Limite del progetto"),
-            Blocked::Global => tr("Global limit", "Limite globale"),
-            Blocked::Provider => tr("Provider limit", "Limite del provider"),
-        },
-        TaskState::Active(a) if a.unknown => tr("Outcome unknown", "Esito incerto"),
-        TaskState::Active(a) if a.cancel_requested => tr("Stop requested", "Arresto richiesto"),
-        TaskState::Active(_) => tr("Running", "In esecuzione"),
-        TaskState::Succeeded => tr("Verified", "Verificata"),
-        TaskState::Failed => tr("Failed", "Non riuscita"),
-        TaskState::Cancelled => tr("Cancelled", "Annullata"),
-    }
-}
+pub(crate) use crate::messages::pipeline::label;
 
 #[component]
 pub(crate) fn Controls(
@@ -242,7 +258,8 @@ pub(crate) fn Controls(
     discovery: Report,
     disabled: bool,
 ) -> Element {
-    let tr = |en, it| language.translated(en, it);
+    let l = language.pipeline();
+    let mut resources = use_signal(String::new);
     let driver = use_context::<Signal<Driver>>();
     let mut consent = use_signal(|| false);
     let send = EventHandler::new(move |cmd| dispatch(driver, discovery, cmd));
@@ -257,35 +274,42 @@ pub(crate) fn Controls(
                 let paused=s.state==State::Paused;
                 let cancel=s.clone();
                 let action=s.clone();
+                let retry=s.clone();
+                let failed=s.tasks.iter().find(|t|t.state==TaskState::Failed && t.operation==snapshot.operation).map(|t|t.id.clone());
+                let run=s.run;
                 rsx!{
                     div{class:"plan-actions pipeline-bar",
-                        strong {role:"status", {tr("Execution","Esecuzione")} " · " {s.tasks.iter().filter(|t|t.state==TaskState::Succeeded).count().to_string()} " / {s.tasks.len()}"}
+                        strong {role:"status", {l.execution} " · " {s.tasks.iter().filter(|t|t.state==TaskState::Succeeded).count().to_string()} " / {s.tasks.len()}"}
                         if s.state==State::Cancelled && active {
-                            span{ {tr("Cancellation requested. T3 may still be working.","Annullamento richiesto. T3 potrebbe essere ancora attivo.")} }
-                        } else if paused {span{ {tr("New starts paused","Nuovi avvii sospesi")} }}
+                            span{ {l.cancel_requested} }
+                        } else if paused {span{ {l.paused} }}
                         if (active||pending) && s.state!=State::Cancelled {
                             button {id:"pause-schedule",onclick:move |_|send.call(Command::Control(action.clone(),if paused{Control::Resume}else{Control::Pause})),
-                                if paused {{tr("Resume scheduling","Riprendi pianificazione")}}else{{tr("Pause new starts","Sospendi nuovi avvii")}}
+                                if paused {{l.resume}}else{{l.pause}}
                             }
-                            button {id:"cancel-schedule",onclick:move |_|send.call(Command::Control(cancel.clone(),Control::Cancel)), {tr("Request cancellation","Richiedi annullamento")} }
+                            button {id:"cancel-schedule",onclick:move |_|send.call(Command::Control(cancel.clone(),Control::Cancel)), {l.cancel} }
+                        }
+                        if s.state!=State::Cancelled && let Some(id)=failed {
+                            button {id:"retry-schedule",disabled:!online,onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))), {l.retry} }
                         }
                         if active || pending {
-                            button {id:"inspect-schedule",disabled:!online,onclick:move |_|send.call(Command::Inspect), {tr("Reconcile and continue","Riconcilia e continua")} }
+                            button {id:"inspect-schedule",disabled:!online,onclick:move |_|send.call(Command::Inspect(run)), {l.inspect} }
                         }
                     }
                 }
             }}
         }else if execution::local_writer(&g).is_none(){
-            small{ {tr("This plan requires an integration adapter.","Il piano richiede un adattatore di integrazione.")} }
+            small{ {l.adapter} }
         }else if !snapshot.controlled{
-            p{class:"notice", {tr("Start the dedicated T3 worker profile with delegation disabled.","Avvia il profilo T3 dedicato con delega disabilitata.")} }
+            p{class:"notice", {l.profile} }
         }else{
             div{class:"plan-actions pipeline-bar",
+                label{{l.resources} input{r#type:"text",id:"worker-resources",disabled,value:resources(),oninput:move|e|{consent.set(false);resources.set(e.value())}}}
                 label{class:"plan-check",input{r#type:"checkbox",id:"worker-consent",checked:consent(),disabled,onchange:move|e|consent.set(e.checked())}
-                    {tr("Authorize local Codex Sol Medium and the listed checks. Worktrees do not sandbox commands.","Autorizzo Codex Sol Medium locale e le verifiche indicate. I worktree non isolano i comandi.")} }
+                    {l.consent} }
                 button{id:"start-schedule",class:"primary",disabled:disabled||!online||!consent(),onclick:move|_|{
-                    if *consent.peek(){consent.set(false);send.call(Command::Enqueue(Box::new(g.clone())));}
-                },{tr("Run plan","Esegui piano")}}
+                    if *consent.peek(){consent.set(false);send.call(Command::Enqueue(Box::new(g.clone()),resources()));}
+                },{l.run}}
             }
         }
     }

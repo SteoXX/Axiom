@@ -53,6 +53,9 @@ pub(super) fn Inspector(
                     strong {"{crate::pipeline::label(language,t.state)}"}
                     p {"{language.workspace().local} · T3 Code · Codex"}
                     p {"{language.model(Model::SolMedium)}"}
+                    if !t.requirements.resources.is_empty() {
+                        small {{language.pipeline().resources} " · " {t.requirements.resources.iter().cloned().collect::<Vec<_>>().join(", ")}}
+                    }
                     if t.operation.is_some() && t.operation==view.operation && let Some(run)=&view.worker {
                         code {"{run.branch}"}
                         small {"{language.implementation_messages().base_revision}"}
@@ -65,6 +68,7 @@ pub(super) fn Inspector(
                                 details {summary {"{language.implementation_messages().diff} · {c.files.len()}"} pre {tabindex:"0","{c.diff}"}}
                             }
                             if let Some(e)=&i.evidence {
+                                if t.state!=axiom_engine::scheduler::TaskState::Succeeded {strong {{language.pipeline().history}}}
                                 p {"{language.implementation_messages().exit_code} " {e.exit.map(|n|n.to_string()).unwrap_or_else(||"—".into())} " · {e.duration_ms} ms"}
                                 details {summary {"{language.implementation_messages().test_output}"} pre {tabindex:"0","{e.output}"}}
                             }

@@ -109,11 +109,7 @@ pub fn permitted_files(writes: &[String], files: &[String]) -> bool {
         && files.iter().all(|file| {
             !file.contains('\\')
                 && file.split('/').all(|p| !matches!(p, "" | "." | ".."))
-                && writes.iter().any(|p| {
-                    p == "."
-                        || p == file
-                        || file.strip_prefix(p).is_some_and(|s| s.starts_with('/'))
-                })
+                && writes.iter().any(|p| crate::planning::contains(p, file))
         })
 }
 

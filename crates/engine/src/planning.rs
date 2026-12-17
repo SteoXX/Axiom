@@ -5,7 +5,7 @@ mod validate;
 pub use crate::ids::PlanId;
 pub use generation::*;
 pub use validate::Invalid;
-pub(crate) use validate::collides;
+pub(crate) use validate::{collides, contains};
 
 use crate::{
     clarification::ProjectId,

@@ -24,6 +24,9 @@ def serve(home, t3):
         sys.exit("Unexpected launch arguments")
     if subprocess.check_output(["codex", "login", "status"], stderr=subprocess.STDOUT).splitlines()[-1] != b"Logged in using ChatGPT":
         sys.exit("Use an existing Codex ChatGPT login")
+    slots = os.environ.get("AXIOM_T3_WORKER_SLOTS", "5")
+    if not slots.isdecimal() or not 1 <= int(slots) <= 65535:
+        sys.exit("Set AXIOM_T3_WORKER_SLOTS to a positive 16-bit count")
     receipt = home / "axiom-worker-policy"
     # This profile is exclusive. Never adopt an existing server or its receipt.
     if "No T3 Code server is running" not in subprocess.check_output([t3, "policy", "show"], text=True):
@@ -40,7 +43,7 @@ def serve(home, t3):
                         and f"The running server (pid {child.pid}, started " in policy
                         and policy.strip().endswith("runs without a policy, as installed.")):
                     with tempfile.NamedTemporaryFile("w", dir=home, delete=False) as record:
-                        record.write("axiom-single-worker-v1\n" + policy.strip() + "\n")
+                        record.write(f"axiom-single-worker-v2\n{int(slots)}\n" + policy.strip() + "\n")
                     os.replace(record.name, receipt)
                     print("Local T3 worker profile ready", flush=True)
                     sys.exit(child.wait())

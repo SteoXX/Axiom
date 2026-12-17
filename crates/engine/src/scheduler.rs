@@ -125,6 +125,15 @@ pub struct Launch {
     pub task: Task,
     pub lease: Lease,
     pub requirements: Requirements,
+    // This is deliberately absent from the durable lease. Reopening or
+    // inspecting an operation cannot reconstitute the original start grant.
+    start: Option<OperationId>,
+}
+
+impl Launch {
+    pub fn may_start(&self) -> bool {
+        self.start == Some(self.lease.operation)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +341,17 @@ impl Schedule {
         self.advance()
     }
 
+    /// Verification of an earlier attempt cannot invalidate a later retry.
+    pub fn invalidate_worker(&mut self, operation: OperationId) -> Result<(), Error> {
+        let task = self
+            .tasks
+            .iter_mut()
+            .find(|t| t.operation == Some(operation) && t.state == TaskState::Succeeded)
+            .ok_or(Error::Stale)?;
+        task.state = TaskState::Failed;
+        self.advance()
+    }
+
     fn blocked(&self, t: &ScheduledTask, task: &Task, a: &Admission<'_>) -> Option<Blocked> {
         use Blocked::*;
         if self.state != State::Running {
@@ -416,6 +436,24 @@ impl Schedule {
         Ok(())
     }
 
+    /// An idle driver only needs to poll for work that could start when
+    /// existing reservations, including other workflows, are released.
+    pub fn waiting_for_capacity(&self, admission: &Admission<'_>) -> bool {
+        use Blocked::*;
+        let budget = admission.budget;
+        let cap = budget
+            .project_limit
+            .min(budget.global_limit)
+            .min(admission.provider.capacity);
+        self.tasks.iter().any(|t| {
+            t.requirements.slots() <= u32::from(cap)
+                && matches!(
+                    t.state,
+                    TaskState::Queued(None | Some(Files | Resource | Project | Global | Provider))
+                )
+        })
+    }
+
     pub fn launch(&self, g: &Generation, t: &ScheduledTask, lease: Lease) -> Result<Launch, Error> {
         let task = g
             .plan()
@@ -425,6 +463,7 @@ impl Schedule {
             generation: g.clone(),
             task: task.clone(),
             lease,
+            start: None,
             requirements: t.requirements.clone(),
         })
     }
@@ -479,11 +518,9 @@ impl Schedule {
                 }
             }
             self.advance()?;
-            return Ok(Selection::Grant(Box::new(self.launch(
-                g,
-                &self.tasks[i],
-                lease,
-            )?)));
+            let mut launch = self.launch(g, &self.tasks[i], lease)?;
+            launch.start = Some(lease.operation);
+            return Ok(Selection::Grant(Box::new(launch)));
         }
         Ok(Selection::Skip)
     }

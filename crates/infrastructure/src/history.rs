@@ -162,7 +162,7 @@ pub(super) async fn within_capacity(db: &mut SqliteConnection, run: RunId) -> Re
 }
 
 pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Budget, Error> {
-    use axiom_engine::settings::{EffectiveSettings, Limit};
+    use axiom_engine::settings::{EffectiveSettings, Limit, Settings};
     let (owner, snapshot): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT project_id,settings FROM runs JOIN requests USING(request_id) WHERE run_id=?",
     )
@@ -185,6 +185,32 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
         // retroactively give it the next run's overrides or store a policy.
         None => live.clone(),
     };
+    // Compare the inherited layers at freeze time with those in force now.
+    // Consuming NextRun itself advances the preferences revision. Neither
+    // that append nor an unrelated edit should revoke a run override.
+    let mut inherited = Settings {
+        ceilings: current.ceilings.clone(),
+        ..Settings::default()
+    };
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT scope, overrides FROM preferences p
+         WHERE ((scope='user' AND owner='') OR (scope='project' AND owner=?1))
+         AND revision=(SELECT max(revision) FROM preferences
+                       WHERE scope=p.scope AND owner=p.owner AND revision<=?2)",
+    )
+    .bind(&owner)
+    .bind(frozen.revision)
+    .fetch_all(&mut *db)
+    .await
+    .map_err(storage)?;
+    for (scope, data) in rows {
+        match scope.as_str() {
+            "user" => inherited.user = decode(&data)?,
+            "project" => inherited.project = decode(&data)?,
+            _ => return Err(Error::Storage),
+        }
+    }
+    let prior = inherited.effective().map_err(Error::Invalid)?;
     // T3 may continue background work while asking a native question or
     // resume it outside this process. Keep that reservation until observed.
     // Local plan questions follow a completed turn and need no active slot.
@@ -213,7 +239,18 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
     .map_err(storage)?;
     let limit = |key| -> Result<u16, Error> {
         let saved = frozen.limits.get(&key).ok_or(Error::Storage)?.value;
-        Ok(saved.min(live.limits[&key].value))
+        let mut cap = current.hard_ceiling(key);
+        if key == Limit::GlobalAgents
+            && let Some(&global) = current.user.limits.get(&key)
+        {
+            cap = cap.min(global);
+        }
+        let now = live.limits[&key];
+        let before = prior.limits[&key];
+        if now != before && now.value <= before.value {
+            cap = cap.min(now.value);
+        }
+        Ok(saved.min(cap))
     };
     Ok(Budget {
         global: global + scheduled,
