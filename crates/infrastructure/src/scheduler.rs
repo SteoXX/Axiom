@@ -1,6 +1,6 @@
 //! The write lock covers selection, admission and the durable grant only.
 //! No checkout inspection, provider call or subprocess runs in a transaction.
-use crate::{SqliteJournal, history, integration, parallel, planning};
+use crate::{SqliteJournal, history, integration, parallel, planning, quality};
 use axiom_engine::{
     clarification::ProjectId,
     ids::{RequestId, RunId},
@@ -26,6 +26,7 @@ enum Event {
     Observe(OperationId, Observation),
     RecoverPrelaunch(OperationId),
     InvalidateWorker(OperationId),
+    ExhaustedRetry(OperationId),
 }
 
 async fn append(
@@ -65,6 +66,7 @@ async fn append(
         }
         Event::RecoverPrelaunch(op) => ("RecoverPrelaunch", Some(op)),
         Event::InvalidateWorker(op) => ("InvalidateWorker", Some(op)),
+        Event::ExhaustedRetry(op) => ("ExhaustedRetry", Some(op)),
     };
     // Store one independent copy with the immutable enqueue event. Later
     // observations do not rewrite this evidence or duplicate the path lists.
@@ -83,6 +85,20 @@ async fn append(
         history::encode(s)
     }
     .map_err(storage)?;
+    if let Some(op) = related
+        && let Some(task) = s
+            .tasks
+            .iter()
+            .find(|t| t.operation == Some(op) && t.state == TaskState::Failed)
+    {
+        let attempts = history::run_limits(db, s.run)
+            .await
+            .map_err(storage)?
+            .attempts;
+        quality::task_stopped(db, s.run, request, task, attempts)
+            .await
+            .map_err(storage)?;
+    }
     let result = sqlx::query(
         "INSERT INTO schedules(project_id, run_id, plan_sequence, sequence, operation, state, status,
                                command_id, kind, related_operation)
@@ -437,6 +453,15 @@ impl SqliteJournal {
             .await
             .map_err(storage)?;
         for mut row in project_queue(&mut tx, provider, Scan::Current).await? {
+            while let Some(op) = row.retire_exhausted_retry()? {
+                append(
+                    &mut tx,
+                    &row.schedule,
+                    RequestId::new(),
+                    Event::ExhaustedRetry(op),
+                )
+                .await?;
+            }
             if let Some(launch) = row.grant(provider)? {
                 append(
                     &mut tx,
@@ -468,6 +493,21 @@ impl SqliteJournal {
         let budget = history::capacity(&mut tx, schedule.run)
             .await
             .map_err(storage)?;
+        // A live cap may have tightened since the failure. Persist its
+        // decision even when retry is denied, preserving the failed task.
+        if let Control::Retry(id) = &command
+            && schedule.state != axiom_engine::scheduler::State::Cancelled
+            && let Some(task) = schedule
+                .tasks
+                .iter()
+                .find(|t| t.id == *id && t.state == TaskState::Failed)
+            && quality::task_stopped(&mut tx, schedule.run, request, task, budget.attempts)
+                .await
+                .map_err(storage)?
+        {
+            tx.commit().await.map_err(storage)?;
+            return Err(Error::Limit);
+        }
         schedule.control(command.clone(), budget)?;
         append(&mut tx, &schedule, request, Event::Control(command)).await?;
         tx.commit().await.map_err(storage)

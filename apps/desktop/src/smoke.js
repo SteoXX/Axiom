@@ -136,13 +136,46 @@ if ((await waitFor("#history-status:enabled")).value !== "1") {
 (await waitFor("#project-back")).click();
 (await waitFor("#project-settings:enabled")).click();
 const agents = await waitFor("#settings-ProjectAgents:enabled");
-agents.value = "0";
-agents.dispatchEvent(new Event("input", { bubbles: true }));
-await waitFor(".settings-preview [role=alert]");
-agents.value = "7";
-agents.dispatchEvent(new Event("input", { bubbles: true }));
-(await waitFor("#settings-save:enabled")).click();
-await waitFor("#scope-User:enabled");
+const defaults = {
+    GlobalAgents: 5, ProjectAgents: 3, RepairCycles: 3, Attempts: 2, Depth: 2,
+    IndependentReview: true, CosmeticFixes: false, AutomaticMerge: false,
+    ConfirmEveryPlan: false, RetainFailed: true, WaitForQuota: true,
+};
+async function effectiveSetting(name, expected) {
+    const field = typeof expected === "boolean" ? "flag" : "limit";
+    return waitFor(`.settings-preview [data-${field}="${name}"][data-effective="${expected}"]`);
+}
+async function checkDefaults() {
+    for (const [name, value] of Object.entries(defaults)) {
+        const node = await effectiveSetting(name, value);
+        const source = shell.lang === "it" ? "Predefinito" : "Built-in";
+        if (!node.textContent.includes(source)) throw new Error(`Wrong default source for ${name}`);
+    }
+}
+async function saveLayer() {
+    (await waitFor("#settings-save:enabled")).click();
+    await waitFor("#scope-User:enabled");
+}
+async function chooseFlag(name, value) {
+    const input = await waitFor(`#settings-${name}:enabled`);
+    input.value = value ? "1" : "0";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+await checkDefaults();
+for (const value of ["65536", "0"]) {
+    await enter("#settings-ProjectAgents", value);
+    await waitFor(".settings-preview [role=alert]");
+    await waitFor("#settings-ProjectAgents[aria-invalid=true]");
+    if (!shell.querySelector("#settings-save").disabled) throw new Error("Invalid concurrency can be saved");
+    await enter("#settings-ProjectAgents", "3");
+    await effectiveSetting("ProjectAgents", 3);
+}
+await enter("#settings-ProjectAgents", "7");
+await waitFor('[data-cap="ProjectAgents"]');
+await effectiveSetting("ProjectAgents", 5);
+await chooseFlag("AutomaticMerge", true);
+await effectiveSetting("AutomaticMerge", true);
+await saveLayer();
 for (const language of [nextLanguage, initialLanguage]) {
     if (language !== shell.lang) languageButton.click();
     await verifyMetadata(language);
@@ -151,6 +184,60 @@ for (const language of [nextLanguage, initialLanguage]) {
         throw new Error("The projected global ceiling lacks a translated source");
     }
 }
+for (const scope of ["Project", "User", "NextRun", "Ceilings"]) {
+    (await waitFor(`#scope-${scope}:enabled`)).click();
+    await waitFor(`#scope-${scope}[aria-pressed=true]`);
+    if (scope !== "Project") {
+        await enter("#settings-Attempts", "0");
+        await enter("#settings-RepairCycles", "0");
+        await waitFor("#zero-attempts");
+        await waitFor("#zero-repairs");
+        if (scope !== "Ceilings") {
+            await chooseFlag("IndependentReview", false);
+            await chooseFlag("CosmeticFixes", true);
+            await chooseFlag("AutomaticMerge", true);
+            await effectiveSetting("IndependentReview", false);
+            await effectiveSetting("CosmeticFixes", true);
+            await effectiveSetting("AutomaticMerge", false);
+        }
+        await saveLayer();
+    }
+    const reset = await waitFor("#settings-reset:enabled");
+    reset.focus();
+    if (document.activeElement !== reset) throw new Error("Settings reset cannot receive focus");
+    reset.click();
+    await checkDefaults();
+    await saveLayer();
+    if (agents.value || Array.from(shell.querySelectorAll(".settings-editor select")).some(item => item.value)) {
+        throw new Error(`Reset left a stale override in ${scope}`);
+    }
+}
+async function settingsScope(scope) {
+    (await waitFor(`#scope-${scope}:enabled`)).click();
+    await waitFor(`#scope-${scope}[aria-pressed=true]`);
+}
+await settingsScope("User");
+await chooseFlag("IndependentReview", false);
+await saveLayer();
+await settingsScope("NextRun");
+await chooseFlag("IndependentReview", true);
+await enter("#settings-ProjectAgents", "1");
+await saveLayer();
+await settingsScope("Project");
+await waitFor('#settings-IndependentReview option[data-inherited="false"]');
+await effectiveSetting("IndependentReview", true);
+await enter("#settings-ProjectAgents", "8");
+await waitFor('[data-scope-cap="ProjectAgents"]');
+await effectiveSetting("ProjectAgents", 1);
+(await waitFor("#settings-reset:enabled")).click();
+for (const scope of ["NextRun", "User"]) {
+    await settingsScope(scope);
+    (await waitFor("#settings-reset:enabled")).click();
+    await saveLayer();
+}
+(await waitFor("#project-back")).click();
+(await waitFor("#project-settings:enabled")).click();
+await checkDefaults();
 (await waitFor("#project-back")).click();
 (await waitFor("#catalog-archive:enabled")).click();
 (await waitFor("#catalog-restore:enabled")).click();

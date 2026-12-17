@@ -349,3 +349,7 @@ button[aria-pressed="true"] { border-color: #88b9ff; color: #88b9ff; }
   .project-page { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr); }
   .project-heading, .project-page .inspector { padding: 1rem; }
 }
+.settings-editor input[aria-invalid=true] { border-color: #ffc66d; }
+.settings-editor input::placeholder { opacity: 1; color: #adb3be; }
+.policy-notices { display: grid; gap: 0.4rem; }
+.policy-notices:empty { display: none; }

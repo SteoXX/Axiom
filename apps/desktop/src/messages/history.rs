@@ -25,6 +25,9 @@ pub(crate) struct HistoryMessages {
     pub reset: &'static str,
     pub saved: &'static str,
     pub invalid: &'static str,
+    pub capped: &'static str,
+    pub zero_repairs: &'static str,
+    pub zero_attempts: &'static str,
     pub guardrails: &'static str,
     pub evidence: &'static str,
     pub passed: &'static str,
@@ -56,6 +59,9 @@ impl Language {
             reset: self.translated("Clear overrides", "Rimuovi eccezioni"),
             saved: self.translated("Saved", "Salvato"),
             invalid: self.translated("Enter whole numbers from 0 to 65535.", "Inserisci numeri interi da 0 a 65535."),
+            capped: self.translated("Limited to", "Limite applicato"),
+            zero_repairs: self.translated("Automatic repair cycles are disabled. The initial review is still available.", "I cicli automatici di correzione sono disattivati. La revisione iniziale resta disponibile."),
+            zero_attempts: self.translated("No automatic retries or fixes. The first task attempt is still available.", "Nessun nuovo tentativo o correzione automatica. Il primo tentativo dell’attività resta disponibile."),
             guardrails: self.translated("Application policy · Paid fallback is off. Publishing requires an authorized destination. Saving settings starts no work.", "Regole applicative · Il passaggio a servizi a pagamento è disattivato. La pubblicazione richiede una destinazione autorizzata. Salvare non avvia attività."),
             evidence: self.translated("Recorded evidence", "Verifiche registrate"),
             passed: self.translated("Passed at this revision", "Superata su questa revisione"),
@@ -157,16 +163,20 @@ impl Language {
             Limit::RepairCycles => {
                 self.translated("Review and fix cycles", "Cicli di revisione e correzione")
             }
-            Limit::Attempts => self.translated("Attempts per problem", "Tentativi per problema"),
+            Limit::Attempts => self.translated(
+                "Consecutive attempts per problem",
+                "Tentativi consecutivi per problema",
+            ),
             Limit::Depth => self.translated("Delegation depth", "Profondità di delega"),
         }
     }
 
     pub(crate) fn flag(self, flag: Flag) -> &'static str {
         match flag {
-            Flag::IndependentReview => {
-                self.translated("Independent review", "Revisione indipendente")
-            }
+            Flag::IndependentReview => self.translated(
+                "Independent review of important changes",
+                "Revisione indipendente delle modifiche importanti",
+            ),
             Flag::CosmeticFixes => self.translated(
                 "Automatic cosmetic fixes",
                 "Correzioni estetiche automatiche",

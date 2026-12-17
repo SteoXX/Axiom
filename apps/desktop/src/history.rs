@@ -223,11 +223,11 @@ fn Effective(language: Language, settings: EffectiveSettings) -> Element {
             dd { "{language.autonomy(settings.autonomy.value)}" small { "{language.source(settings.autonomy.source)}" } }
             for (limit, setting) in settings.limits {
                 dt { "{language.limit(limit)}" }
-                dd { "{setting.value}" small { "{language.source(setting.source)}" } }
+                dd { "data-limit": "{limit:?}", "data-effective": "{setting.value}", "{setting.value}" small { "{language.source(setting.source)}" } }
             }
             for (flag, setting) in settings.flags {
                 dt { "{language.flag(flag)}" }
-                dd { "{language.enabled(setting.value)}" small { "{language.source(setting.source)}" } }
+                dd { "data-flag": "{flag:?}", "data-effective": "{setting.value}", "{language.enabled(setting.value)}" small { "{language.source(setting.source)}" } }
             }
         }
     }
@@ -262,6 +262,17 @@ impl From<&Overrides> for Draft {
 }
 
 impl Draft {
+    fn invalid_limit(&self, key: Limit) -> bool {
+        self.limits.get(&key).is_some_and(|s| {
+            !s.is_empty()
+                && match s.parse::<u16>() {
+                    Ok(0) => matches!(key, Limit::GlobalAgents | Limit::ProjectAgents),
+                    Ok(_) => false,
+                    Err(_) => true,
+                }
+        })
+    }
+
     fn parse(&self) -> Option<Overrides> {
         Some(Overrides {
             limits: self
@@ -291,12 +302,25 @@ fn SettingsPanel(
     let catalog = language.catalog();
     let current = scope();
     let mut preview = saved();
+    let mut inherited = preview.clone();
+    if current == Scope::User {
+        inherited.project = Overrides::default();
+    }
+    if current != Scope::NextRun {
+        inherited.next_run = Overrides::default();
+    }
+    inherited.replace(current, Overrides::default());
     let patch = draft.read().parse();
     let dirty = patch.as_ref() != Some(preview.layer(current));
     if let Some(patch) = patch.as_ref() {
         preview.replace(current, patch.clone());
     }
     let effective = preview.effective();
+    // A narrower next run must not hide a conflict in this layer.
+    let mut scoped = inherited.clone();
+    scoped.replace(current, preview.layer(current).clone());
+    let scoped_values = scoped.effective();
+    let inherited_values = inherited.effective().ok();
     let invalid = effective.is_err() || patch.is_none();
     let disabled = archived || status.read().busy;
     let layer = draft.read();
@@ -320,7 +344,9 @@ fn SettingsPanel(
                 label { "{copy.autonomy}"
                     select { id: "settings-autonomy", disabled,
                         onchange: move |e| draft.write().autonomy = option(&MODES, &e.value()),
-                        option { value: "", selected: layer.autonomy.is_none(), "{copy.inherit}" }
+                        option { value: "", selected: layer.autonomy.is_none(), "{copy.inherit}"
+                            if let Some(values) = &inherited_values { " · {language.autonomy(values.autonomy.value)}" }
+                        }
                         for (index,mode) in MODES.into_iter().enumerate() {
                             option { value: "{index}", selected: layer.autonomy == Some(mode), "{language.autonomy(mode)}" }
                         }
@@ -331,7 +357,10 @@ fn SettingsPanel(
                 label { "{language.limit(limit)}"
                     input { id: "settings-{limit:?}", disabled, inputmode: "numeric",
                         value: layer.limits.get(&limit).cloned().unwrap_or_default(),
-                        placeholder: if current != Scope::Ceilings { copy.inherit } else if limit == Limit::GlobalAgents { "5" } else { copy.unset },
+                        placeholder: if current != Scope::Ceilings {
+                            format!("{} · {}", copy.inherit, inherited.requested_limit(limit).value)
+                        } else if limit == Limit::GlobalAgents { inherited.hard_ceiling(limit).to_string() } else { copy.unset.to_owned() },
+                        aria_invalid: layer.invalid_limit(limit),
                         oninput: move |e| { draft.write().limits.insert(limit, e.value()); }
                     }
                 }
@@ -339,7 +368,7 @@ fn SettingsPanel(
             if current != Scope::Ceilings {
                 for flag in Flag::ALL {
                     label { "{language.flag(flag)}"
-                        select { disabled, onchange: move |e| {
+                        select { id: "settings-{flag:?}", disabled, onchange: move |e| {
                             let mut draft = draft.write();
                             if let Some(value) = option(&[false, true], &e.value()) {
                                 draft.flags.insert(flag, value);
@@ -347,7 +376,10 @@ fn SettingsPanel(
                                 draft.flags.remove(&flag);
                             }
                         },
-                            option { value: "", selected: !layer.flags.contains_key(&flag), "{copy.inherit}" }
+                            option { value: "", selected: !layer.flags.contains_key(&flag),
+                                "data-inherited":"{inherited.requested_flag(flag).value}",
+                                "{copy.inherit} · {language.enabled(inherited.requested_flag(flag).value)}"
+                            }
                             for (i,value) in [false, true].into_iter().enumerate() {
                                 option { value: "{i}", selected: layer.flags.get(&flag) == Some(&value), "{language.enabled(value)}" }
                             }
@@ -396,7 +428,34 @@ fn SettingsPanel(
             if patch.is_none() { p { role: "alert", class: "notice", "{copy.invalid}" } }
             else {
                 match effective {
-                    Ok(settings) => rsx! { Effective { language, settings } },
+                    Ok(settings) => rsx! {
+                        div { class:"policy-notices", role:"status",
+                            if let Ok(values) = &scoped_values {
+                                for (&limit, value) in &values.limits {
+                                    if scoped.requested_limit(limit).value > value.value &&
+                                        (preview.requested_limit(limit) != scoped.requested_limit(limit) || settings.limits[&limit] != *value) {
+                                        small { class: "notice", "data-scope-cap": "{limit:?}",
+                                            "{language.scope(current)} · {language.limit(limit)} · {scoped.requested_limit(limit).value} → {copy.capped} {value.value} ({language.source(value.source)})"
+                                        }
+                                    }
+                                }
+                            }
+                            for (&limit, value) in &settings.limits {
+                                if preview.requested_limit(limit).value > value.value {
+                                    small { class: "notice", "data-cap": "{limit:?}",
+                                        "{language.limit(limit)} · {preview.requested_limit(limit).value} → {copy.capped} {value.value} ({language.source(value.source)})"
+                                    }
+                                }
+                            }
+                            if settings.limits[&Limit::RepairCycles].value == 0 {
+                                small { id: "zero-repairs", "{copy.zero_repairs}" }
+                            }
+                            if settings.limits[&Limit::Attempts].value == 0 {
+                                small { id: "zero-attempts", "{copy.zero_attempts}" }
+                            }
+                        }
+                        Effective { language, settings }
+                    },
                     Err(error) => rsx! { p { role: "alert", class: "notice", "{language.history_error(Error::Invalid(error))}" } },
                 }
             }

@@ -2,6 +2,12 @@ use super::Language;
 use axiom_engine::decisions::Error;
 
 pub(crate) struct InboxLabels {
+    pub automatic_stop: &'static str,
+    pub task_attempts: &'static str,
+    pub budget_help: &'static str,
+    pub stop_here: &'static str,
+    pub manual: &'static str,
+    pub open_run: &'static str,
     pub title: &'static str,
     pub project: &'static str,
     pub run: &'static str,
@@ -40,6 +46,15 @@ impl Language {
     pub(crate) fn inbox(self) -> InboxLabels {
         let tr = |a, b| self.translated(a, b);
         InboxLabels {
+            automatic_stop: tr("Automatic work stopped", "Lavoro automatico interrotto"),
+            task_attempts: tr("Task attempts", "Tentativi per attività"),
+            budget_help: tr(
+                "Review the run and handle unresolved work manually. Either choice keeps the limit in place and starts no work.",
+                "Controlla l’esecuzione e gestisci manualmente il lavoro in sospeso. Entrambe le scelte mantengono il limite e non avviano attività.",
+            ),
+            stop_here: tr("Stop here", "Termina qui"),
+            manual: tr("Handle manually", "Gestisci manualmente"),
+            open_run: tr("View affected run", "Mostra esecuzione interessata"),
             title: tr("Inbox", "Posta in arrivo"),
             project: tr("Project", "Progetto"),
             run: tr("Run", "Esecuzione"),

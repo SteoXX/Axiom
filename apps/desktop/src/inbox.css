@@ -110,3 +110,4 @@
 .inbox-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
 .inbox-footer small { flex: 1 1 17rem; }
 .inbox .inbox-item[aria-pressed=true] { color: #f2f4f7; }
+.inbox .budget-decision { margin-top: 1rem; }
