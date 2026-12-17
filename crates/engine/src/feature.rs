@@ -7,6 +7,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Phase {
     Preparing,
+    Collision,
     Prepared,
     Registering,
     Registered,
@@ -55,7 +56,7 @@ impl Run {
                 .binding
                 .as_ref()
                 .is_some_and(|b| b.status != AgentStatus::Running),
-            Phase::Removed | Phase::Rejected => true,
+            Phase::Removed | Phase::Rejected | Phase::Collision => true,
             Phase::Prepared | Phase::Registered => self.cancelled,
             _ => false,
         }
@@ -156,6 +157,25 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         self.journal.append(run).await
     }
 
+    // A concurrent cancellation can advance exactly one revision while a
+    // reserved effect is in flight. Preserve it when recording the outcome.
+    // Never replay the effect or overwrite a different observation.
+    async fn outcome(&self, run: &mut Run, phase: Phase) -> Result<(), Error> {
+        let mut cancelled = run.clone();
+        match self.save(run, phase).await {
+            Err(Error::Stale) if !cancelled.cancelled => {
+                cancelled.cancelled = true;
+                cancelled.revision += 1;
+                if self.current(cancelled.revision).await? != cancelled {
+                    return Err(Error::Stale);
+                }
+                run.cancelled = true;
+                self.save(run, phase).await
+            }
+            result => result,
+        }
+    }
+
     async fn current(&self, expected: i64) -> Result<Run, Error> {
         self.journal
             .current()
@@ -197,7 +217,13 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
             cancelled: false,
         };
         self.save(&mut run, Phase::Preparing).await?;
-        self.git.create(&run).await?;
+        match self.git.create(&run).await {
+            Err(Error::Collision) => {
+                self.outcome(&mut run, Phase::Collision).await?;
+                return Err(Error::Collision);
+            }
+            result => result?,
+        }
         self.git.verify(&run).await?;
         self.save(&mut run, Phase::Prepared).await?;
         self.threads.preflight(&run).await?;
@@ -216,7 +242,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
                 if self.threads.find(&run).await?.is_some() {
                     return Err(Error::Uncertain);
                 }
-                self.save(&mut run, Phase::Rejected).await?;
+                self.outcome(&mut run, Phase::Rejected).await?;
                 return Err(Error::Provider(clarification::Error::ModelUnavailable));
             }
             result => result?,
@@ -236,7 +262,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         let previous = self.journal.current().await?.ok_or(Error::Stale)?;
         let mut run = previous.clone();
         match run.phase {
-            Phase::Removed => return Ok(run),
+            Phase::Collision | Phase::Removed => return Ok(run),
             Phase::Removing => {
                 if !self.git.removed(&run).await? {
                     return Err(Error::Uncertain);
@@ -277,7 +303,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
     pub async fn cleanup(&self, expected: i64) -> Result<Run, Error> {
         let mut run = self.current(expected).await?;
         match run.phase {
-            Phase::Removed => return Ok(run),
+            Phase::Collision | Phase::Removed => return Ok(run),
             Phase::Bound => {
                 self.observe(&mut run).await?;
                 if !run.permits_replacement() {

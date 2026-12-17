@@ -72,6 +72,7 @@ struct Fake {
     fail_preflight: Cell<bool>,
     fail_before_launch: Cell<bool>,
     cancel_before_launch: Cell<Option<SqliteJournal>>,
+    cancel_during_lookup: Cell<Option<SqliteJournal>>,
     move_head: Cell<bool>,
     registrations: Cell<usize>,
     launches: Cell<usize>,
@@ -142,6 +143,16 @@ impl FeatureThreads for &Fake {
     }
 
     async fn find(&self, run: &Run) -> Result<Option<Binding>, ProviderError> {
+        if let Some(journal) = self.cancel_during_lookup.take() {
+            Feature {
+                journal,
+                git: Git,
+                threads: *self,
+            }
+            .cancel(run.revision)
+            .await
+            .unwrap();
+        }
         if self.empty.get() {
             return Ok(None);
         }
@@ -495,11 +506,15 @@ async fn cancellation_or_failed_checks_after_registration_prevent_dispatch_and_a
 
 #[tokio::test]
 async fn model_rejection_needs_an_empty_project_before_replacement() {
-    for empty in [true, false] {
+    for (empty, cancel) in [(true, false), (true, true), (false, false)] {
         let repo = Repo::new();
         let fake = Fake::default();
         fake.reject.set(true);
         fake.empty.set(empty);
+        if cancel {
+            fake.cancel_during_lookup
+                .set(Some(repo.feature(&fake).await.journal));
+        }
         let engine = repo.feature(&fake).await;
         let result = engine
             .start(0, &repo.main, &repo.root, "synthetic request")
@@ -511,6 +526,7 @@ async fn model_rejection_needs_an_empty_project_before_replacement() {
                 Err(Error::Provider(ProviderError::ModelUnavailable))
             );
             assert_eq!(run.phase, Phase::Rejected);
+            assert_eq!(run.cancelled, cancel);
             assert_eq!(engine.reconcile().await.unwrap(), run);
             assert_eq!(
                 engine.cleanup(run.revision).await.unwrap().phase,
@@ -523,4 +539,53 @@ async fn model_rejection_needs_an_empty_project_before_replacement() {
         }
         assert_eq!(fake.launches.get(), 1);
     }
+}
+
+// Simulate a competing directory creation after the durable intent.
+struct Occupy(SqliteJournal);
+
+impl Journal for Occupy {
+    async fn current(&self) -> Result<Option<Run>, Error> {
+        self.0.current().await
+    }
+    async fn append(&self, run: &Run) -> Result<(), Error> {
+        self.0.append(run).await?;
+        if run.phase == Phase::Preparing {
+            fs::create_dir(&run.path).unwrap();
+            fs::write(run.path.join("user"), "keep").unwrap();
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn collision_before_creation_keeps_foreign_path_and_allows_a_fresh_request() {
+    let repo = Repo::new();
+    let fake = Fake::default();
+    let engine = Feature {
+        journal: Occupy(repo.feature(&fake).await.journal),
+        git: Git,
+        threads: &fake,
+    };
+    assert_eq!(
+        engine
+            .start(0, &repo.main, &repo.root, "synthetic request")
+            .await,
+        Err(Error::Collision)
+    );
+    let first = engine.reconcile().await.unwrap();
+    assert_eq!(first.phase, Phase::Collision);
+    assert_eq!(
+        engine.cleanup(first.revision).await.unwrap().phase,
+        Phase::Collision
+    );
+    let next = repo
+        .feature(&fake)
+        .await
+        .start(first.revision, &repo.main, &repo.root, "synthetic request")
+        .await
+        .unwrap();
+    assert_ne!(first.id, next.id);
+    assert_eq!(fs::read(first.path.join("user")).unwrap(), b"keep");
+    assert_eq!(fake.launches.get(), 1);
 }
