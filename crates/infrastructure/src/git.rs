@@ -1,11 +1,12 @@
 //! Local Git CLI worktrees. Never checkout, reset or clean the source repository.
 use axiom_engine::feature::{Error, Location, Phase, Run, Worktrees};
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
-use tokio::{fs, process::Command, time::timeout};
+use tokio::{fs, io::AsyncReadExt, process::Command, time::timeout};
 
 pub struct Git;
 
@@ -23,6 +24,18 @@ async fn exists(path: &Path) -> Result<bool, Error> {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(_) => Err(Error::Git),
+    }
+}
+
+// A dropped Git future must also terminate helpers, including filters. On Unix,
+// KillOnDrop handles the immediate child but does not signal its process group.
+struct GitChild(Box<dyn ChildWrapper>);
+
+impl Drop for GitChild {
+    fn drop(&mut self) {
+        if self.0.id().is_some() {
+            let _ = self.0.start_kill();
+        }
     }
 }
 
@@ -48,19 +61,46 @@ async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
             "core.hooksPath=/dev/null",
             "-c",
             "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
         ])
         .args(args)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let output = timeout(Duration::from_secs(60), command.output())
-        .await
-        .map_err(|_| Error::Uncertain)?
-        .map_err(|_| Error::Git)?;
-    if !output.status.success() {
-        return Err(Error::Git);
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut command = CommandWrap::from(command);
+    command.wrap(KillOnDrop);
+    #[cfg(unix)]
+    command.wrap(process_wrap::tokio::ProcessGroup::leader());
+    #[cfg(windows)]
+    command
+        .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
+        .wrap(process_wrap::tokio::JobObject);
+
+    let mut child = GitChild(command.spawn().map_err(|_| Error::Git)?);
+    let stdout = child.0.stdout().take().ok_or(Error::Git)?;
+    let result = timeout(Duration::from_secs(60), async {
+        const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        stdout
+            .take(MAX_OUTPUT + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| Error::Git)?;
+        if bytes.len() as u64 > MAX_OUTPUT
+            || !child.0.wait().await.map_err(|_| Error::Git)?.success()
+        {
+            return Err(Error::Git);
+        }
+        Ok(bytes)
+    })
+    .await
+    .unwrap_or(Err(Error::Uncertain));
+    if result.is_err() && child.0.id().is_some() {
+        let _ = child.0.start_kill();
+        let _ = timeout(Duration::from_secs(1), child.0.wait()).await;
     }
-    Ok(output.stdout)
+    result
 }
 
 async fn line(dir: &Path, args: &[&str]) -> Result<String, Error> {
@@ -244,5 +284,46 @@ impl Worktrees for Git {
     async fn removed(&self, run: &Run) -> Result<bool, Error> {
         checkout(&run.repository).await?;
         Ok(!exists(&run.path).await? && !registered(run).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::{advance, pause, resume, sleep};
+
+    #[tokio::test]
+    async fn cancellation_and_timeout_stop_git_helpers() {
+        for cancel in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_owned();
+            fs::write(root.join("helper.py"),
+                "import time; open('started','w').close(); time.sleep(1); open('leaked','w').close()")
+                .await.unwrap();
+            let alias = if cfg!(windows) {
+                "alias.probe=!python helper.py"
+            } else {
+                "alias.probe=!python3 helper.py"
+            };
+            let task = tokio::spawn(async move { git(&root, &["-c", alias, "probe"]).await });
+            timeout(Duration::from_secs(10), async {
+                while !dir.path().join("started").exists() {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("Git helper must start");
+            if cancel {
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
+            } else {
+                pause();
+                advance(Duration::from_secs(61)).await;
+                resume();
+                assert_eq!(task.await.unwrap(), Err(Error::Uncertain));
+            }
+            sleep(Duration::from_millis(1200)).await;
+            assert!(!dir.path().join("leaked").exists());
+        }
     }
 }

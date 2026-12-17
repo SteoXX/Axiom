@@ -1,5 +1,5 @@
 //! One local feature at a time. Each mutating operation has a durable intent.
-use crate::clarification::{self, ProjectId, ThreadId, TurnId, valid_input};
+use crate::clarification::{self, Profile, ProjectId, ThreadId, TurnId, valid_input};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -35,6 +35,7 @@ pub struct Binding {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Run {
     pub id: Uuid,
+    pub profile: Profile,
     pub revision: i64,
     pub repository: PathBuf,
     pub base: String,
@@ -127,6 +128,9 @@ pub trait FeatureThreads {
         std::future::ready(Ok(()))
     }
     fn register(&self, run: &Run) -> impl Future<Output = Result<ProjectId, clarification::Error>>;
+    fn before_launch(&self, _run: &Run) -> impl Future<Output = Result<(), clarification::Error>> {
+        std::future::ready(Ok(()))
+    }
     fn launch(
         &self,
         run: &Run,
@@ -180,6 +184,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         let id = Uuid::new_v4();
         let mut run = Run {
             id,
+            profile: Profile::LocalCodex,
             revision: expected,
             repository: location.repository,
             base: location.base,
@@ -198,6 +203,9 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         self.save(&mut run, Phase::Registering).await?;
         run.project = Some(self.threads.register(&run).await?);
         self.save(&mut run, Phase::Registered).await?;
+        // Reserve dispatch only after every read. A concurrent cancellation
+        // changes the revision, so the launch intent cannot then be appended.
+        self.threads.before_launch(&run).await?;
         self.git.verify(&run).await?;
         self.save(&mut run, Phase::Launching).await?;
         let binding = self.threads.launch(&run, brief).await?;

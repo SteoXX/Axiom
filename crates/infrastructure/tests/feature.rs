@@ -1,5 +1,5 @@
 use axiom_engine::{
-    clarification::{Error as ProviderError, ProjectId, ThreadId, TurnId},
+    clarification::{Error as ProviderError, Profile, ProjectId, ThreadId, TurnId},
     feature::*,
 };
 use axiom_infrastructure::{Git, SqliteJournal};
@@ -70,6 +70,8 @@ impl Repo {
 #[derive(Default)]
 struct Fake {
     fail_preflight: Cell<bool>,
+    fail_before_launch: Cell<bool>,
+    cancel_before_launch: Cell<Option<SqliteJournal>>,
     move_head: Cell<bool>,
     registrations: Cell<usize>,
     launches: Cell<usize>,
@@ -96,13 +98,29 @@ impl FeatureThreads for &Fake {
         assert_eq!(run.phase, Phase::Registering);
         Git.verify(run).await.unwrap();
         self.registrations.set(self.registrations.get() + 1);
-        if self.move_head.get() {
-            git(&run.path, &["commit", "--allow-empty", "-m", "other"]);
-        }
         if self.lose_register.get() {
             return Err(ProviderError::Timeout);
         }
         Ok(project())
+    }
+
+    async fn before_launch(&self, run: &Run) -> Result<(), ProviderError> {
+        assert_eq!(run.phase, Phase::Registered);
+        if self.fail_before_launch.get() {
+            return Err(ProviderError::ProjectAmbiguous);
+        }
+        if self.move_head.get() {
+            git(&run.path, &["commit", "--allow-empty", "-m", "other"]);
+        }
+        if let Some(journal) = self.cancel_before_launch.take() {
+            let other = Feature {
+                journal,
+                git: Git,
+                threads: *self,
+            };
+            other.cancel(run.revision).await.unwrap();
+        }
+        Ok(())
     }
 
     async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, ProviderError> {
@@ -414,5 +432,37 @@ async fn block_preflight_failure_and_changed_head_before_launch() {
         }
         assert_eq!(fake.registrations.get(), usize::from(changed));
         assert_eq!(fake.launches.get(), 0);
+    }
+}
+
+#[tokio::test]
+async fn cancellation_or_failed_checks_after_registration_prevent_dispatch_and_allow_cleanup() {
+    for cancel in [false, true] {
+        let repo = Repo::new();
+        let fake = Fake::default();
+        let engine = repo.feature(&fake).await;
+        if cancel {
+            fake.cancel_before_launch
+                .set(Some(repo.feature(&fake).await.journal));
+        } else {
+            fake.fail_before_launch.set(true);
+        }
+        let result = engine
+            .start(0, &repo.main, &repo.root, "synthetic request")
+            .await;
+        let expected = if cancel {
+            Error::Stale
+        } else {
+            Error::Provider(ProviderError::ProjectAmbiguous)
+        };
+        assert_eq!(result, Err(expected));
+        let current = engine.journal.current().await.unwrap().unwrap();
+        assert_eq!(current.phase, Phase::Registered);
+        assert_eq!(current.profile, Profile::LocalCodex);
+        assert_eq!(current.cancelled, cancel);
+        assert_eq!(fake.registrations.get(), 1);
+        assert_eq!(fake.launches.get(), 0);
+        engine.cleanup(current.revision).await.unwrap();
+        assert!(!current.path.exists());
     }
 }
