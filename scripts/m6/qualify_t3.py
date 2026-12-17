@@ -78,6 +78,13 @@ def read(t3, args, limit=65536):
 def worker(t3):
     home = Path(os.environ["T3CODE_HOME"])
     require(home.is_absolute() and not home.is_symlink() and not home.stat().st_mode & 0o077)
+    settings = home / "userdata/settings.json"
+    if os.path.lexists(settings):
+        migration = (Path(__file__).resolve().parents[2] /
+                     "crates/providers/tests/fixtures/t3-worker-0.1.16.json").read_bytes()
+        require(not settings.parent.is_symlink() and not settings.is_symlink()
+                and settings.is_file() and settings.stat().st_size == len(migration)
+                and settings.read_bytes() == migration)
     receipt = home / "axiom-worker-policy"
     require(receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size <= 1024)
     header, slots, saved = receipt.read_bytes().split(b"\n", 2)

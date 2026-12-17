@@ -94,6 +94,23 @@ esac
         self.assertNotEqual(self.invoke(start()).returncode, 0)
         self.assertFalse((self.root / "launches").read_text())
 
+    def test_customized_profile_never_reserves_a_planning_turn(self):
+        migration = (GATE.parents[2] /
+                     "crates/providers/tests/fixtures/t3-worker-0.1.16.json").read_bytes()
+        settings = self.root / "userdata/settings.json"
+        settings.parent.mkdir()
+        for contents in [b"{}", migration + b" ", b" " + migration[1:]]:
+            settings.write_bytes(contents)
+            self.assertNotEqual(self.invoke(start()).returncode, 0)
+        settings.unlink()
+        settings.symlink_to(self.root / "absent")
+        self.assertNotEqual(self.invoke(start()).returncode, 0)
+        self.assertEqual(self.ledger.read_text(), "axiom-m6-v1\n")
+        self.assertFalse((self.root / "launches").read_text())
+        settings.unlink()
+        settings.write_bytes(migration)
+        self.assertEqual(self.invoke(start()).returncode, 0)
+
     def test_show_requires_matching_model_and_one_configured_effort(self):
         args = ["thread", "show", THREAD, "--messages", "100", "--json"]
         report = {"thread": {"threadId": THREAD, "providerInstanceId": "codex",
