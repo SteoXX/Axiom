@@ -1,0 +1,47 @@
+[
+  {
+    "check": "contract",
+    "candidate": {
+      "backend": "0e3ef3b09578628653fc996a6701b20c47f1992c"
+    },
+    "contract_sha256": {
+      "backend": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+    },
+    "result": "pass"
+  },
+  {
+    "check": "backend",
+    "candidate": {
+      "backend": "2e39f8edc0e9d4c870912b4af65fb3fa82d53650"
+    },
+    "contract_sha256": {
+      "backend": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+    },
+    "contract_source": null,
+    "result": "pass"
+  },
+  {
+    "check": "client",
+    "candidate": {
+      "client": "dadb0eeb9ab44a2c3e943aa6aca205f974b9239a"
+    },
+    "contract_sha256": {
+      "client": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+    },
+    "contract_source": "0e3ef3b09578628653fc996a6701b20c47f1992c",
+    "result": "pass"
+  },
+  {
+    "check": "integrated",
+    "candidate": {
+      "backend": "2e39f8edc0e9d4c870912b4af65fb3fa82d53650",
+      "client": "dadb0eeb9ab44a2c3e943aa6aca205f974b9239a"
+    },
+    "contract_sha256": {
+      "backend": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef",
+      "client": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+    },
+    "contract_source": "0e3ef3b09578628653fc996a6701b20c47f1992c",
+    "result": "pass"
+  }
+]

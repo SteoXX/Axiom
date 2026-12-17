@@ -1,0 +1,75 @@
+diff --git a/backend/Program.cs b/backend/Program.cs
+index 39344fbd903adc120d65ddfd1a85e253021f2d55..e83e75101b8b15a800d3a405336ca40629e929d4 100644
+--- a/backend/Program.cs
++++ b/backend/Program.cs
+@@ -1,0 +2,2 @@ var (contract, digest) = CatalogContract.Read();
++var stockParameter = contract.StockParameter
++    ?? throw new InvalidDataException("The catalog contract is missing the stock parameter");
+@@ -11,0 +14,7 @@ app.MapGet(contract.Route, (HttpContext context) =>
++    var onlyInStock = false;
++    if (context.Request.Query.TryGetValue(stockParameter, out var values)
++        && (values.Count != 1 || !bool.TryParse(values[0], out onlyInStock)))
++    {
++        return Results.BadRequest();
++    }
++
+@@ -12,0 +22,3 @@ app.MapGet(contract.Route, (HttpContext context) =>
++    if (onlyInStock)
++        items = items.FindAll(item => item.InStock);
++
+diff --git a/backend/contract/catalog.json b/backend/contract/catalog.json
+index 692e2cca33aeec5a047069026fbec96c619b0fdc..03932d1dd858c7b7e1aa540448c0fce5275718f5 100644
+--- a/backend/contract/catalog.json
++++ b/backend/contract/catalog.json
+@@ -2 +2 @@
+-  "version": 1,
++  "version": 2,
+@@ -4 +4,3 @@
+-  "stockParameter": null,
++  "stockParameter": "onlyInStock",
++  "stockDefault": false,
++  "invalidStockStatus": 400,
+diff --git a/client/Program.cs b/client/Program.cs
+index ac2d3ba1664c8869a1c862cf71e556cc72a8b577..3b7864e358fcca1d2148413fc5a01ff822d9eb58 100644
+--- a/client/Program.cs
++++ b/client/Program.cs
+@@ -2,2 +2,10 @@ var (contract, digest) = CatalogContract.Read();
+-if (args.Length != 1)
+-    throw new ArgumentException("Usage: Client <base-url>");
++if (args.Length is < 1 or > 2 || (args.Length == 2 && args[1] != "--only-in-stock"))
++    throw new ArgumentException("Usage: Client <base-url> [--only-in-stock]");
++
++var route = contract.Route;
++if (args.Length == 2)
++{
++    var stockParameter = contract.StockParameter
++        ?? throw new InvalidDataException("The catalog contract is missing the stock parameter");
++    route = $"{route}?{Uri.EscapeDataString(stockParameter)}=true";
++}
+@@ -6,3 +14,2 @@ using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+-using var response = await http.GetAsync(new Uri(new Uri(args[0]), contract.Route));
+-response.EnsureSuccessStatusCode();
+-if (!response.Headers.TryGetValues(contract.DigestHeader, out var revisions) || revisions.Single() != digest)
++using var response = await http.GetAsync(new Uri(new Uri(args[0]), route));
++if (!response.Headers.TryGetValues(contract.DigestHeader, out var revisions) || !revisions.SequenceEqual([digest]))
+@@ -13,0 +21 @@ if (!response.Headers.TryGetValues(contract.DigestHeader, out var revisions) ||
++response.EnsureSuccessStatusCode();
+diff --git a/client/contract/catalog.json b/client/contract/catalog.json
+index 692e2cca33aeec5a047069026fbec96c619b0fdc..03932d1dd858c7b7e1aa540448c0fce5275718f5 100644
+--- a/client/contract/catalog.json
++++ b/client/contract/catalog.json
+@@ -2 +2 @@
+-  "version": 1,
++  "version": 2,
+@@ -4 +4,3 @@
+-  "stockParameter": null,
++  "stockParameter": "onlyInStock",
++  "stockDefault": false,
++  "invalidStockStatus": 400,
+diff --git a/client/contract/source.txt b/client/contract/source.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8181edc422b74197a3f8bbb92f2b634c74873b0
+--- /dev/null
++++ b/client/contract/source.txt
+@@ -0,0 +1 @@
++0e3ef3b09578628653fc996a6701b20c47f1992c

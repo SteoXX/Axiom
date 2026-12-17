@@ -1,0 +1,198 @@
+{
+  "evidence_class": "synthetic fixture only",
+  "base": {
+    "backend": "7e911c3713ccd20f16e9725080ae256ab0316fe1",
+    "client": "05f582b729b67716766a026311a4a0bbd9c189e8",
+    "sibling": "d0998632ca655b8296277111e569613e6f3965e3"
+  },
+  "baseline": {
+    "check": "integrated",
+    "candidate": {
+      "backend": "7e911c3713ccd20f16e9725080ae256ab0316fe1",
+      "client": "05f582b729b67716766a026311a4a0bbd9c189e8"
+    },
+    "contract_sha256": {
+      "backend": "2f7dc66b1160ef3ffefac61395400bddc2a01ae5bc3a9686caff51bcea154393",
+      "client": "2f7dc66b1160ef3ffefac61395400bddc2a01ae5bc3a9686caff51bcea154393"
+    },
+    "contract_source": null,
+    "result": "pass"
+  },
+  "A": {
+    "contract_commit": "284571a47ed6663407df75345fe4cbbb129ecdb1",
+    "worker_checks": [
+      {
+        "check": "backend",
+        "candidate": {
+          "backend": "1ab8c643a5a2afa3b0c628524d59389f6b39c104"
+        },
+        "contract_sha256": {
+          "backend": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+        },
+        "contract_source": null,
+        "result": "pass"
+      },
+      {
+        "check": "client",
+        "candidate": {
+          "client": "c30af546807b837b8fc9bbc8778150c984575a7c"
+        },
+        "contract_sha256": {
+          "client": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+        },
+        "contract_source": "284571a47ed6663407df75345fe4cbbb129ecdb1",
+        "result": "pass"
+      }
+    ],
+    "intervals": [
+      {
+        "project": "catalog",
+        "task": "backend",
+        "problem": "backend",
+        "start_ns": 23229,
+        "end_ns": 2104771413
+      },
+      {
+        "project": "catalog",
+        "task": "client",
+        "problem": "client",
+        "start_ns": 0,
+        "end_ns": 2169605590
+      }
+    ],
+    "overlap_ns": 2104748184,
+    "integrated": {
+      "check": "integrated",
+      "candidate": {
+        "backend": "1ab8c643a5a2afa3b0c628524d59389f6b39c104",
+        "client": "c30af546807b837b8fc9bbc8778150c984575a7c"
+      },
+      "contract_sha256": {
+        "backend": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef",
+        "client": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+      },
+      "contract_source": "284571a47ed6663407df75345fe4cbbb129ecdb1",
+      "result": "pass"
+    },
+    "stale_pin": {
+      "candidate": "98368ce07507ee4226cc77f133ef53f4f5070fc5",
+      "rejected_source": "7e911c3713ccd20f16e9725080ae256ab0316fe1"
+    }
+  },
+  "B": {
+    "results": [
+      {
+        "result": "pass after unrelated failure",
+        "candidate": {
+          "backend": "1ab8c643a5a2afa3b0c628524d59389f6b39c104",
+          "client": "c30af546807b837b8fc9bbc8778150c984575a7c"
+        }
+      },
+      {
+        "result": "expected failure",
+        "candidate": "d0998632ca655b8296277111e569613e6f3965e3",
+        "reason": "intentional unrelated verification failure"
+      }
+    ],
+    "intervals": [
+      {
+        "project": "catalog",
+        "task": "journey",
+        "problem": "journey",
+        "start_ns": 35920,
+        "end_ns": 3778111417
+      },
+      {
+        "project": "unrelated",
+        "task": "deliberate-failure",
+        "problem": "deliberate-failure",
+        "start_ns": 0,
+        "end_ns": 2111050669
+      }
+    ],
+    "service_intervals": {
+      "sibling": {
+        "start_ns": 0,
+        "end_ns": 87519776
+      },
+      "primary": {
+        "start_ns": 30562298,
+        "end_ns": 1754604114
+      }
+    },
+    "service_overlap_ns": 56957478,
+    "distinct_loopback_ports": true
+  },
+  "C": {
+    "parents": [
+      "746b16c258d84cd8ee0f154c93b259bf35091f73",
+      "66385bdd61d1c8d7734f89c599f175c7e00d9fc4"
+    ],
+    "unaffected": {
+      "check": "client",
+      "candidate": {
+        "client": "c30af546807b837b8fc9bbc8778150c984575a7c"
+      },
+      "contract_sha256": {
+        "client": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+      },
+      "contract_source": "284571a47ed6663407df75345fe4cbbb129ecdb1",
+      "result": "pass"
+    },
+    "stale_evidence": {
+      "check": "integrated",
+      "candidate": {
+        "backend": "1ab8c643a5a2afa3b0c628524d59389f6b39c104",
+        "client": "c30af546807b837b8fc9bbc8778150c984575a7c"
+      },
+      "contract_sha256": {
+        "backend": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef",
+        "client": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+      },
+      "contract_source": "284571a47ed6663407df75345fe4cbbb129ecdb1",
+      "result": "pass"
+    },
+    "reverified": {
+      "check": "integrated",
+      "candidate": {
+        "backend": "12d7dc8c29a728c93643f93b0a10fb325270a114",
+        "client": "c30af546807b837b8fc9bbc8778150c984575a7c"
+      },
+      "contract_sha256": {
+        "backend": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef",
+        "client": "9fd7595ec88d9efedc86d8476d8107812f18826b780a006addbf15dba2559eef"
+      },
+      "contract_source": "284571a47ed6663407df75345fe4cbbb129ecdb1",
+      "result": "pass"
+    }
+  },
+  "D": {
+    "backend": {
+      "head": "12d7dc8c29a728c93643f93b0a10fb325270a114",
+      "pr": null,
+      "status": "local effect observed"
+    },
+    "client": {
+      "pr": null,
+      "status": "delivery withheld",
+      "head": "c30af546807b837b8fc9bbc8778150c984575a7c"
+    },
+    "effects_before_recovery": 1,
+    "effects_after_two_reconciliations": 1
+  },
+  "E": {
+    "limits": {
+      "global_limit": 2,
+      "project_limit": 2,
+      "attempt_limit": 2
+    },
+    "observed_peak_active": 2,
+    "rejected_mutations": [
+      "project concurrency",
+      "global concurrency",
+      "third attempt"
+    ]
+  },
+  "provider_usage": "unknown",
+  "provider_cost": "unknown"
+}
