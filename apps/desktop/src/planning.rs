@@ -407,6 +407,8 @@ fn Content(
             p {role:"alert",class:"notice","{language.plan_error(&Error::Invalid(problem.clone()))}"}
         } else if g.state==State::Malformed {
             p {role:"alert",class:"notice","{l.malformed}"}
+        } else if g.state==State::ModelRejected {
+            p {role:"alert",class:"notice","{language.problem(clarification::Error::ModelUnavailable)}"}
         } else if matches!(g.state,State::Failed|State::Interrupted){
             p {role:"alert",class:"notice","{l.failed}"}
         } else if g.state==State::Review && let Some(p)=plan && let Some(task)=selected {

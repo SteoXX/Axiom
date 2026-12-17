@@ -33,6 +33,7 @@ pub enum State {
     Launching,
     Running,
     NativePending,
+    ModelRejected,
     Interrupted,
     Failed,
     Malformed,
@@ -136,6 +137,11 @@ pub trait PlanningThreads {
         &self,
         generation: &Generation,
     ) -> impl Future<Output = Result<Binding, ProviderError>>;
+    /// Only a complete listing scoped to the original project may prove absence.
+    fn launch_absent(
+        &self,
+        generation: &Generation,
+    ) -> impl Future<Output = Result<bool, ProviderError>>;
     fn inspect(
         &self,
         generation: &Generation,
@@ -193,8 +199,21 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
         // Reserve the run atomically before any provider mutation. A cancelled
         // future or lost receipt leaves only inspection available.
         self.journal.append(&generation).await?;
-        generation.binding = Some(self.threads.launch(&generation).await?);
-        generation.state = State::Running;
+        match self.threads.launch(&generation).await {
+            Err(ProviderError::ModelUnavailable) => {
+                if !self.threads.launch_absent(&generation).await? {
+                    return Err(ProviderError::Uncertain.into());
+                }
+                generation.state = State::ModelRejected;
+                generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;
+                self.journal.append(&generation).await?;
+                return Err(ProviderError::ModelUnavailable.into());
+            }
+            result => {
+                generation.binding = Some(result?);
+                generation.state = State::Running;
+            }
+        }
         generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;
         self.journal.append(&generation).await?;
         Ok(generation)

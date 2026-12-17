@@ -21,6 +21,7 @@ fn binding() -> Binding {
 struct Fixture {
     launches: Cell<usize>,
     lose_receipt: bool,
+    rejected: Option<Result<bool, ProviderError>>,
     launched: Option<tokio::sync::Notify>,
     observation: Cell<Option<(Binding, Response)>>,
     advance_during_inspection: Option<SqliteJournal>,
@@ -37,10 +38,18 @@ impl PlanningThreads for Fixture {
             notify.notify_one();
             return std::future::pending().await;
         }
+        if self.rejected.is_some() {
+            return Err(ProviderError::ModelUnavailable);
+        }
         if self.lose_receipt {
             return Err(ProviderError::Timeout);
         }
         Ok(binding())
+    }
+
+    async fn launch_absent(&self, _: &Generation) -> Result<bool, ProviderError> {
+        self.rejected
+            .expect("only a model rejection can prompt a lookup")
     }
 
     async fn inspect(&self, g: &Generation) -> Result<(Binding, Response), ProviderError> {
@@ -51,6 +60,56 @@ impl PlanningThreads for Fixture {
             db.append(&changed).await.unwrap();
         }
         self.observation.take().ok_or(ProviderError::Missing)
+    }
+}
+
+#[tokio::test]
+async fn release_the_only_slot_after_a_proven_model_rejection_but_not_an_uncertain_launch() {
+    use axiom_engine::{
+        catalog::Change,
+        settings::{Limit, Overrides, Scope},
+    };
+    for result in [Ok(true), Ok(false), Err(ProviderError::Timeout)] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let project = db
+            .change_catalog(0, Change::Create("Example".into(), None))
+            .await
+            .unwrap()
+            .projects[0]
+            .id;
+        let mut cap = Overrides::default();
+        cap.limits.insert(Limit::GlobalAgents, 1);
+        db.save_settings(project, 0, Scope::Ceilings, cap)
+            .await
+            .unwrap();
+        let mut planner = Planner {
+            journal: db,
+            threads: Fixture {
+                rejected: Some(result),
+                ..Fixture::default()
+            },
+        };
+        let mut request = input();
+        let original = request.run;
+        let error = planner
+            .start(request.clone(), project, Model::AstraHigh)
+            .await
+            .unwrap_err();
+        let saved = planner.journal.generation(original).await.unwrap().unwrap();
+        assert_eq!(planner.threads.launches.get(), 1);
+        request.run = RunId::new();
+        planner.threads.rejected = None;
+        let next = planner.start(request, project, Model::SolMedium).await;
+        if result == Ok(true) {
+            assert_eq!(error, Error::Provider(ProviderError::ModelUnavailable));
+            assert_eq!(saved.state, State::ModelRejected);
+            assert!(next.is_ok());
+        } else {
+            assert_eq!(saved.state, State::Launching);
+            assert_eq!(next, Err(Error::Limit));
+            assert_eq!(planner.threads.launches.get(), 1);
+        }
     }
 }
 

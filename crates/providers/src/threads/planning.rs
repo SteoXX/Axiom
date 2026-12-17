@@ -145,6 +145,16 @@ impl PlanningThreads for LocalCli {
         Ok(Binding { thread, turn })
     }
 
+    async fn launch_absent(&self, g: &Generation) -> Result<bool, Error> {
+        super::exclude_path(&self.0, g.t3_project).await?;
+        let title = g.thread_title();
+        Ok(!self
+            .list(g.t3_project)
+            .await?
+            .iter()
+            .any(|entry| entry.title == title))
+    }
+
     async fn inspect(&self, g: &Generation) -> Result<(Binding, Response), Error> {
         let thread = if let Some(binding) = &g.binding {
             binding.thread
