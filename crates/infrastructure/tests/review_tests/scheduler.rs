@@ -1484,5 +1484,315 @@ async fn v10_upgrade_keeps_the_existing_grant_and_fences_old_capacity_readers() 
         .fetch_one(&mut after)
         .await
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
+}
+
+#[tokio::test]
+async fn v11_upgrade_preserves_unpinned_workers_without_authorizing_another_start() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let g = graph(&p, &project, &request, &["old"]).await;
+    p.journal
+        .enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let grant = p.journal.reserve(&provider()).await.unwrap().unwrap();
+    p.journal.close().await;
+    let options = SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3"));
+    let mut previous = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(
+        "DROP VIEW stale_integration_inputs; DROP VIEW current_integrations;
+         DROP TABLE integration_steps; DROP TABLE schedule_pins; PRAGMA user_version=11",
+    )
+    .execute(&mut previous)
+    .await
+    .unwrap();
+    previous.close().await.unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert!(db.pins(g.input.run).await.unwrap().is_none());
+    assert!(
+        db.integration(grant.lease.operation)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let active = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(active.lease, grant.lease);
+    assert!(!active.may_start());
+    assert_eq!(
+        db.begin_integration(&grant).await,
+        Err(axiom_engine::feature::Error::Stale)
+    );
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.observe(active.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    assert_eq!(view(&db, &g).await.tasks[0].state, TaskState::Succeeded);
+}
+
+mod integration {
+    use super::super::worker::git;
+    use super::*;
+    use axiom_engine::{
+        feature::Error, implementation::Evidence, parallel::Suite, scheduler::Launch,
+    };
+    use axiom_infrastructure::integration::{Phase, Record};
+
+    #[tokio::test]
+    async fn pin_failure_and_transaction_rollback_never_leave_an_unpinned_schedule() {
+        use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let (p, project, request) = setup(dir.path()).await;
+        let db = &p.journal;
+        let g = graph(&p, &project, &request, &["writer"]).await;
+        let enqueue = || db.enqueue_local(RequestId::new(), &g, Default::default(), false);
+        assert_eq!(enqueue().await, Err(ScheduleError::Worker));
+        assert!(
+            db.schedule(g.input.run, &provider())
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let Target::Local(source) = &project.repositories[0].registration.target else {
+            unreachable!()
+        };
+        git(source, &["commit", "--allow-empty", "-m", "base"]);
+        let base = git(source, &["rev-parse", "HEAD"]);
+        let options =
+            SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3"));
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_pins BEFORE INSERT ON schedule_pins
+             BEGIN SELECT RAISE(FAIL, 'test write failure'); END",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(enqueue().await, Err(ScheduleError::Storage));
+        assert!(
+            db.schedule(g.input.run, &provider())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(db.pins(g.input.run).await.unwrap().is_none());
+        sqlx::query("DROP TRIGGER reject_pins")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+
+        enqueue().await.unwrap();
+        git(source, &["commit", "--allow-empty", "-m", "new source"]);
+        assert_eq!(enqueue().await, Err(ScheduleError::Stale));
+        let pins = db.pins(g.input.run).await.unwrap().unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[&project.repositories[0].id].base.as_str(), base);
+    }
+
+    async fn local(dir: &Path) -> (SqliteJournal, Generation) {
+        let (p, project, request) = setup(dir).await;
+        let db = &p.journal;
+        let Target::Local(source) = &project.repositories[0].registration.target else {
+            unreachable!()
+        };
+        git(source, &["commit", "--allow-empty", "-m", "base"]);
+        let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+        let g = p
+            .request(&project, request, Model::SolMedium, settings)
+            .await
+            .unwrap();
+        let tasks = [("a", &[][..]), ("b", &["a"][..]), ("c", &["b"][..])].map(|(name, deps)| {
+            let mut t = task(&g, name, deps);
+            t.role = Role::Verifier;
+            t.scopes[0].write.clear();
+            t.capabilities.retain(|cap| *cap != Capability::Write);
+            t
+        });
+        let g = propose(&p, &g, tasks.into(), &[]).await;
+        db.enqueue_local(RequestId::new(), &g, Default::default(), false)
+            .await
+            .unwrap();
+        (p.journal, g)
+    }
+
+    async fn prepare(db: &SqliteJournal, grant: &Launch, root: &Path) -> Record {
+        let record = db.begin_integration(grant).await.unwrap();
+        let pins = db.pins(grant.generation.input.run).await.unwrap().unwrap();
+        let vector = pins
+            .iter()
+            .map(|(id, pin)| (*id, pin.base.clone()))
+            .collect();
+        let suite =
+            Suite::prepare(root, &pins, vector, &[], grant.task.checks.clone(), None).unwrap();
+        let prepared = Record {
+            phase: Phase::Preparing,
+            suite: Some(suite),
+            ..record.clone()
+        };
+        db.save_integration(&record, &prepared).await.unwrap();
+        prepared
+    }
+
+    fn check(record: &Record) -> Record {
+        Record {
+            phase: Phase::Checking,
+            ..record.clone()
+        }
+    }
+
+    fn receipt(record: &Record) -> Record {
+        let mut next = Record {
+            phase: Phase::Passed,
+            ..record.clone()
+        };
+        let suite = next.suite.as_mut().unwrap();
+        suite.evidence.push(Evidence {
+            directory: suite.copies[&suite.commands[0].repository].check_path(),
+            exit: Some(0),
+            checkout_changed: false,
+            duration_ms: 1,
+            output: String::new(),
+        });
+        next
+    }
+
+    async fn checked(db: &SqliteJournal, root: &Path) -> Record {
+        let grant = db.reserve(&provider()).await.unwrap().unwrap();
+        let prepared = prepare(db, &grant, root).await;
+        let checking = check(&prepared);
+        db.save_integration(&prepared, &checking).await.unwrap();
+        let passed = receipt(&checking);
+        db.save_integration(&checking, &passed).await.unwrap();
+        passed
+    }
+
+    #[tokio::test]
+    async fn no_replay_or_fencing_of_a_check_in_flight_or_an_unsettled_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, g) = local(dir.path()).await;
+        let other = SqliteJournal::open(dir.path()).await.unwrap();
+        let launch = db.reserve(&provider()).await.unwrap().unwrap();
+        let op = launch.lease.operation;
+        let replay = other.active().await.unwrap().pop().unwrap();
+        assert_eq!(other.begin_integration(&replay).await, Err(Error::Stale));
+        let prepared = prepare(&db, &launch, dir.path()).await;
+        assert_eq!(other.begin_integration(&launch).await, Err(Error::Stale));
+        let checking = check(&prepared);
+        let (one, two) = tokio::join!(
+            db.save_integration(&prepared, &checking),
+            other.save_integration(&prepared, &checking)
+        );
+        assert!(matches!(
+            (one, two),
+            (Ok(()), Err(Error::Stale)) | (Err(Error::Stale), Ok(()))
+        ));
+        other.close().await;
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        assert_eq!(db.integration(op).await.unwrap(), Some(checking.clone()));
+        assert!(!db.recover_prelaunch(RequestId::new(), op).await.unwrap());
+        db.control(RequestId::new(), &view(&db, &g).await, Control::Cancel)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.observe(op, Observation::Cancelled).await,
+            Err(ScheduleError::Stale)
+        );
+        assert_eq!(
+            db.save_integration(&checking, &receipt(&checking)).await,
+            Err(Error::Stale)
+        );
+        let failed = Record {
+            phase: Phase::Failed,
+            ..receipt(&checking)
+        };
+        db.save_integration(&checking, &failed).await.unwrap();
+        assert!(!db.recover_prelaunch(RequestId::new(), op).await.unwrap());
+        assert_eq!(db.active().await.unwrap().len(), 1);
+        db.observe(op, Observation::Cancelled).await.unwrap();
+        assert!(db.active().await.unwrap().is_empty());
+        assert_eq!(db.integration(op).await.unwrap(), Some(failed));
+    }
+
+    #[tokio::test]
+    async fn dependency_revocation_blocks_the_next_command_and_preserves_prior_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, g) = local(dir.path()).await;
+        let a = checked(&db, dir.path()).await;
+        db.observe(a.operation, Observation::Succeeded)
+            .await
+            .unwrap();
+        let b = checked(&db, dir.path()).await;
+        db.observe(b.operation, Observation::Succeeded)
+            .await
+            .unwrap();
+        let c = db.reserve(&provider()).await.unwrap().unwrap();
+        let pending = prepare(&db, &c, dir.path()).await;
+        assert_eq!(pending.inputs.len(), 2);
+        let operations: BTreeSet<_> = pending.inputs.values().copied().collect();
+        assert_eq!(operations, [a.operation, b.operation].into());
+        assert!(db.inputs_current(g.input.run, &pending).await.unwrap());
+        let mut forged = check(&pending);
+        forged.inputs.clear();
+        assert!(!db.inputs_current(g.input.run, &forged).await.unwrap());
+        assert_eq!(
+            db.save_integration(&pending, &forged).await,
+            Err(Error::Stale)
+        );
+        let other = SqliteJournal::open(dir.path()).await.unwrap();
+        other
+            .invalidate_worker(g.input.run, a.operation)
+            .await
+            .unwrap();
+        assert!(!db.inputs_current(g.input.run, &pending).await.unwrap());
+        assert_eq!(
+            db.save_integration(&pending, &check(&pending)).await,
+            Err(Error::Stale)
+        );
+        assert!(
+            db.recover_prelaunch(RequestId::new(), pending.operation)
+                .await
+                .unwrap()
+        );
+        assert!(
+            view(&db, &g)
+                .await
+                .tasks
+                .iter()
+                .all(|t| t.state == TaskState::Failed)
+        );
+        assert_eq!(
+            db.integration(pending.operation).await.unwrap(),
+            Some(pending)
+        );
+        assert_eq!(db.integration(b.operation).await.unwrap(), Some(b));
+    }
+
+    #[tokio::test]
+    async fn stale_input_during_final_observation_cannot_restore_an_old_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, g) = local(dir.path()).await;
+        let a = checked(&db, dir.path()).await;
+        db.observe(a.operation, Observation::Succeeded)
+            .await
+            .unwrap();
+        let b = checked(&db, dir.path()).await;
+        assert!(
+            !db.recover_prelaunch(RequestId::new(), b.operation)
+                .await
+                .unwrap()
+        );
+        db.invalidate_worker(g.input.run, a.operation)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.observe(b.operation, Observation::Succeeded).await,
+            Err(ScheduleError::Stale)
+        );
+        assert_eq!(view(&db, &g).await.tasks[1].state, TaskState::Failed);
+        assert!(db.active().await.unwrap().is_empty());
+        assert_eq!(db.integration(b.operation).await.unwrap(), Some(b));
+    }
 }

@@ -37,10 +37,29 @@ impl Requirements {
         }
     }
 
-    fn valid(&self) -> bool {
-        self.resources
+    /// Only canonical keys can name the same exclusive port. A command
+    /// receives at most one explicitly reserved listening port.
+    pub fn port(&self) -> Result<Option<std::num::NonZeroU16>, Error> {
+        let mut port = None;
+        for value in self
+            .resources
             .iter()
-            .all(|r| !r.is_empty() && r.trim() == r && !r.chars().any(char::is_control))
+            .filter_map(|s| s.strip_prefix("port:"))
+        {
+            let number: std::num::NonZeroU16 = value.parse().map_err(|_| Error::Invalid)?;
+            if number.to_string() != value || port.replace(number).is_some() {
+                return Err(Error::Invalid);
+            }
+        }
+        Ok(port)
+    }
+
+    fn valid(&self) -> bool {
+        self.port().is_ok()
+            && self
+                .resources
+                .iter()
+                .all(|r| !r.is_empty() && r.trim() == r && !r.chars().any(char::is_control))
             && !matches!(self.delegation, Delegation::Managed { descendants, depth }
             if depth == 0 || depth > descendants)
     }
@@ -707,5 +726,22 @@ impl Schedule {
             return Ok(Some(launch));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+    #[test]
+    fn port_reservations_cannot_alias_or_ambiguously_select_a_listener() {
+        let mut r = Requirements::default();
+        for bad in ["port:00080", "port:0", "port:+80", "port:65536", "port:"] {
+            r.resources = [bad.into()].into();
+            assert!(!r.valid());
+        }
+        r.resources = ["port:8101".into(), "db:test".into()].into();
+        assert_eq!(r.port().unwrap().unwrap().get(), 8101);
+        r.resources.insert("port:8102".into());
+        assert!(!r.valid());
     }
 }

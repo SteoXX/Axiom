@@ -129,17 +129,40 @@ pub(super) fn local_command(dir: &Path, program: &Path) -> Command {
 }
 
 pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
-    run_git(dir, args, false).await
+    run_git(dir, args, Mode::Normal)
+        .await
+        .map(|(_, bytes)| bytes)
 }
 
 pub(super) async fn isolated_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
-    run_git(dir, args, true).await
+    run_git(dir, args, Mode::Isolated)
+        .await
+        .map(|(_, bytes)| bytes)
 }
 
-async fn run_git(dir: &Path, args: &[&str], isolated: bool) -> Result<Vec<u8>, Error> {
+pub(super) enum Mode {
+    Normal,
+    Isolated,
+    MergeTree,
+    MergeCommit(u64),
+}
+
+pub(super) async fn run_git(
+    dir: &Path,
+    args: &[&str],
+    mode: Mode,
+) -> Result<(bool, Vec<u8>), Error> {
     let program = executable(dir, "git").await.ok_or(Error::Git)?;
     let mut command = local_command(dir, &program);
-    if isolated {
+    if let Mode::MergeCommit(timestamp) = mode {
+        for role in ["AUTHOR", "COMMITTER"] {
+            command
+                .env(format!("GIT_{role}_NAME"), "Axiom")
+                .env(format!("GIT_{role}_EMAIL"), "axiom@example.invalid")
+                .env(format!("GIT_{role}_DATE"), format!("@{timestamp} +0000"));
+        }
+    }
+    if !matches!(mode, Mode::Normal) {
         // No URL rewriting, custom templates or global filters in a check copy.
         command
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -179,12 +202,15 @@ async fn run_git(dir: &Path, args: &[&str], isolated: bool) -> Result<Vec<u8>, E
             .read_to_end(&mut bytes)
             .await
             .map_err(|_| Error::Git)?;
-        if bytes.len() as u64 > MAX_OUTPUT
-            || !child.0.wait().await.map_err(|_| Error::Git)?.success()
-        {
+        if bytes.len() as u64 > MAX_OUTPUT {
             return Err(Error::Git);
         }
-        Ok(bytes)
+        let code = child.0.wait().await.map_err(|_| Error::Git)?.code();
+        match code {
+            Some(0) => Ok((true, bytes)),
+            Some(1) if matches!(mode, Mode::MergeTree) => Ok((false, bytes)),
+            _ => Err(Error::Git),
+        }
     })
     .await
     .unwrap_or(Err(Error::Uncertain));

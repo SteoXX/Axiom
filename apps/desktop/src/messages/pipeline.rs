@@ -97,8 +97,8 @@ impl Language {
             cancel: tr("Request cancellation", "Richiedi annullamento"),
             inspect: tr("Reconcile and continue", "Riconcilia e continua"),
             adapter: tr(
-                "This plan requires an integration adapter.",
-                "Il piano richiede un adattatore di integrazione.",
+                "Each writer needs one writable repository and one registered check. Other tasks can run read-only checks.",
+                "Ogni worker può scrivere in un solo repository ed eseguire un comando registrato. Le altre attività possono eseguire verifiche in sola lettura.",
             ),
             profile: tr(
                 "Check the original worker profile, server receipt, model access and delegation settings.",

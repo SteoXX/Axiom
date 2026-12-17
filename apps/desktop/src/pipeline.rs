@@ -87,7 +87,7 @@ fn worker_error(error: WorkerError) -> Error {
         W::Stale | W::Provider(P::Stale) => Error::Stale,
         W::Provider(P::Unavailable | P::Timeout) => Error::Offline,
         W::Provider(P::ProjectAmbiguous | P::Denied | P::ModelUnavailable) => Error::Profile,
-        W::Provider(P::Limit) => Error::Limit,
+        W::Provider(P::Limit) => Error::Profile,
         _ => Error::Worker,
     }
 }
@@ -113,6 +113,7 @@ pub(crate) struct Snapshot {
     unavailable: Option<Error>,
     pub operation: Option<axiom_engine::scheduler::OperationId>,
     pub worker: Option<Run>,
+    pub integration: Option<axiom_infrastructure::integration::Record>,
 }
 
 async fn open() -> Result<SqliteJournal, Error> {
@@ -178,7 +179,12 @@ pub(crate) fn use_snapshot(
                 Some(op) => db.worker_run(op).await.map_err(worker_error)?,
                 None => None,
             };
+            let integration = match operation {
+                Some(op) => db.integration(op).await.map_err(worker_error)?,
+                None => None,
+            };
             Ok(Snapshot {
+                integration,
                 schedule,
                 operation,
                 unavailable,
@@ -194,6 +200,36 @@ enum Command {
     Inspect(Schedule),
 }
 
+/// Bare resource names serialize all tasks using the name. An explicit
+/// task selector lets the operator allocate different ports to siblings.
+fn resources_for(g: &Generation, text: &str) -> Result<BTreeMap<TaskId, Requirements>, Error> {
+    if !execution::supported(g) {
+        return Err(Error::Invalid);
+    }
+    let mut tasks: BTreeMap<_, _> = g
+        .plan()
+        .ok_or(Error::Invalid)?
+        .tasks
+        .iter()
+        .map(|task| (task.id.clone(), Requirements::default()))
+        .collect();
+    for token in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((id, name)) = token.split_once('=') {
+            let id = TaskId::try_from(id.trim().to_owned()).map_err(|_| Error::Invalid)?;
+            tasks
+                .get_mut(&id)
+                .ok_or(Error::Invalid)?
+                .resources
+                .insert(name.trim().to_owned());
+        } else {
+            for requirement in tasks.values_mut() {
+                requirement.resources.insert(token.to_owned());
+            }
+        }
+    }
+    Ok(tasks)
+}
+
 fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
     let run = match &command {
         Command::Enqueue(g, _) => g.input.run,
@@ -207,18 +243,8 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
             match command {
                 Command::Enqueue(g, resources) => {
                     cli.as_ref().ok_or(Error::Offline)?.pool().await?;
-                    let (task, _) = execution::local_writer(&g).ok_or(Error::Invalid)?;
-                    let requirements = Requirements {
-                        resources: resources
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                            .collect(),
-                        ..Default::default()
-                    };
-                    db.enqueue(request, &g, [(task.id.clone(), requirements)].into(), true)
-                        .await?;
+                    let requirements = resources_for(&g, &resources)?;
+                    db.enqueue_local(request, &g, requirements, true).await?;
                 }
                 Command::Control(s, c) => db.control(request, &s, c).await?,
                 Command::Inspect(snapshot) => {
@@ -397,13 +423,13 @@ pub(crate) fn Controls(
                     }
                 }
             }}
-        }else if execution::local_writer(&g).is_none(){
+        }else if !execution::supported(&g){
             small{ {l.adapter} }
         }else if let Some(problem)=snapshot.unavailable{
             p{class:"notice", {language.schedule_error(problem)} }
         }else{
             div{class:"plan-actions pipeline-bar",
-                label{{l.resources} input{r#type:"text",id:"worker-resources",disabled,value:resources(),oninput:move|e|{consent.set(false);resources.set(e.value())}}}
+                label{{l.resources} input{r#type:"text",id:"worker-resources",placeholder:"B=port:8101, C=port:8102",disabled,value:resources(),oninput:move|e|{consent.set(false);resources.set(e.value())}}}
                 label{class:"plan-check",input{r#type:"checkbox",id:"worker-consent",checked:consent(),disabled,onchange:move|e|consent.set(e.checked())}
                     {l.consent} }
                 button{id:"start-schedule",class:"primary",disabled:disabled||!online||!consent(),onclick:move|_|{
@@ -448,6 +474,7 @@ mod tests {
             (W::Provider(P::Timeout), Error::Offline),
             (W::Provider(P::ProjectAmbiguous), Error::Profile),
             (W::Provider(P::Denied), Error::Profile),
+            (W::Provider(P::Limit), Error::Profile),
             (W::Provider(P::NativeRequest), Error::Worker),
             (W::Uncertain, Error::Worker),
             (W::Git, Error::Worker),

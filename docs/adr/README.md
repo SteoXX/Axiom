@@ -15,5 +15,6 @@
 | [011 · Bind each answer to its original planning snapshot](011-decisions.md) | Proposed |
 | [012 · Review a local planning revision under its original policy](012-plan-review.md) | Proposed |
 | [013 · Admit approved plan tasks in the existing capacity transaction](013-schedule.md) | Proposed |
+| [014 · Pin a Git revision per repository and integrate the exact predecessors](014-integration.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.

@@ -5,7 +5,9 @@ use crate::git::{
 };
 use axiom_engine::{
     feature::{Error, Run, Worktrees},
+    ids::RepositoryId,
     implementation::{Candidate, CandidateOps, CommitId, Evidence, TestCommand},
+    parallel::{Resources, Suite},
 };
 use std::{path::Path, time::Duration};
 use tokio::{
@@ -86,7 +88,7 @@ async fn changes(run: &Run, sha: String) -> Result<Candidate, Error> {
     })
 }
 
-async fn prepare_copy(run: &Run, sha: &str) -> Result<(), Error> {
+pub(super) async fn prepare_copy(run: &Run, sha: &str) -> Result<(), Error> {
     let dir = run.check_path();
     fs::create_dir(&dir)
         .await
@@ -130,7 +132,7 @@ async fn prepare_copy(run: &Run, sha: &str) -> Result<(), Error> {
     validate_copy(run, sha, true).await
 }
 
-async fn validate_copy(run: &Run, sha: &str, pristine: bool) -> Result<(), Error> {
+pub(super) async fn validate_copy(run: &Run, sha: &str, pristine: bool) -> Result<(), Error> {
     let dir = run.check_path();
     let admin = dir.join(".git");
     if canonical(&dir).await? != dir
@@ -259,57 +261,120 @@ impl CandidateOps for Git {
     }
 
     async fn test(&self, run: &Run, command: &TestCommand) -> Result<Evidence, Error> {
-        let current = self.inspect(run).await?;
-        if run
-            .implementation
-            .as_ref()
-            .is_some_and(|task| task.candidate.as_ref() != Some(&current))
-        {
-            return Err(Error::InvalidCandidate);
-        }
-        prepare_copy(run, current.sha.as_str()).await?;
-        let directory = run.check_path();
-        let program = executable(&directory, &command.program)
-            .await
-            .ok_or(Error::TestUnavailable)?;
-        let mut process = local_command(&directory, &program);
-        process.args(&command.args).env_remove("CARGO_TARGET_DIR");
-        let start = Instant::now();
-        let mut child = OwnedChild::spawn(process).map_err(|_| Error::TestUnavailable)?;
-        let stdout = child.0.stdout().take().ok_or(Error::TestUnavailable)?;
-        let stderr = child.0.stderr().take().ok_or(Error::TestUnavailable)?;
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let result = timeout(Duration::from_secs(300), async {
-            tokio::try_join!(capture(stdout, &mut out), capture(stderr, &mut err))?;
-            child.0.wait().await
-        })
-        .await;
-        let exit = match result {
-            Ok(Ok(status)) => status.code(),
-            other => {
-                child.stop().await;
-                if other.is_ok() {
-                    return Err(Error::TestUnavailable);
-                }
-                None
-            }
-        };
-        let duration_ms = start.elapsed().as_millis() as u64;
-        let mut output = render(&out);
-        if !err.is_empty() {
-            if !output.is_empty() && !output.ends_with('\n') {
-                output.push('\n');
-            }
-            output.push_str(&render(&err));
-        }
-        Ok(Evidence {
-            checkout_changed: self.check_copy(run, &current.sha).await.is_err(),
-            directory,
-            exit,
-            duration_ms,
-            output,
-        })
+        test_writer(run, command, None).await
     }
+}
+
+pub(super) async fn test_writer(
+    run: &Run,
+    command: &TestCommand,
+    context: Option<(&Suite, RepositoryId)>,
+) -> Result<Evidence, Error> {
+    let current = Git.inspect(run).await?;
+    if run
+        .implementation
+        .as_ref()
+        .is_some_and(|task| task.candidate.as_ref() != Some(&current))
+    {
+        return Err(Error::InvalidCandidate);
+    }
+    prepare_copy(run, current.sha.as_str()).await?;
+    let resources = Resources::for_run(run, context.and_then(|(suite, _)| suite.resources.port));
+    prepare_output(&resources).await?;
+    check_command(run, &current.sha, command, &resources, context).await
+}
+
+pub(super) async fn prepare_output(resources: &Resources) -> Result<(), Error> {
+    for dir in [resources.output.clone(), resources.output.join("tmp")] {
+        fs::create_dir(&dir).await.map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => Error::Collision,
+            _ => Error::Git,
+        })?;
+        if canonical(&dir).await? != dir {
+            return Err(Error::Unowned);
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn check_command(
+    run: &Run,
+    sha: &CommitId,
+    command: &TestCommand,
+    resources: &Resources,
+    context: Option<(&Suite, RepositoryId)>,
+) -> Result<Evidence, Error> {
+    let directory = run.check_path();
+    let program = executable(&directory, &command.program)
+        .await
+        .ok_or(Error::TestUnavailable)?;
+    let mut process = local_command(&directory, &program);
+    // A check only sees registrations and a fixed port granted for this task.
+    for key in std::env::vars_os().map(|(key, _)| key) {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("AXIOM_REPO_")
+        {
+            process.env_remove(key);
+        }
+    }
+    let tmp = resources.output.join("tmp");
+    process
+        .args(&command.args)
+        .env_remove("AXIOM_TEST_PORT")
+        .env("AXIOM_TEST_DB", resources.output.join("test.sqlite3"))
+        .env("CARGO_TARGET_DIR", resources.output.join("target"))
+        .env("TMPDIR", &tmp)
+        .env("TEMP", &tmp)
+        .env("TMP", &tmp);
+    if let Some(port) = resources.port {
+        process.env("AXIOM_TEST_PORT", port.to_string());
+    }
+    if let Some((suite, own)) = context {
+        for (id, copy) in &suite.copies {
+            let path = if *id == own { run } else { copy };
+            process.env(
+                format!("AXIOM_REPO_{}", id.to_string().replace('-', "_")),
+                path.check_path(),
+            );
+        }
+    }
+    let start = Instant::now();
+    let mut child = OwnedChild::spawn(process).map_err(|_| Error::TestUnavailable)?;
+    let stdout = child.0.stdout().take().ok_or(Error::TestUnavailable)?;
+    let stderr = child.0.stderr().take().ok_or(Error::TestUnavailable)?;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let result = timeout(Duration::from_secs(300), async {
+        tokio::try_join!(capture(stdout, &mut out), capture(stderr, &mut err))?;
+        child.0.wait().await
+    })
+    .await;
+    let exit = match result {
+        Ok(Ok(status)) => status.code(),
+        other => {
+            child.stop().await;
+            if other.is_ok() {
+                return Err(Error::TestUnavailable);
+            }
+            None
+        }
+    };
+    let duration_ms = start.elapsed().as_millis() as u64;
+    let mut output = render(&out);
+    if !err.is_empty() {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str(&render(&err));
+    }
+    Ok(Evidence {
+        checkout_changed: Git.check_copy(run, sha).await.is_err(),
+        directory,
+        exit,
+        duration_ms,
+        output,
+    })
 }
 
 const CAPTURE: usize = 32 * 1024;
