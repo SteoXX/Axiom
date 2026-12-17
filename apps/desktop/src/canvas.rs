@@ -88,6 +88,15 @@ pub(crate) fn launcher(discovery: Report) -> Option<LocalCli> {
     discovery.read().as_ref()?.as_ref().ok()?.1.clone()
 }
 
+// Own in-flight work in the same persistent Canvas scope as its state,
+// even when a nested form or inspector received the initiating event.
+pub(crate) fn spawn_for_tool<T: 'static>(
+    state: Signal<T>,
+    task: impl Future<Output = ()> + 'static,
+) {
+    dioxus_core::Runtime::current().spawn(state.origin_scope(), task);
+}
+
 fn begin(
     mut view: Signal<View>,
     selected: Signal<WorkspaceView>,
@@ -107,7 +116,7 @@ fn begin(
     }
     view.write().busy = true;
     view.write().error = None;
-    spawn(async move {
+    spawn_for_tool(view, async move {
         match journal().await {
             Err(error) => view.set(View {
                 error: Some(error),
@@ -215,6 +224,7 @@ pub fn Canvas(
     let mut targets = use_signal(Targets::default);
     let mut implementation = use_signal(implementation::View::default);
     let implementation_draft = use_signal(implementation::Draft::default);
+    implementation::use_observation(selected, implementation, discovery);
     let mut project = use_signal(String::new);
     let mut brief = use_signal(String::new);
     let mut answer = use_signal(AnswerDraft::default);
@@ -233,11 +243,11 @@ pub fn Canvas(
     let run = data.run.as_ref();
     let phase = run.map(|run| run.phase);
     let current = selected();
-    let locked = data.busy || implementation.read().busy() || catalog.read().busy;
+    // A catalog write may change the selected project. Local tool work
+    // guards its own actions, never navigation or another project's draft.
+    let locked = catalog.read().busy;
     let mut select = move |next: WorkspaceView| {
         if *selected.peek() == next
-            || view.peek().busy
-            || implementation.peek().busy()
             || catalog.peek().busy
             || (next == WorkspaceView::Linked && discovery.peek().is_none())
         {
@@ -420,6 +430,56 @@ pub fn Canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn leaving_a_busy_tool_does_not_cancel_its_task_or_change_the_new_view() {
+        use std::{cell::Cell, rc::Rc};
+
+        #[component]
+        fn Tool(mut selected: Signal<WorkspaceView>, mut state: Signal<View>) -> Element {
+            // Complete the operation only once the initiating panel is gone.
+            let unmounted = use_hook(|| Rc::new(Cell::new(false)));
+            let dropped = unmounted.clone();
+            use_drop(move || dropped.set(true));
+            use_hook(move || {
+                spawn_for_tool(state, async move {
+                    selected.set(WorkspaceView::Request);
+                    while !unmounted.get() {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    state.write().busy = false;
+                });
+            });
+            rsx! { div {} }
+        }
+
+        fn shell(finished: Rc<Cell<bool>>) -> Element {
+            let selected = use_signal(|| WorkspaceView::Implementation);
+            let state = use_signal(|| View {
+                busy: true,
+                ..Default::default()
+            });
+            if selected() == WorkspaceView::Implementation {
+                rsx! { Tool { selected, state } }
+            } else {
+                assert_eq!(selected(), WorkspaceView::Request);
+                finished.set(!state.read().busy);
+                rsx! { div {} }
+            }
+        }
+
+        let finished = Rc::new(Cell::new(false));
+        let mut dom = VirtualDom::new_with_props(shell, finished.clone());
+        dom.rebuild_in_place();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !finished.get() {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            }
+        })
+        .await
+        .expect("the Canvas must retain the in-flight task");
+    }
 
     #[test]
     fn discovery_while_implementing_hydrates_local_once_on_return() {

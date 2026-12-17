@@ -430,7 +430,7 @@ async fn readable_checkout_with_inaccessible_git_metadata_reports_permission() {
     let permissions = fs::metadata(&marker).unwrap().permissions();
     let target = Target::Local(path.clone());
     assert!(checkout_status(&target).await.is_ok());
-    fs::set_permissions(&marker, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o000)).unwrap();
     let denied =
         fs::read_dir(&marker).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
     let status = checkout_status(&target).await;

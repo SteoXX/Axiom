@@ -35,7 +35,7 @@ The left rail switches between Overview, Projects, New Request, Runs, Pipeline, 
 
 ### Project navigation
 
-The current rail exposes Overview, Projects, New request, Runs, History, Inbox and Settings. Use the project picker above these views to switch context. With no projects, Overview offers setup and Inbox can still show unassigned work. With a selection, Inbox opens on that project. Choose **All projects** to see the workspace queue. Local tools keep the separate clarification, implementation and linked-environment workflows available with their original targets.
+The current rail exposes Overview, Projects, New request, Runs, History, Inbox and Settings. Use the project picker above these views to switch context. With no projects, Overview offers setup and Inbox can still show unassigned work. With a selection, Inbox opens on that project. Choose **All projects** to see the workspace queue. Local tools keep the separate clarification, implementation and linked-environment workflows available with their original targets. An in-flight local operation stays with the original tool while the user visits another project. Returning to the tool shows that operation without launching a second one.
 
 Overview shows recorded decisions, active and waiting runs, recent draft deliveries and repository registrations. Refresh rereads the local journal. Runs pairs a keyboard-accessible task list with a right-hand inspector that moves below the list at compact widths. Proposed tasks remain labeled until execution is available. The project, run and task IDs together identify the selection.
 

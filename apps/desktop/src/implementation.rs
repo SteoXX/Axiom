@@ -1,7 +1,7 @@
 mod delivery;
 
 use crate::{
-    canvas::{WorkspaceView, launcher},
+    canvas::{WorkspaceView, launcher, spawn_for_tool},
     discovery::{DiscoveryPanel, Report},
     messages::Language,
     profile_path,
@@ -106,8 +106,12 @@ impl View {
     }
 
     pub(crate) fn require_observation(&mut self) {
-        self.loaded = false;
-        self.error = None;
+        // Returning to a running operation must not invalidate its observation
+        // or consume an approval queued during inspection.
+        if !self.busy() {
+            self.loaded = false;
+            self.error = None;
+        }
     }
 
     fn can_start(&self) -> bool {
@@ -166,14 +170,15 @@ impl View {
         self.loaded = true;
     }
 
-    fn should_poll(&self, online: bool) -> bool {
-        self.run.as_ref().is_some_and(|run| {
-            (online && (needs_t3_observation(run) || self.auto_verification_due(run)))
-                || run
-                    .implementation
-                    .as_ref()
-                    .is_some_and(|task| matches!(task.stage, Stage::Passed | Stage::Committed))
-        })
+    fn should_poll(&self, online: bool, visible: bool) -> bool {
+        !self.busy()
+            && self.run.as_ref().is_some_and(|run| {
+                (online && (needs_t3_observation(run) || self.auto_verification_due(run)))
+                    || (visible
+                        && run.implementation.as_ref().is_some_and(|task| {
+                            matches!(task.stage, Stage::Passed | Stage::Committed)
+                        }))
+            })
     }
 
     fn take_auto_verification(&mut self, run: &Run) -> bool {
@@ -217,15 +222,15 @@ fn verification_unconfirmed(run: &Run) -> bool {
         .is_some_and(|task| matches!(task.stage, Stage::Committing | Stage::Testing))
 }
 
-fn begin(
-    selected: Signal<WorkspaceView>,
-    mut state: Signal<View>,
-    discovery: Report,
-    action: Action,
-) {
-    if *selected.peek() != WorkspaceView::Implementation {
-        return;
+fn begin(selected: Signal<WorkspaceView>, state: Signal<View>, discovery: Report, action: Action) {
+    if *selected.peek() == WorkspaceView::Implementation {
+        dispatch(state, discovery, action);
     }
+}
+
+// User events must come from the visible tool. Already accepted work and
+// observations of its original turn are independent of the displayed view.
+fn dispatch(mut state: Signal<View>, discovery: Report, action: Action) {
     let cli = launcher(discovery);
     {
         let current = state.peek();
@@ -255,7 +260,7 @@ fn begin(
             current.delivery_error = None;
         }
     }
-    spawn(async move {
+    spawn_for_tool(state, async move {
         if let Err(error) = drive(state, cli, action).await {
             let mut current = state.write();
             current.loaded = false;
@@ -270,7 +275,7 @@ fn begin(
                 .filter(|_| current.error.is_none())
         };
         if let Some(next) = next {
-            begin(selected, state, discovery, next);
+            dispatch(state, discovery, next);
         }
     });
 }
@@ -384,6 +389,27 @@ async fn execute(
     Ok(Some(run))
 }
 
+// Keep observing an active or cancelled local turn after leaving the tool.
+// Idle verification evidence needs periodic checkout checks only while visible.
+pub(crate) fn use_observation(
+    selected: Signal<WorkspaceView>,
+    state: Signal<View>,
+    discovery: Report,
+) {
+    use_future(move || async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let poll = state.peek().should_poll(
+                launcher(discovery).is_some(),
+                *selected.peek() == WorkspaceView::Implementation,
+            );
+            if poll {
+                dispatch(state, discovery, Action::Inspect);
+            }
+        }
+    });
+}
+
 #[component]
 pub(crate) fn ImplementationPanel(
     language: Language,
@@ -392,15 +418,7 @@ pub(crate) fn ImplementationPanel(
     state: Signal<View>,
     draft: Signal<Draft>,
 ) -> Element {
-    use_future(move || async move {
-        begin(selected, state, discovery, Action::Inspect);
-        loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            if state.peek().should_poll(launcher(discovery).is_some()) {
-                begin(selected, state, discovery, Action::Inspect);
-            }
-        }
-    });
+    use_effect(move || begin(selected, state, discovery, Action::Inspect));
     let current = state.read();
     let online = launcher(discovery).is_some();
     let run = current.run.as_ref();
@@ -847,12 +865,12 @@ mod tests {
         let mut view = View::default();
         view.observe(Some(run.clone()));
         assert!(view.can_verify());
-        assert!(!view.should_poll(true));
+        assert!(!view.should_poll(true, true));
         assert!(!view.take_auto_verification(&run));
 
         view.auto_verify = Some(run.path.clone());
-        assert!(view.should_poll(true));
-        assert!(!view.should_poll(false));
+        assert!(view.should_poll(true, true));
+        assert!(!view.should_poll(false, true));
         assert!(view.take_auto_verification(&run));
         assert!(!view.take_auto_verification(&run));
     }
@@ -862,11 +880,32 @@ mod tests {
         let mut view = View::default();
         view.observe(Some(finished_run(task(Stage::Passed, Some(0)))));
         assert_eq!(status(Language::English, &view).2, "verified");
-        assert!(view.should_poll(false));
+        assert!(view.should_poll(false, true));
         view.error = Some(Error::Storage);
         assert_eq!(status(Language::English, &view).2, "warning");
         view.require_observation();
         assert_eq!(status(Language::English, &view).2, "warning");
+    }
+
+    #[test]
+    fn switching_away_preserves_an_active_turn_without_duplicate_inspection() {
+        let mut run = finished_run(task(Stage::Worker, None));
+        run.binding.as_mut().unwrap().status = AgentStatus::Running;
+        let mut view = View::default();
+        view.observe(Some(run));
+        view.activity = Some(Activity::Inspecting);
+        view.require_observation();
+        assert!(!view.should_poll(true, true));
+        assert!(!view.should_poll(true, false));
+        assert!(!view.can_start());
+        view.activity = None;
+        assert!(view.should_poll(true, false));
+        assert!(view.cancellation() == Some(Cancellation::ActiveThread));
+        view.run.as_mut().unwrap().cancelled = true;
+        assert!(view.should_poll(true, false));
+        view.observe(Some(finished_run(task(Stage::Passed, Some(0)))));
+        assert!(!view.should_poll(true, false));
+        assert!(view.should_poll(true, true));
     }
 
     #[test]
@@ -883,7 +922,7 @@ mod tests {
         run.cancelled = true;
         view.observe(Some(run.clone()));
         assert!(view.cancellation().is_none());
-        assert!(view.should_poll(true));
+        assert!(view.should_poll(true, true));
         assert!(!view.can_start());
         assert_eq!(
             status(Language::English, &view).1,
@@ -894,7 +933,7 @@ mod tests {
 
         run.binding.as_mut().unwrap().status = AgentStatus::Completed;
         view.observe(Some(run.clone()));
-        assert!(!view.should_poll(true));
+        assert!(!view.should_poll(true, true));
         assert!(!view.take_auto_verification(&run));
         assert!(view.can_start());
     }
