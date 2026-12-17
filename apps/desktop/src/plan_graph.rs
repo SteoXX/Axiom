@@ -113,12 +113,12 @@ pub(crate) fn PlanGraph(
 ) -> Element {
     let labels = language.graph();
     let mut width = use_signal(|| 0.0);
-    let mut prefer_list = use_signal(|| false);
+    let mut prefer_list = use_signal(|| None);
     let mut zoom = use_signal(|| None::<f64>);
     let mut buttons = use_signal(BTreeMap::<TaskId, Rc<MountedData>>::new);
     let grid = layout(&tasks);
     let compact = width() < 460.0;
-    let list = compact || prefer_list() || grid.is_none();
+    let list = compact || prefer_list().unwrap_or(width() < 660.0) || grid.is_none();
     let valid = grid.is_some();
     let grid = grid.unwrap_or_else(|| Layout {
         order: (0..tasks.len()).collect(),
@@ -130,8 +130,10 @@ pub(crate) fn PlanGraph(
             .min(540. / grid.height.max(1) as f64)
             .clamp(0.65, 1.0)
     });
+    // Explicitly reset every inline measurement. WebKit retains previous
+    // CSS properties when a reused node receives an empty style from Dioxus.
     let frame = if list {
-        String::new()
+        "width:auto;height:auto".to_owned()
     } else {
         format!(
             "width:{}px;height:{}px",
@@ -140,7 +142,7 @@ pub(crate) fn PlanGraph(
         )
     };
     let style = if list {
-        String::new()
+        "width:auto;height:auto;transform:none".to_owned()
     } else {
         format!(
             "width:{}px;height:{}px;transform:scale({scale})",
@@ -155,8 +157,8 @@ pub(crate) fn PlanGraph(
         },
             div {class:"map-tools",
                 if !compact && valid {
-                    button {aria_pressed:!list,onclick:move |_|prefer_list.set(false),"{labels.graph}"}
-                    button {aria_pressed:list,onclick:move |_|prefer_list.set(true),"{labels.list}"}
+                    button {aria_pressed:!list,onclick:move |_|prefer_list.set(Some(false)),"{labels.graph}"}
+                    button {aria_pressed:list,onclick:move |_|prefer_list.set(Some(true)),"{labels.list}"}
                 } else { strong {"{labels.list}"} }
                 if !list {
                     button {aria_label:labels.zoom_out,disabled:scale<=0.65,onclick:move |_|zoom.set(Some((scale-0.1).max(0.65))),"−"}
@@ -183,7 +185,7 @@ pub(crate) fn PlanGraph(
                                 let ids=ids.clone();
                                 let active=selected.as_ref()==Some(&id);
                                 let (x,y)=grid.positions[i];
-                                let placement=if list {String::new()} else {format!("top:{y}px;left:{x}px;width:{WIDTH}px;height:{HEIGHT}px")};
+                                let placement=if list {"top:auto;left:auto;width:auto;height:auto".to_owned()} else {format!("top:{y}px;left:{x}px;width:{WIDTH}px;height:{HEIGHT}px")};
                                 let parents=if task.dependencies.is_empty() {labels.first.to_string()} else {
                                     format!("{} {}",labels.after,task.dependencies.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))
                                 };
