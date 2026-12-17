@@ -75,6 +75,34 @@ def read(t3, args, limit=65536):
         return output
 
 
+def controls(help_text, command):
+    lines = help_text.splitlines()
+    usage = f"t3 thread {command} [flags]".encode()
+    require(any(line.strip() == usage or line.lstrip().startswith(usage + b" ") for line in lines))
+    names = set()
+    for line in lines[lines.index(b"FLAGS") + 1:]:
+        if not line.startswith(b" "):
+            break
+        if line.startswith(b"  --"):
+            names.add(line.split()[0])
+    return names
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result)
+        result[key] = value
+    return result
+
+
+def selection(t3, thread):
+    data = read(t3, ["thread", "configure", thread, "--json"])
+    selected = json.loads(data, object_pairs_hook=unique_object)
+    require(selected["instanceId"] == "codex" and selected["model"] == MODEL)
+    return data, [o["value"] for o in selected["options"] if o["id"] == "reasoningEffort"]
+
+
 def worker(t3):
     home = Path(os.environ["T3CODE_HOME"])
     require(home.is_absolute() and not home.is_symlink() and not home.stat().st_mode & 0o077)
@@ -99,23 +127,20 @@ def worker(t3):
         "list": {b"--project", b"--json"},
     }.items():
         help_text = read(t3, ["thread", command, "--help"])
-        advertised = {line.split()[0] for line in help_text.splitlines()
-                      if line.lstrip().startswith(b"--")}
-        require(flags <= advertised)
+        require(flags <= controls(help_text, command))
     require(b"The running server (pid " in saved and b", started " in saved
             and read(t3, ["policy", "show"]).strip() == saved.strip())
 
 
 def show(t3, args):
     data = read(t3, args, 512 * 1024)
-    thread = json.loads(data)["thread"]
+    thread = json.loads(data, object_pairs_hook=unique_object)["thread"]
     require(thread["threadId"] == args[2] and thread["providerInstanceId"] == "codex"
             and thread["model"] == MODEL)
     effort = EFFORT[route(thread["title"])]
     # No model flags. This reads the selection without changing the thread.
-    selected = json.loads(read(t3, ["thread", "configure", args[2], "--json"]))
-    require(selected["instanceId"] == "codex" and selected["model"] == MODEL
-            and [o["value"] for o in selected["options"] if o["id"] == "reasoningEffort"] == [effort])
+    _, efforts = selection(t3, args[2])
+    require(efforts == [effort])
     sys.stdout.buffer.write(data)
 
 
@@ -139,6 +164,9 @@ def main(args):
             return show(t3, args)
         case ["thread", "configure", thread, "--json"]:
             require(re.fullmatch(rf"(mcp:)?{UUID}", thread))
+            data, efforts = selection(t3, thread)
+            require(len(efforts) == 1 and efforts[0] in EFFORT.values())
+            return sys.stdout.buffer.write(data)
         case ["thread", "list", "--project", project, "--json"]:
             require(re.fullmatch(rf"(\./)?{UUID}", project))
         case ["project", "add", checkout, "--title", title]:
@@ -157,5 +185,5 @@ def main(args):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (OSError, KeyError, ValueError, TypeError):
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
         sys.exit("M6 qualification unavailable. Check the original operation before continuing.")

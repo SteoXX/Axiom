@@ -37,7 +37,14 @@ case "$1" in
     thread)
         if [ "$3" = --help ]; then
             [ "$2" != "${MISSING:-none}" ] || exit 1
-            printf '%s\\n' --json --provider --model --option --title --messages --project
+            echo "  t3 thread $2 [flags]"
+            echo FLAGS
+            printf '  %s\\n' --provider --model --option --title --messages --project
+            if [ "$2" = "${WRAPPED:-none}" ]; then
+                echo '             --json is unavailable for configure'
+                echo 'GLOBAL FLAGS'
+            fi
+            echo '  --json  Print JSON'
             exit 0
         fi
         case "$2" in
@@ -108,6 +115,13 @@ esac
         self.assertEqual(self.ledger.read_text(), "axiom-m6-v1\n")
         self.assertFalse((self.root / "launches").read_text())
 
+    def test_description_and_global_flags_cannot_advertise_json(self):
+        self.env["WRAPPED"] = "configure"
+        for role, effort in [("plan", "high"), ("feature", "medium"), ("review", "medium")]:
+            self.assertNotEqual(self.invoke(start(role, effort)).returncode, 0)
+        self.assertEqual(self.ledger.read_text(), "axiom-m6-v1\n")
+        self.assertFalse((self.root / "launches").read_text())
+
     def test_customized_profile_never_reserves_a_planning_turn(self):
         migration = (GATE.parents[2] /
                      "crates/providers/tests/fixtures/t3-worker-0.1.16.json").read_bytes()
@@ -135,6 +149,11 @@ esac
         path = self.root / "selection"
         path.write_text(json.dumps(selection))
         self.assertEqual(json.loads(self.invoke(args).stdout), report)
+        path.write_text(json.dumps(selection).replace('"value":', '"value":"high","value":'))
+        for command in [args, ["thread", "configure", THREAD, "--json"]]:
+            result = self.invoke(command)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
         for override in [{"instanceId": "other"}, {"model": "gpt-6.3-astra"}, {"options": []},
                          {"options": [{"id": "reasoningEffort", "value": "high"}]}]:
             path.write_text(json.dumps(selection | override))
