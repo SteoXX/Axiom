@@ -22,9 +22,13 @@ use axiom_providers::WorkerCli;
 use dioxus::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::Duration,
 };
-use tokio::task::JoinSet;
+use tokio::{
+    sync::Notify,
+    task::{Id, JoinSet},
+};
 
 #[derive(Default)]
 pub(crate) struct Driver {
@@ -33,6 +37,7 @@ pub(crate) struct Driver {
     // and all durable ownership remain in SQLite.
     starting: BTreeSet<OperationId>,
     wake: Option<RunId>,
+    admissions: Arc<Notify>,
     revision: usize,
     command_failures: BTreeMap<RunId, Error>,
     worker_failures: BTreeMap<(RunId, OperationId), Error>,
@@ -269,6 +274,7 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
         };
         if driver.peek().working {
             driver.write().wake = Some(run);
+            driver.peek().admissions.notify_one();
             return;
         }
         driver.write().working = true;
@@ -287,6 +293,27 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
     });
 }
 
+type Outcome = Result<Observation, Error>;
+
+#[derive(Default)]
+struct Batch {
+    jobs: JoinSet<Outcome>,
+    owners: BTreeMap<Id, (RunId, OperationId)>,
+}
+
+impl Batch {
+    // A long independent check can still be running when another project
+    // becomes ready. Dropping the wait for a join leaves all jobs owned.
+    async fn next(&mut self, admissions: &Notify) -> Option<(Id, Outcome)> {
+        tokio::select! {
+            _ = admissions.notified() => None,
+            joined = self.jobs.join_next_with_id() => joined.map(|result| {
+                result.unwrap_or_else(|error| (error.id(), Err(Error::Worker)))
+            }),
+        }
+    }
+}
+
 async fn coordinate(
     db: &SqliteJournal,
     cli: &WorkerCli,
@@ -295,67 +322,82 @@ async fn coordinate(
     let root = worktree_root(&profile_path().ok_or(Error::Storage)?)
         .await
         .map_err(|_| Error::Storage)?;
-    let mut delay = 3;
-    loop {
-        let mut jobs = JoinSet::new();
-        // One scan can serve several projects. Keep ownership outside each
-        // spawned job so even a failed join reports to the original run.
-        let mut owners = BTreeMap::new();
-        let mut queue = |launch: Launch, fresh: bool| {
-            let (db, cli, root) = (db.clone(), cli.clone(), root.clone());
-            let owner = (launch.generation.input.run, launch.lease.operation);
-            let handle = jobs.spawn(async move {
-                let step = if fresh {
-                    Step::Start(&root)
-                } else {
-                    Step::Inspect
-                };
-                worker::drive(&db, &launch, cli, step)
-                    .await
-                    .map_err(worker_error)
-            });
-            owners.insert(handle.id(), owner);
-        };
-        for launch in db.active().await? {
-            queue(launch, false);
-        }
+    let admissions = driver.peek().admissions.clone();
+    let queue = |batch: &mut Batch, launch: Launch, fresh: bool| {
+        let (db, cli, root) = (db.clone(), cli.clone(), root.clone());
+        let owner = (launch.generation.input.run, launch.lease.operation);
+        let handle = batch.jobs.spawn(async move {
+            let step = if fresh {
+                Step::Start(&root)
+            } else {
+                Step::Inspect
+            };
+            worker::drive(&db, &launch, cli, step)
+                .await
+                .map_err(worker_error)
+        });
+        batch.owners.insert(handle.id(), owner);
+    };
+    let admit = async |batch: &mut Batch, mut state: Signal<Driver>| {
         let pool = cli.pool().await.unwrap_or_default();
         while let Some(launch) = db.reserve(&pool).await? {
-            driver.write().starting.insert(launch.lease.operation);
-            queue(launch, true);
+            state.write().starting.insert(launch.lease.operation);
+            queue(batch, launch, true);
+            state.write().revision += 1;
         }
-        if jobs.is_empty() {
-            if !db.waiting_for_capacity(&pool).await? {
+        Ok::<_, Error>(pool)
+    };
+    let mut delay = 3;
+    loop {
+        let mut batch = Batch::default();
+        for launch in db.active().await? {
+            queue(&mut batch, launch, false);
+        }
+        let mut pool = admit(&mut batch, driver).await;
+        if batch.jobs.is_empty() {
+            if !db.waiting_for_capacity(&pool?).await? {
                 return Ok(());
             }
-            // Other clients and earlier workflows also release shared slots.
-            // Back off while waiting without a scheduled worker of our own.
-            tokio::time::sleep(Duration::from_secs(delay)).await;
-            delay = (delay * 2).min(15);
+            tokio::select! {
+                _ = admissions.notified() => delay = 3,
+                _ = tokio::time::sleep(Duration::from_secs(delay)) => delay = (delay * 2).min(15),
+            }
             continue;
         }
         driver.write().revision += 1;
         let mut running = false;
         let mut released = false;
-        while let Some(joined) = jobs.join_next_with_id().await {
-            let (id, result) = match joined {
-                Ok(pair) => pair,
-                Err(error) => (error.id(), Err(Error::Worker)),
+        while !batch.jobs.is_empty() {
+            let Some((id, result)) = batch.next(&admissions).await else {
+                // A notification permits another admission scan only. Never
+                // inspect the batch again or drop its jobs on a storage error.
+                if pool.is_ok() {
+                    pool = admit(&mut batch, driver).await;
+                }
+                continue;
             };
-            let (run, op) = owners.remove(&id).ok_or(Error::Worker)?;
+            let (run, op) = batch.owners.remove(&id).ok_or(Error::Worker)?;
             driver.write().worker_result(run, op, result);
             match result {
                 Ok(Observation::Running) => running = true,
                 Ok(Observation::Unknown) | Err(_) => {}
-                Ok(_) => released = true,
+                Ok(_) => {
+                    released = true;
+                    if !batch.jobs.is_empty() && pool.is_ok() {
+                        pool = admit(&mut batch, driver).await;
+                    }
+                }
             }
         }
+        let pool = pool?;
         if !released {
             if !running && !db.waiting_for_capacity(&pool).await? {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_secs(delay)).await;
-            delay = (delay + 1).min(10);
+            tokio::select! {
+                _ = admissions.notified() => delay = 3,
+                _ = tokio::time::sleep(Duration::from_secs(delay)) => delay = (delay + 1).min(10),
+            }
         } else {
             delay = 3;
         }
@@ -447,6 +489,27 @@ pub(crate) fn Controls(
 mod tests {
     use super::*;
     use axiom_engine::scheduler::Lease;
+
+    #[tokio::test]
+    async fn another_project_can_wake_the_batch_before_a_long_check_finishes() {
+        let mut batch = Batch::default();
+        let admissions = Notify::new();
+        let (finish, pending) = tokio::sync::oneshot::channel();
+        let catalog = batch.jobs.spawn(async { pending.await.unwrap() }).id();
+        admissions.notify_one();
+        assert_eq!(batch.next(&admissions).await, None);
+        let sibling = batch.jobs.spawn(async { Ok(Observation::Failed) }).id();
+        assert_eq!(
+            batch.next(&admissions).await,
+            Some((sibling, Ok(Observation::Failed)))
+        );
+        finish.send(Ok(Observation::Succeeded)).unwrap();
+        assert_eq!(
+            batch.next(&admissions).await,
+            Some((catalog, Ok(Observation::Succeeded)))
+        );
+        assert!(batch.jobs.is_empty());
+    }
 
     #[test]
     fn checks_only_consent_never_requests_a_model() {

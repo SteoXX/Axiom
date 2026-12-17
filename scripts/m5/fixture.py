@@ -67,7 +67,10 @@ def revision(repo, ref="HEAD"):
 
 
 def clean_revision(repo):
-    require(not git(repo, "status", "--porcelain", "--untracked-files=all").stdout,
+    files = git(repo, "ls-files", "-v", "-z").stdout.split(b"\0")
+    require(all(item.startswith(b"H ") for item in files if item),
+            "The fixture cannot verify hidden index entries")
+    require(not git(repo, "status", "--porcelain", "--untracked-files=all", "--ignored").stdout,
             "The fixture check requires a clean committed candidate")
     return revision(repo)
 
@@ -115,6 +118,15 @@ def check_source(client, backend=None, backend_head=None):
                 "The contract provider commit is absent from the backend candidate")
         old_contract = git(backend, "show", f"{raw}:{CATALOG}").stdout
         require(old_contract == contract(2), "The pinned commit does not contain the v2 contract")
+        # A is the contract-only first child of the synthetic v1 root.
+        # A later reintroduction of identical bytes must never replace A.
+        history = git(backend, "rev-list", "--first-parent", "--reverse", backend_head)
+        lineage = history.stdout.decode().splitlines()
+        require(len(lineage) >= 2 and raw == lineage[1],
+                "The client did not pin the original contract commit")
+        require(git(backend, "show", "-s", "--format=%P", raw).stdout.decode().strip() == lineage[0]
+                and git(backend, "diff", "--name-only", lineage[0], raw).stdout.splitlines()
+                == [CATALOG.encode()], "Expected a contract-only first commit")
         parent_contract = git(backend, "show", f"{raw}^:{CATALOG}").stdout
         require(parent_contract == contract(1), "The client did not pin the v1 to v2 contract commit")
     return raw
@@ -265,6 +277,11 @@ def stub_service(digest):
             worker.join(timeout=5)
 
 
+def check_mismatch(failure):
+    require(failure.returncode != 0 and b"different catalog contract" in failure.stderr.lower(),
+            "Client did not report a mismatched runtime contract")
+
+
 def checked(kind, repos, version=2):
     heads = {role: clean_revision(repo) for role, repo in repos.items()}
     digests = {role: check_contract(repo, version) for role, repo in repos.items()}
@@ -283,8 +300,7 @@ def checked(kind, repos, version=2):
                 stub.mismatch = True
                 for filtered in ([False, True] if version == 2 else [False]):
                     failure = client_call(app, url, filtered, check=False)
-                    require(failure.returncode != 0 and failure.stderr.strip(),
-                            "Client did not report a mismatched runtime contract")
+                    check_mismatch(failure)
         else:
             with backend_service(repos["backend"], output / "backend", STOCK) as url:
                 check_backend(url, digests["backend"], version)

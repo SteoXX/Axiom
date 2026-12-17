@@ -571,7 +571,7 @@ async fn failed_project_does_not_cancel_another_projects_original_worker_after_r
         input.run = RunId::new();
         input.repositories[0].repository = repo.id;
         let settings = db.settings(project.id).await.unwrap().effective().unwrap();
-        let g = planner
+        let generation = planner
             .request(
                 current.project(project.id).unwrap(),
                 input,
@@ -581,9 +581,9 @@ async fn failed_project_does_not_cancel_another_projects_original_worker_after_r
             .await
             .unwrap();
         // Identical task IDs, relative paths and checks belong to different projects.
-        let mut writer = task(&g, "backend", &[]);
+        let mut writer = task(&generation, "backend", &[]);
         writer.checks[0].command = BACKEND_CHECK.into();
-        let approved = propose(&planner, &g, vec![writer], &[]).await;
+        let approved = propose(&planner, &generation, vec![writer], &[]).await;
         db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
             .await
             .unwrap();

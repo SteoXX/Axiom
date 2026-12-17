@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import uuid
 
-from fixture import CATALOG, SOURCE, commit, contract, git, init
+from fixture import CATALOG, SOURCE, check_mismatch, check_source, commit, contract, git, init
 from schedule_input import command, sample
 
 
@@ -94,6 +94,35 @@ class FixtureTest(unittest.TestCase):
         result = self.run_check("integrated", self.backend, **{CLIENT_KEY: str(self.client)})
         self.assertEqual(result.returncode, 2)
         self.assertIn("requires a clean committed candidate", result.stderr)
+
+    def test_same_bytes_at_a_later_commit_do_not_replace_the_source_pin(self):
+        for version in (2, 1, 2):
+            (self.backend / CATALOG).write_bytes(contract(version))
+            head = commit(self.backend, f"Use v{version}")
+        (self.client / SOURCE).write_text(head + "\n")
+        commit(self.client, "Pin the later transition")
+        with self.assertRaisesRegex(RuntimeError, "original contract commit"):
+            check_source(self.client, self.backend, head)
+
+    def test_hidden_index_flags_and_ignored_input_block_receipts(self):
+        for flag in ("assume-unchanged", "skip-worktree"):
+            git(self.backend, "update-index", "--" + flag, "Program.cs")
+            source = self.backend / "Program.cs"
+            original = source.read_bytes()
+            source.write_text("hidden edit")
+            result = self.run_check("contract", self.backend)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("hidden index entries", result.stderr)
+            source.write_bytes(original)
+            git(self.backend, "update-index", "--no-" + flag, "Program.cs")
+        (self.backend / "obj").mkdir()
+        (self.backend / "obj" / "hidden").write_text("extra input")
+        self.assertIn("clean committed candidate", self.run_check("contract", self.backend).stderr)
+
+    def test_unrelated_errors_do_not_pass_the_mismatch_check(self):
+        with self.assertRaisesRegex(RuntimeError, "mismatched runtime contract"):
+            check_mismatch(subprocess.CompletedProcess([], 1, stderr=b"connection refused"))
+        check_mismatch(subprocess.CompletedProcess([], 2, stderr=b"Different catalog contract"))
 
     def test_wrappers_reject_dirty_candidates_before_build_or_serve(self):
         for repo in (self.backend, self.client, self.sibling):
