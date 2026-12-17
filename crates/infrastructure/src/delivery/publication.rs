@@ -338,14 +338,9 @@ impl<'a> Publisher<crate::publication::Grant<'a>> for Github {
         let effect = grant.effect();
         let action = prepare(dest, before, effect)?;
         let url = origin(root, dest.target.repository()).await?;
-        dispatch_current(
-            before,
-            async {
-                local(root, dest).await?;
-                grant.recheck().await
-            },
-            self.observe(root, dest),
-            async {
+        local(root, dest).await?;
+        grant
+            .dispatch(self.observe(root, dest), async {
                 match action {
                     Action::Push { lease, refspec } => {
                         git(root, &push_args(&url, &lease, &refspec))
@@ -366,24 +361,7 @@ impl<'a> Publisher<crate::publication::Grant<'a>> for Github {
                     .await
                     .map(|_| ()),
                 }
-            },
-        )
-        .await
+            })
+            .await
     }
-}
-
-// Poll the final read only after the potentially expensive local rebuild.
-// Creation accepts a branch name, so recheck its exact head immediately
-// before polling the write. Only a dispatched write can be uncertain.
-async fn dispatch_current(
-    before: &Remote,
-    rebuild: impl Future<Output = Result<(), Error>>,
-    read: impl Future<Output = Result<Remote, Error>>,
-    write: impl Future<Output = Result<(), Error>>,
-) -> Result<(), Error> {
-    rebuild.await?;
-    if read.await? != *before {
-        return Err(Error::Stale);
-    }
-    write.await.map_err(|_| Error::Uncertain)
 }

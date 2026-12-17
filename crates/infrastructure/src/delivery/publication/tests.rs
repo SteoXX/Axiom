@@ -269,7 +269,7 @@ async fn head_moving_during_local_reconstruction_prevents_the_create_post() {
     for moved in [true, false] {
         let rebuilt = Cell::new(false);
         let posts = Cell::new(0);
-        let result = dispatch_current(
+        let result = crate::publication::dispatch_current(
             &before,
             async {
                 tokio::task::yield_now().await;
@@ -284,6 +284,7 @@ async fn head_moving_during_local_reconstruction_prevents_the_create_post() {
                 }
                 Ok(current)
             },
+            async { Ok(()) },
             async {
                 posts.set(posts.get() + 1);
                 Ok(())

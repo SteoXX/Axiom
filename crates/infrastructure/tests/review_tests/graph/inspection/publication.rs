@@ -29,6 +29,7 @@ struct Forge<'a> {
     simultaneous_reads: Option<tokio::sync::Barrier>,
     effects: RefCell<Vec<Effect>>,
     lose_receipt: bool,
+    revoke_during_read: bool,
     delayed: RefCell<Option<Remote>>,
 }
 
@@ -48,6 +49,7 @@ impl<'a> Forge<'a> {
             simultaneous_reads: None,
             effects: RefCell::new(vec![]),
             lose_receipt: false,
+            revoke_during_read: false,
             delayed: RefCell::new(None),
         }
     }
@@ -73,7 +75,7 @@ impl<'a> Publisher<axiom_infrastructure::publication::Grant<'a>> for Forge<'_> {
         grant: axiom_infrastructure::publication::Grant<'_>,
     ) -> Result<(), Error> {
         let dest = grant.destination();
-        let before = grant.before();
+        let before = grant.before().clone();
         let effect = grant.effect();
         // The intent must already be visible to another writer before dispatch.
         let other = SqliteJournal::open(self.profile).await.unwrap();
@@ -100,44 +102,66 @@ impl<'a> Publisher<axiom_infrastructure::publication::Grant<'a>> for Forge<'_> {
             readback, intent,
             "another window cannot supersede the pending grant"
         );
-        other.close().await;
-
-        assert_eq!(*self.remote.borrow(), *before);
-        self.effects.borrow_mut().push(effect);
-        let mut after = before.clone();
-        match effect {
-            Effect::Push => {
-                assert!(before.branch.is_none());
-                after.branch = Some(dest.head.clone());
-            }
-            Effect::Create => {
-                assert_eq!(before.branch.as_ref(), Some(&dest.head));
-                assert!(before.pull.is_none());
-                assert_eq!(before.ci, Ci::Passed);
-                after.pull = Some(Pull {
-                    number: PR,
-                    head: dest.head.clone(),
-                    state: PullState::Open,
-                });
-                after.rules_pass = true;
-            }
-            Effect::Merge => {
-                assert_eq!(intent.pr, Some(PR));
-                assert!(before.rules_pass);
-                assert_eq!(before.ci, Ci::Passed);
-                let pull = after.pull.as_mut().unwrap();
-                assert_eq!(pull.head, dest.head);
-                pull.state = PullState::Merged;
-                after.base = dest.head.clone();
-                after.branch = None;
-            }
-        }
-        if self.lose_receipt {
-            assert!(self.delayed.replace(Some(after)).is_none());
-            return Err(Error::Uncertain);
-        }
-        self.remote.replace(after);
-        Ok(())
+        grant
+            .dispatch(
+                async {
+                    if self.revoke_during_read && effect == Effect::Merge {
+                        // Simulate a delayed GitHub read. A second window can
+                        // persist a revocation while the adapter is awaiting it.
+                        let project = other.catalog().await.unwrap().projects[0].id;
+                        let mut prefs = other.settings(project).await.unwrap();
+                        assert_eq!(
+                            prefs.project.flags.insert(Flag::AutomaticMerge, false),
+                            Some(true)
+                        );
+                        other
+                            .save_settings(project, prefs.revision, Layer::Project, prefs.project)
+                            .await
+                            .unwrap();
+                    }
+                    other.close().await;
+                    Ok(self.remote.borrow().clone())
+                },
+                async {
+                    assert_eq!(*self.remote.borrow(), before);
+                    self.effects.borrow_mut().push(effect);
+                    let mut after = before.clone();
+                    match effect {
+                        Effect::Push => {
+                            assert!(before.branch.is_none());
+                            after.branch = Some(dest.head.clone());
+                        }
+                        Effect::Create => {
+                            assert_eq!(before.branch.as_ref(), Some(&dest.head));
+                            assert!(before.pull.is_none());
+                            assert_eq!(before.ci, Ci::Passed);
+                            after.pull = Some(Pull {
+                                number: PR,
+                                head: dest.head.clone(),
+                                state: PullState::Open,
+                            });
+                            after.rules_pass = true;
+                        }
+                        Effect::Merge => {
+                            assert_eq!(intent.pr, Some(PR));
+                            assert!(before.rules_pass);
+                            assert_eq!(before.ci, Ci::Passed);
+                            let pull = after.pull.as_mut().unwrap();
+                            assert_eq!(pull.head, dest.head);
+                            pull.state = PullState::Merged;
+                            after.base = dest.head.clone();
+                            after.branch = None;
+                        }
+                    }
+                    if self.lose_receipt {
+                        assert!(self.delayed.replace(Some(after)).is_none());
+                        return Err(Error::Uncertain);
+                    }
+                    self.remote.replace(after);
+                    Ok(())
+                },
+            )
+            .await
     }
 }
 
@@ -508,4 +532,43 @@ async fn two_windows_observing_the_same_branch_can_create_only_one_pr() {
     assert_eq!(opened.pr, Some(PR));
     assert_eq!(db.publications(run).await.unwrap(), [opened]);
     assert_eq!(*forge.effects.borrow(), [Effect::Create]);
+}
+
+#[tokio::test]
+async fn revocation_during_the_final_remote_read_prevents_the_merge_put() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run) = two_repositories(dir.path()).await;
+    let release = db.delivery_candidates(run).await.unwrap().remove(0);
+    assert!(release.auto_merge);
+    let mut forge = Forge::new(dir.path(), &release);
+    forge.revoke_during_read = true;
+    {
+        let mut r = forge.remote.borrow_mut();
+        r.branch = Some(release.head.clone());
+        r.pull = Some(Pull {
+            number: PR,
+            head: release.head.clone(),
+            state: PullState::Open,
+        });
+        r.ci = Ci::Passed;
+        r.rules_pass = true;
+    }
+    let record = db
+        .publish(&release, github(&release), RequestId::new(), None, &forge)
+        .await
+        .unwrap();
+    assert_eq!(record.state, State::Blocked(Block::Stale));
+    assert!(forge.effects.borrow().is_empty());
+    assert_eq!(
+        forge.remote.borrow().pull.as_ref().unwrap().state,
+        PullState::Open
+    );
+    assert!(
+        db.delivery_candidates(run)
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| !r.auto_merge)
+    );
+    assert_eq!(db.publications(run).await.unwrap(), vec![record]);
 }

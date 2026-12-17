@@ -15,15 +15,16 @@ pub struct Grant<'a> {
     root: &'a Path,
     release: &'a Release,
     intent: &'a Publication,
+    candidate: &'a Candidate,
     before: &'a Remote,
     effect: Effect,
 }
 
-impl Grant<'_> {
-    pub fn root(&self) -> &Path {
+impl<'a> Grant<'a> {
+    pub fn root(&self) -> &'a Path {
         self.root
     }
-    pub fn destination(&self) -> &Destination {
+    pub fn destination(&self) -> &'a Destination {
         &self.intent.destination
     }
     pub fn before(&self) -> &Remote {
@@ -33,19 +34,70 @@ impl Grant<'_> {
         self.effect
     }
 
-    pub(crate) async fn recheck(&self) -> Result<(), Error> {
-        self.db.validate_release(self.release).await?;
-        if !self
-            .db
-            .publications(self.release.run)
+    /// Rebuild before reading the remote. After that wait, verify the
+    /// persisted intent and effective authority in one short local snapshot.
+    /// No transaction spans a remote read or write.
+    pub async fn dispatch(
+        self,
+        read: impl Future<Output = Result<Remote, Error>>,
+        write: impl Future<Output = Result<(), Error>>,
+    ) -> Result<(), Error> {
+        dispatch_current(
+            self.before,
+            async {
+                if self.db.validate_release(self.release).await? != *self.candidate {
+                    return Err(Error::Stale);
+                }
+                Ok(())
+            },
+            read,
+            self.confirm(),
+            write,
+        )
+        .await
+    }
+
+    async fn confirm(&self) -> Result<(), Error> {
+        let mut tx = self.db.pool.begin().await.map_err(storage)?;
+        if !journal::list(&mut tx, self.release.run)
             .await?
             .iter()
             .any(|row| row == self.intent)
         {
             return Err(Error::Stale);
         }
-        Ok(())
+        let policy = policy::load(&mut tx, self.candidate).await?;
+        if policy.release(self.candidate, self.release.repository)? != *self.release
+            || decide(
+                &policy.evidence(self.candidate, self.intent.authorized),
+                self.destination(),
+                self.before,
+                self.intent.expected_branch(),
+                self.intent.pr,
+            ) != Decision::Apply(self.effect)
+        {
+            return Err(Error::Stale);
+        }
+        tx.commit().await.map_err(storage)
     }
+}
+
+// Poll the final read only after the potentially expensive local rebuild.
+// Creation accepts a branch name, so recheck its exact head immediately
+// before polling the write. Only a dispatched write can be uncertain.
+pub(crate) async fn dispatch_current(
+    before: &Remote,
+    rebuild: impl Future<Output = Result<(), Error>>,
+    read: impl Future<Output = Result<Remote, Error>>,
+    consent: impl Future<Output = Result<(), Error>>,
+    write: impl Future<Output = Result<(), Error>>,
+) -> Result<(), Error> {
+    rebuild.await?;
+    if read.await? != *before {
+        return Err(Error::Stale);
+    }
+    consent.await?;
+    write.await.map_err(|_| Error::Uncertain)
 }
 
 pub use axiom_engine::delivery::{
@@ -172,6 +224,7 @@ impl SqliteJournal {
                     root: &root,
                     release,
                     intent: &record,
+                    candidate: &candidate,
                     before: &remote,
                     effect,
                 })
