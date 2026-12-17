@@ -165,6 +165,207 @@ impl FeatureThreads for &Threads {
 }
 
 #[tokio::test]
+async fn partial_scope_loss_cannot_free_a_running_writers_files_after_restart() {
+    for target in [linked::Target::Linked(None), linked::Target::Local] {
+        check_restored_scopes(ScopeChange::Narrow(target)).await;
+    }
+}
+
+#[tokio::test]
+async fn empty_scopes_do_not_release_the_catalog_or_the_project() {
+    check_restored_scopes(ScopeChange::Clear).await;
+}
+
+#[tokio::test]
+async fn legacy_grant_holds_the_project_until_the_original_worker_settles() {
+    check_restored_scopes(ScopeChange::Legacy).await;
+}
+
+#[tokio::test]
+async fn changed_scope_before_first_grant_needs_a_new_request() {
+    check_restored_scopes(ScopeChange::BeforeGrant).await;
+    check_restored_scopes(ScopeChange::MissingApproval).await;
+}
+
+enum ScopeChange {
+    BeforeGrant,
+    MissingApproval,
+    Narrow(linked::Target),
+    Clear,
+    Legacy,
+}
+
+async fn check_restored_scopes(change: ScopeChange) {
+    use axiom_engine::scheduler::Blocked;
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let Target::Local(source) = &project.repositories[0].registration.target else {
+        unreachable!()
+    };
+    git(source, &["commit", "--allow-empty", "-m", "base"]);
+    let docs = scheduler::graph(&p, &project, &request, &["docs"]).await;
+    let independent = scheduler::graph(&p, &project, &request, &["assets"]).await;
+    let other = scheduler::project(dir.path(), &p.journal, "Other").await;
+    let healthy = scheduler::graph(&p, &other, &request, &["docs"]).await;
+    let settings = p
+        .journal
+        .settings(project.id)
+        .await
+        .unwrap()
+        .effective()
+        .unwrap();
+    let g = p
+        .request(&project, request, Model::SolMedium, settings)
+        .await
+        .unwrap();
+    let mut work = task(&g, "src", &[]);
+    work.scopes[0].read.push("docs".into());
+    work.scopes[0].write.push("docs".into());
+    let approved = propose(&p, &g, vec![work], &[]).await;
+    let db = p.journal;
+    db.enqueue(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    let threads = Threads::default();
+    let launch = if matches!(
+        change,
+        ScopeChange::BeforeGrant | ScopeChange::MissingApproval
+    ) {
+        None
+    } else {
+        let launch = db.reserve(&provider()).await.unwrap().unwrap();
+        let root = axiom_infrastructure::worktree_root(dir.path())
+            .await
+            .unwrap();
+        assert_eq!(
+            drive(&db, &launch, &threads, Step::Start(&root)).await,
+            Ok(Observation::Running)
+        );
+        for g in [&docs, &independent] {
+            db.enqueue(RequestId::new(), g, Default::default(), false)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            scheduler::view(&db, &independent).await.tasks[0].state,
+            TaskState::Queued(None)
+        );
+        Some(launch)
+    };
+    db.close().await;
+
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    let result = if matches!(change, ScopeChange::Legacy) {
+        sqlx::query(
+            "UPDATE schedules SET state=json_remove(state,'$.approved_scopes')
+             WHERE run_id=? AND sequence=1",
+        )
+        .bind(approved.input.run.to_string())
+    } else {
+        let mut task = approved.plan().unwrap().tasks[0].clone();
+        if matches!(
+            change,
+            ScopeChange::Narrow(_) | ScopeChange::BeforeGrant | ScopeChange::MissingApproval
+        ) {
+            task.scopes[0].read.pop();
+            task.scopes[0].write.pop();
+            if let ScopeChange::Narrow(target) = change {
+                task.target = target;
+            }
+        } else {
+            task.scopes.clear();
+        }
+        sqlx::query(
+            "UPDATE planning SET state=json_set(state,'$.workspace.plan.tasks[0]',json(?))
+                     WHERE run_id=? AND sequence=?",
+        )
+        .bind(serde_json::to_string(&task).unwrap())
+        .bind(approved.input.run.to_string())
+        .bind(approved.sequence)
+    }
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(result.rows_affected(), 1);
+    if matches!(change, ScopeChange::MissingApproval) {
+        sqlx::query(
+            "UPDATE schedules SET state=json_remove(state,'$.approved_scopes')
+             WHERE run_id=? AND sequence=1",
+        )
+        .bind(approved.input.run.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    connection.close().await.unwrap();
+
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let Some(launch) = launch else {
+        let waiting = scheduler::view(&db, &approved).await;
+        assert_eq!(
+            waiting.tasks[0].state,
+            TaskState::Queued(Some(Blocked::InvalidScope))
+        );
+        let offline = db
+            .schedule(approved.input.run, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(offline.tasks[0].state, waiting.tasks[0].state);
+        assert!(db.reserve(&provider()).await.unwrap().is_none());
+        return;
+    };
+    let held = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(held.lease.operation, launch.lease.operation);
+    assert_eq!(held.lease.slots, 1);
+    assert!(!held.may_start());
+    let catalog = db.catalog().await.unwrap();
+    assert!(catalog.busy(project.id));
+    assert!(catalog.active.iter().any(|a| a.run == approved.input.run
+        && a.work == axiom_engine::catalog::Work::Implementation(project.repositories[0].id)));
+    assert_eq!(
+        scheduler::view(&db, &docs).await.tasks[0].state,
+        TaskState::Queued(Some(Blocked::Files))
+    );
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(scheduler::view(&db, &docs).await.tasks[0].attempts, 0);
+    db.enqueue(RequestId::new(), &healthy, Default::default(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.reserve(&provider()).await.unwrap().unwrap().task.project,
+        other.id
+    );
+    let TaskState::Active(lease) = scheduler::view(&db, &approved).await.tasks[0].state else {
+        panic!("lost active lease")
+    };
+    assert_eq!(lease.invalid_scope, !matches!(change, ScopeChange::Legacy));
+    let inspected = drive(&db, &held, &threads, Step::Inspect).await;
+    if !matches!(change, ScopeChange::Legacy) {
+        assert_eq!(inspected, Err(feature::Error::Stale));
+        assert!(db.reserve(&provider()).await.unwrap().is_none());
+    } else {
+        assert_eq!(inspected, Ok(Observation::Running));
+        threads.status.set(AgentStatus::Failed);
+        assert_eq!(
+            drive(&db, &held, &threads, Step::Inspect).await,
+            Ok(Observation::Failed)
+        );
+        assert_eq!(
+            db.reserve(&provider()).await.unwrap().unwrap().task.project,
+            project.id
+        );
+    }
+    assert_eq!(threads.launches.get(), 1);
+}
+
+#[tokio::test]
 async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commit() {
     let dir = tempfile::tempdir().unwrap();
     let (db, launch, root) = admitted(dir.path()).await;

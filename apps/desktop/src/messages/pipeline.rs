@@ -12,6 +12,10 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
             ),
             Blocked::Paused => tr("Paused", "In pausa"),
             Blocked::Dependency => tr("Waiting for dependencies", "In attesa di dipendenze"),
+            Blocked::InvalidScope => tr(
+                "Cannot verify scope. Submit a new request.",
+                "Ambito non verificabile. Invia una nuova richiesta.",
+            ),
             Blocked::Permission => tr("Permission required", "Servono permessi"),
             Blocked::PaidUsage => tr("Billing blocked", "Spesa bloccata"),
             Blocked::Capability => tr("Missing capability", "Funzione mancante"),
@@ -28,6 +32,10 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
             Blocked::Global => tr("Global limit", "Limite globale"),
             Blocked::Provider => tr("Provider limit", "Limite del provider"),
         },
+        TaskState::Active(a) if a.invalid_scope => tr(
+            "Scope changed. Reservation held. Inspect the recorded operation and any T3 turn before manual recovery.",
+            "Ambito modificato. Prenotazione mantenuta. Controlla l’operazione registrata e l’eventuale turno T3 prima del recupero manuale.",
+        ),
         TaskState::Active(a) if a.unknown => tr("Outcome unknown", "Esito incerto"),
         TaskState::Active(a) if a.cancel_requested => tr("Stop requested", "Arresto richiesto"),
         TaskState::Active(_) => tr("Running", "In esecuzione"),
@@ -132,5 +140,28 @@ impl Language {
             prerequisites: tr("Integrated dependencies", "Dipendenze integrate"),
             history: tr("Previous evidence", "Esito precedente"),
         }
+    }
+}
+
+#[test]
+fn changed_scope_requires_a_new_request_in_both_languages() {
+    let state = TaskState::Queued(Some(Blocked::InvalidScope));
+    assert!(label(Language::English, state).contains("new request"));
+    assert!(label(Language::Italian, state).contains("nuova richiesta"));
+}
+
+#[test]
+fn active_scope_mismatch_explains_manual_recovery() {
+    let state = TaskState::Active(axiom_engine::scheduler::Lease {
+        operation: axiom_engine::ids::OperationId::new(),
+        slots: 1,
+        cancel_requested: false,
+        unknown: false,
+        provider_capacity: 1,
+        invalid_scope: true,
+    });
+    for language in [Language::English, Language::Italian] {
+        let message = label(language, state);
+        assert!(message.contains("T3") && message.contains("manual") && message.contains("oper"));
     }
 }

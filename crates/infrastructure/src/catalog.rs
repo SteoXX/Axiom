@@ -117,11 +117,11 @@ impl SqliteJournal {
         }
         if scheduling > 0 {
             for launch in self.active().await.map_err(|_| Error::Storage)? {
-                for scope in launch.task.scopes {
+                for repository in launch.reserved_repositories() {
                     snapshot.catalog.active.push(Active {
-                        project: launch.task.project,
+                        project: launch.generation.input.project,
                         run: launch.generation.input.run,
-                        work: Work::Implementation(scope.repository),
+                        work: Work::Implementation(repository),
                     });
                 }
             }

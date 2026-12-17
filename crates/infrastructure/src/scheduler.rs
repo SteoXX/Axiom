@@ -66,6 +66,23 @@ async fn append(
         Event::RecoverPrelaunch(op) => ("RecoverPrelaunch", Some(op)),
         Event::InvalidateWorker(op) => ("InvalidateWorker", Some(op)),
     };
+    // Store one independent copy with the immutable enqueue event. Later
+    // observations do not rewrite this evidence or duplicate the path lists.
+    let state = if s.sequence == 1 {
+        #[derive(serde::Serialize)]
+        struct Enqueue<'a> {
+            #[serde(flatten)]
+            schedule: &'a Schedule,
+            approved_scopes: &'a BTreeMap<TaskId, Vec<plan::Scope>>,
+        }
+        history::encode(&Enqueue {
+            schedule: s,
+            approved_scopes: s.approved_scopes.as_ref().ok_or(Error::Invalid)?,
+        })
+    } else {
+        history::encode(s)
+    }
+    .map_err(storage)?;
     let result = sqlx::query(
         "INSERT INTO schedules(project_id, run_id, plan_sequence, sequence, operation, state, status,
                                command_id, kind, related_operation)
@@ -77,7 +94,7 @@ async fn append(
     .bind(s.plan_sequence)
     .bind(s.sequence)
     .bind(grant)
-    .bind(history::encode(s).map_err(storage)?)
+    .bind(state)
     .bind(history::encode(&s.status()).map_err(storage)?)
     .bind(request.to_string())
     .bind(kind)
@@ -95,8 +112,10 @@ pub(super) async fn load(
     db: &mut SqliteConnection,
     run: RunId,
 ) -> Result<Option<(Schedule, Generation)>, Error> {
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT s.state, p.state FROM current_schedules s
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT s.state, p.state, json_extract(first.state,'$.approved_scopes')
+         FROM current_schedules s
+         JOIN schedules first ON first.run_id=s.run_id AND first.sequence=1
          JOIN planning p ON p.run_id=s.run_id AND p.sequence=s.plan_sequence
          WHERE s.run_id=?",
     )
@@ -104,10 +123,15 @@ pub(super) async fn load(
     .fetch_optional(db)
     .await
     .map_err(storage)?;
-    let Some((state, plan)) = row else {
+    let Some((state, plan, scopes)) = row else {
         return Ok(None);
     };
-    let s: Schedule = history::decode(&state).map_err(storage)?;
+    let mut s: Schedule = history::decode(&state).map_err(storage)?;
+    s.approved_scopes = scopes
+        .as_deref()
+        .map(history::decode)
+        .transpose()
+        .map_err(storage)?;
     let g: Generation = history::decode(&plan).map_err(storage)?;
     if s.run != run
         || g.input.run != run
