@@ -18,6 +18,7 @@ impl Engine {
 }
 pub mod catalog;
 pub mod clarification;
+pub mod decisions;
 pub mod delivery;
 pub mod feature;
 pub mod ids;
