@@ -125,3 +125,52 @@ pub(super) async fn independent(db: &mut SqliteConnection, review: &Review) -> R
     ).bind(review.candidate().run.to_string()).bind(thread.strip_prefix("mcp:").unwrap_or(&thread))
         .bind(review.job.id.to_string()).fetch_one(db).await.map_err(storage)
 }
+
+pub(super) async fn check_limits(
+    db: &mut SqliteConnection,
+    run: RunId,
+    expected: Limits,
+) -> Result<(), Error> {
+    let live = history::run_limits(db, run).await.map_err(storage)?;
+    if live.attempts != expected.attempts || live.cycles != expected.cycles {
+        return Err(Error::Stale);
+    }
+    Ok(())
+}
+
+/// At a terminal report, report exhaustion immediately. A queued batch has
+/// already been charged, so only a strictly lower ceiling revokes that grant.
+pub(super) async fn exhausted(
+    tx: &mut Transaction<'_, Sqlite>,
+    review: &mut Review,
+    charged: bool,
+) -> Result<(), Error> {
+    if !charged && !review.repairable() {
+        return Ok(());
+    }
+    let run = review.candidate().run;
+    let limits = history::run_limits(tx, run).await.map_err(storage)?;
+    let spent = quality::budget(tx, run).await.map_err(storage)?;
+    let keys: BTreeSet<_> = review
+        .findings
+        .iter()
+        .filter(|f| f.actionable(review.cosmetics))
+        .map(|f| f.key.clone())
+        .collect();
+    let over = |used: u16, limit: u16| if charged { used > limit } else { used >= limit };
+    if !keys.is_empty()
+        && (over(spent.cycles, limits.cycles)
+            || keys
+                .iter()
+                .any(|k| over(spent.attempts.get(k).copied().unwrap_or(0), limits.attempts)))
+    {
+        let outcome = quality::reserve_repair(tx, run, OperationId::new(), keys)
+            .await
+            .map_err(storage)?;
+        if !matches!(outcome, RepairOutcome::Decision(_)) {
+            return Err(Error::Storage);
+        }
+        review.stage = Stage::Exhausted;
+    }
+    Ok(())
+}

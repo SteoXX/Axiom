@@ -51,6 +51,9 @@ pub struct CheckResult {
 pub struct Packet {
     pub candidate: Candidate,
     pub prior: Vec<Finding>,
+    /// Previous cumulative patches, retained for local verification only.
+    #[serde(default)]
+    pub prior_changes: BTreeMap<RepositoryId, Change>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,7 +125,7 @@ pub enum Severity {
     Critical,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Behavior,
     Contract,
@@ -135,7 +138,7 @@ pub enum Kind {
     Style,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     pub severity: Severity,

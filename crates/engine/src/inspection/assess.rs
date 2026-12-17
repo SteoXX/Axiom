@@ -194,38 +194,43 @@ impl Change {
 
 impl Finding {
     fn merge(&mut self, other: Self) {
-        // Report order must not decide severity, supporting quote or dispute.
-        let disputed =
-            self.disposition == Disposition::Disputed || other.disposition == Disposition::Disputed;
-        if (
-            self.severity,
-            &self.description,
-            &self.impact,
-            &self.evidence,
-        ) < (
-            other.severity,
-            &other.description,
-            &other.impact,
-            &other.evidence,
-        ) {
-            *self = other;
+        // The budget counts one unit, but the owner needs every reproduction
+        // and its corresponding impact and citation in the same order.
+        if other.disposition == Disposition::Disputed
+            || (self.disposition != Disposition::Disputed && other.severity > self.severity)
+        {
+            self.disposition = other.disposition;
         }
-        if disputed {
-            self.disposition = Disposition::Disputed;
+        self.severity = self.severity.max(other.severity);
+        for (field, extra) in [
+            (&mut self.description, other.description),
+            (&mut self.impact, other.impact),
+            (&mut self.evidence, other.evidence),
+        ] {
+            field.push('\n');
+            field.push_str(&extra);
         }
     }
 
-    fn resolve(&self, candidate: &Candidate, evidence: String) -> Result<Self, Error> {
+    fn resolve(&self, packet: &Packet, evidence: String) -> Result<Self, Error> {
+        let candidate = &packet.candidate;
+        let previous = packet
+            .prior_changes
+            .get(&self.repository)
+            .filter(|c| c.commits.last() == Some(&self.sha) && c.owners.contains_key(&self.path))
+            .ok_or(Error::InvalidInput)?;
         let sha = candidate
             .vector
             .get(&self.repository)
             .ok_or(Error::InvalidCandidate)?;
-        let change = candidate
-            .changes
-            .get(&self.repository)
-            .filter(|c| c.owners.contains_key(&self.path));
-        let cited = match change {
-            Some(c) => c.cites(&self.path, &evidence) && self.evidence != evidence,
+        let change = candidate.changes.get(&self.repository);
+        if change.map_or(sha, |c| &c.base) != &previous.base {
+            return Err(Error::InvalidInput);
+        }
+        // Both patches are relative to the original base. A different SHA
+        // does not establish that the quoted line was part of the repair.
+        let cited = match change.filter(|c| c.owners.contains_key(&self.path)) {
+            Some(c) => c.cites(&self.path, &evidence) && !previous.cites(&self.path, &evidence),
             None => candidate.checks.iter().any(|c| {
                 c.check.command == evidence
                     && c.vector.contains_key(&self.repository)
@@ -250,7 +255,11 @@ impl Packet {
         self.candidate.validate()?;
         let unmet = self.candidate.decisions(&report)?;
         let mut findings = BTreeMap::<ProblemId, Finding>::new();
-        for item in report.findings {
+        let mut observations = report.findings;
+        observations.sort_unstable();
+        observations.dedup();
+        // Put the highest-severity reproductions first in bounded worker briefs.
+        for item in observations.into_iter().rev() {
             let finding = self.candidate.finding(item, &unmet)?;
             if let Some(first) = findings.get_mut(&finding.key) {
                 first.merge(finding);
@@ -278,10 +287,7 @@ impl Packet {
             {
                 return Err(Error::InvalidInput);
             }
-            findings.insert(
-                resolution.key,
-                prior.resolve(&self.candidate, resolution.evidence)?,
-            );
+            findings.insert(resolution.key, prior.resolve(self, resolution.evidence)?);
         }
         // Silence or a severity downgrade cannot establish verified resolution.
         if self.prior.iter().filter(|f| f.blocking()).any(|f| {

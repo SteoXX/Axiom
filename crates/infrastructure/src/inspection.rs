@@ -42,7 +42,27 @@ pub struct Review {
     cosmetics: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub cycles: u16,
+    pub attempts: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Consent {
+    pub sequence: i64,
+    pub revision: Option<i64>,
+    pub limits: Limits,
+}
+
 impl Review {
+    pub fn dispute_count(&self) -> usize {
+        self.findings
+            .iter()
+            .filter(|f| f.disposition == Disposition::Disputed)
+            .count()
+    }
+
     pub fn pending(&self) -> bool {
         matches!(self.stage, Stage::Launching | Stage::Running)
     }
@@ -77,11 +97,14 @@ fn storage<T>(_: T) -> Error {
 }
 
 impl SqliteJournal {
-    pub async fn review_limits(&self, run: RunId) -> Result<(u16, u16), Error> {
+    pub async fn review_limits(&self, run: RunId) -> Result<Limits, Error> {
         let limits = history::run_limits(&mut *self.pool.acquire().await.map_err(storage)?, run)
             .await
             .map_err(storage)?;
-        Ok((limits.cycles, limits.attempts))
+        Ok(Limits {
+            cycles: limits.cycles,
+            attempts: limits.attempts,
+        })
     }
 
     pub async fn review(&self, run: RunId) -> Result<Option<Review>, Error> {
@@ -106,11 +129,41 @@ impl SqliteJournal {
         run: RunId,
         cli: &impl ReviewThreads,
     ) -> Result<Option<Review>, Error> {
+        let limits = self.review_limits(run).await?;
+        let revision = self.review(run).await?.map(|r| r.revision);
+        let sequence = sqlx::query_scalar("SELECT sequence FROM current_schedules WHERE run_id=?")
+            .bind(run.to_string())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(storage)?;
+        self.start_review_at(
+            run,
+            cli,
+            Consent {
+                limits,
+                revision,
+                sequence,
+            },
+        )
+        .await
+    }
+
+    pub async fn start_review_at(
+        &self,
+        run: RunId,
+        cli: &impl ReviewThreads,
+        consent: Consent,
+    ) -> Result<Option<Review>, Error> {
         let previous = self.review(run).await?;
         if previous.as_ref().is_some_and(Review::pending) {
             return Err(Error::Busy);
         }
         let (candidate, missing) = candidate::build(self, run).await?;
+        if candidate.sequence != consent.sequence
+            || previous.as_ref().map(|r| r.revision) != consent.revision
+        {
+            return Err(Error::Stale);
+        }
         if previous.as_ref().is_some_and(|p| {
             p.candidate().sequence >= candidate.sequence || p.stage == Stage::Exhausted
         }) {
@@ -125,17 +178,22 @@ impl SqliteJournal {
         if !missing.is_empty() {
             let mut tx = self.review_tx(run, revision).await?;
             journal::guard(&mut tx, &candidate).await?;
+            journal::check_limits(&mut tx, run, consent.limits).await?;
             repair::verify(&mut tx, run, candidate.sequence, &missing).await?;
             tx.commit().await.map_err(storage)?;
             return Ok(None);
         }
         candidate.validate()?;
+        let (prior, prior_changes) = previous
+            .map(|p| (p.findings, p.job.packet.candidate.changes))
+            .unwrap_or_default();
         let job = Job {
             id: OperationId::new(),
             project: g.t3_project,
             packet: Packet {
                 candidate,
-                prior: previous.map_or_else(Vec::new, |p| p.findings),
+                prior,
+                prior_changes,
             },
         };
         let provider = cli.preflight(&job).await?;
@@ -152,6 +210,7 @@ impl SqliteJournal {
             return Err(Error::Stale);
         }
         let mut tx = self.review_tx(run, revision).await?;
+        journal::check_limits(&mut tx, run, consent.limits).await?;
         let current = journal::guard(&mut tx, &job.packet.candidate).await?;
         if current.t3_project != job.project {
             return Err(Error::Stale);
@@ -238,6 +297,7 @@ impl SqliteJournal {
                     review.findings = findings;
                     review.stage = Stage::Reviewed;
                     journal::verified(&mut tx, &review).await?;
+                    journal::exhausted(&mut tx, &mut review, false).await?;
                 } else {
                     review.stage = Stage::Failed;
                 }
@@ -288,6 +348,7 @@ impl SqliteJournal {
         };
         let mut tx = self.review_tx(run, revision).await?;
         journal::guard(&mut tx, review.candidate()).await?;
+        journal::exhausted(&mut tx, &mut review, false).await?;
         journal::append(&mut tx, &mut review).await?;
         tx.commit().await.map_err(storage)?;
         Ok(review)
@@ -295,6 +356,16 @@ impl SqliteJournal {
 
     /// Charge the entire batch and append the scoped tasks under one lock.
     pub async fn repair_review(&self, run: RunId, revision: i64) -> Result<Review, Error> {
+        let limits = self.review_limits(run).await?;
+        self.repair_review_at(run, revision, limits).await
+    }
+
+    pub async fn repair_review_at(
+        &self,
+        run: RunId,
+        revision: i64,
+        limits: Limits,
+    ) -> Result<Review, Error> {
         let mut review = self.current_report(run, revision).await?;
         if !review.repairable() {
             return Err(Error::InvalidInput);
@@ -307,6 +378,7 @@ impl SqliteJournal {
             .collect();
         let mut tx = self.review_tx(run, revision).await?;
         journal::guard(&mut tx, review.candidate()).await?;
+        journal::check_limits(&mut tx, run, limits).await?;
         let problems = fixes.iter().map(|f| f.key.clone()).collect();
         match quality::reserve_repair(&mut tx, run, OperationId::new(), problems)
             .await
@@ -324,4 +396,42 @@ impl SqliteJournal {
         tx.commit().await.map_err(storage)?;
         Ok(review)
     }
+}
+
+/// A cap can be tightened while a previously authorized batch waits for
+/// capacity. Retire that work atomically so a later relaxation cannot start it.
+pub(super) async fn tighten(
+    tx: &mut Transaction<'_, Sqlite>,
+    project: Option<ProjectId>,
+) -> Result<(), Error> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT r.state FROM current_reviews r JOIN current_schedules s
+        USING(run_id) WHERE (?1 IS NULL OR s.project_id=?1)
+        AND json_extract(r.state,'$.stage') IN ('Reviewed','Repairing')",
+    )
+    .bind(project.map(|id| id.to_string()))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    for row in rows {
+        let mut review: Review = history::decode(&row).map_err(storage)?;
+        let run = review.candidate().run;
+        let charged = review.stage == Stage::Repairing;
+        let (mut schedule, g) = scheduler::load(tx, run)
+            .await
+            .map_err(storage)?
+            .ok_or(Error::Stale)?;
+        if charged && !schedule.has_queued_repair(&g) {
+            continue;
+        }
+        journal::exhausted(tx, &mut review, charged).await?;
+        if review.stage == Stage::Exhausted {
+            if charged {
+                schedule.retire_repairs().map_err(storage)?;
+                scheduler::extend(tx, &schedule).await.map_err(storage)?;
+            }
+            journal::append(tx, &mut review).await?;
+        }
+    }
+    Ok(())
 }

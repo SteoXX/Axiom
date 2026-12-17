@@ -95,6 +95,7 @@ fn packet() -> Packet {
             operations: [(writer, OperationId::new())].into(),
         },
         prior: vec![],
+        prior_changes: BTreeMap::new(),
     }
 }
 
@@ -122,6 +123,7 @@ fn report(p: &Packet) -> Report {
 }
 
 fn advance(p: &mut Packet) {
+    p.prior_changes = p.candidate.changes.clone();
     let c = &mut p.candidate;
     let id = c.checks[0].check.repository;
     c.vector.insert(id, commit("c"));
@@ -295,6 +297,7 @@ fn only_explicit_current_resolution_clears_a_blocker() {
 fn bounded_prompt_only_exposes_review_context() {
     let mut packet = packet();
     packet.prior = packet.assess(report(&packet)).unwrap();
+    advance(&mut packet);
     let mut job = Job {
         id: OperationId::new(),
         project: packet.candidate.input.project,
@@ -325,6 +328,7 @@ fn bounded_prompt_only_exposes_review_context() {
             .unwrap()
             .to_string(),
         "/private/unused".into(),
+        "+second".into(),
     ] {
         assert!(!prompt.contains(&private));
     }
@@ -336,4 +340,58 @@ fn bounded_prompt_only_exposes_review_context() {
         .unwrap()
         .diff = "x".repeat(16 * 1024);
     assert_eq!(job.prompt(), Err(Error::InvalidInput));
+}
+
+#[test]
+fn sibling_edits_and_reused_lines_do_not_verify_a_fix() {
+    let mut p = packet();
+    p.prior = p.assess(report(&p)).unwrap();
+    advance(&mut p);
+    let mut r = report(&p);
+    r.findings.clear();
+    r.resolutions.push(Resolution {
+        key: p.prior[0].key.clone(),
+        evidence: "+second".into(),
+    });
+    let repo = p.prior[0].repository;
+    for patch in [
+        PATCH.replace("+other", "+sibling edit"),
+        PATCH.replace("+first", "+first modified"),
+    ] {
+        p.candidate.changes.get_mut(&repo).unwrap().diff = patch;
+        assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    }
+}
+
+#[test]
+fn distinct_reproductions_survive_one_shared_repair_unit() {
+    let p = packet();
+    let mut r = report(&p);
+    let first = r.findings[0].clone();
+    let second = Observation {
+        description: "Merge duplicate names".into(),
+        impact: "Duplicates get sorted in reverse order".into(),
+        evidence: "+second".into(),
+        severity: Severity::Medium,
+        ..first.clone()
+    };
+    r.findings.extend([second.clone(), first.clone()]);
+    let merged = p.assess(r.clone()).unwrap();
+    assert_eq!(merged.len(), 1);
+    let unit = &merged[0];
+    assert_eq!(unit.severity, Severity::High);
+    assert!(unit.actionable(false));
+    for f in [first, second] {
+        assert_eq!(unit.description.matches(&f.description).count(), 1);
+        assert!(unit.impact.contains(&f.impact));
+        assert_eq!(
+            unit.evidence
+                .lines()
+                .filter(|line| *line == f.evidence)
+                .count(),
+            1
+        );
+    }
+    r.findings.reverse();
+    assert_eq!(p.assess(r).unwrap(), merged);
 }

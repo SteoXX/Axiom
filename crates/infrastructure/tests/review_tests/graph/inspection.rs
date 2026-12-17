@@ -212,12 +212,12 @@ async fn repeated_defect_stops_after_two_new_revisions_and_reopening_does_not_du
         let reviewer = Reviewer::reporting(value);
         db.start_review(run, &reviewer).await.unwrap().unwrap();
         let review = db.inspect_review(run, &reviewer).await.unwrap();
-        let grant = db.repair_review(run, review.revision).await.unwrap();
         if next == "unused" {
-            assert_eq!(grant.stage, Stage::Exhausted);
-            assert!(!grant.clear());
+            assert_eq!(review.stage, Stage::Exhausted);
+            assert!(!review.clear());
             break;
         }
+        db.repair_review(run, review.revision).await.unwrap();
         writer(dir.path(), &db, next, true).await;
         value = next;
     }
@@ -270,4 +270,35 @@ async fn reused_implementation_thread_cannot_attest_its_own_work() {
     assert_eq!(result.stage, Stage::Failed);
     assert!(!result.clear());
     assert!(db.catalog().await.unwrap().active.is_empty());
+}
+
+#[tokio::test]
+async fn tightening_either_limit_retires_authorized_but_unstarted_repairs() {
+    use axiom_engine::settings::Limit;
+    for limit in [Limit::Attempts, Limit::RepairCycles] {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, run, _) = ready(dir.path()).await;
+        let editor = SqliteJournal::open(dir.path()).await.unwrap();
+        let reviewer = Reviewer::reporting(VERSION);
+        db.start_review(run, &reviewer).await.unwrap();
+        let r = db.inspect_review(run, &reviewer).await.unwrap();
+        let project = r.candidate().input.project;
+        let shown = db.review_limits(run).await.unwrap();
+        super::super::scheduler::set(&editor, project, Layer::Ceilings, &[(limit, 1)]).await;
+        assert_eq!(
+            db.repair_review_at(run, r.revision, shown).await,
+            Err(feature::Error::Stale)
+        );
+        assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
+        db.repair_review(run, r.revision).await.unwrap();
+        super::super::scheduler::set(&editor, project, Layer::Ceilings, &[(limit, 0)]).await;
+        super::super::scheduler::set(&editor, project, Layer::Ceilings, &[]).await;
+        assert!(db.reserve(&provider()).await.unwrap().is_none());
+        assert_eq!(db.budget_inbox(None).await.unwrap().len(), 1);
+        assert_eq!(
+            db.review(run).await.unwrap().unwrap().stage,
+            Stage::Exhausted
+        );
+        assert_eq!(reviewer.starts.get(), 1);
+    }
 }

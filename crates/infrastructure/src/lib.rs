@@ -231,15 +231,17 @@ impl SqliteJournal {
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
-            // A legacy queue may already exceed the saved limits. Record its
-            // stops before the first settings edit can relax those limits.
-            scheduler::apply_attempt_limits(&mut tx, None)
-                .await
-                .map_err(|_| Error::Storage)?;
         }
         if version < 15 {
             sqlx::raw_sql(include_str!("../migrations/0015_inspection.sql"))
                 .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 14 {
+            // A legacy queue may already exceed the saved limits. Record its
+            // stops before the first settings edit can relax those limits.
+            scheduler::apply_attempt_limits(&mut tx, None)
                 .await
                 .map_err(|_| Error::Storage)?;
         }

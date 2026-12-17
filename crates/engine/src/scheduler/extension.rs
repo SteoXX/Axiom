@@ -203,12 +203,32 @@ impl Extension {
             {
                 return Err(Error::Storage);
             }
-            let dependencies = if entry.objective.is_none() && !writers.is_empty() {
-                &writers
+            let mut dependencies = if entry.objective.is_none() && !writers.is_empty() {
+                writers.clone()
             } else {
-                &leaves
+                leaves.clone()
             };
-            let task = entry.task(original, dependencies);
+            // Keep transitive order even when an intermediate owner does not
+            // need a fix, and even when task IDs sort in reverse graph order.
+            if entry.objective.is_some() {
+                let mut ancestors = BTreeSet::new();
+                let mut pending = original.dependencies.clone();
+                while let Some(id) = pending.pop() {
+                    if ancestors.insert(id.clone()) {
+                        let task = tasks.iter().find(|t| t.id == id).ok_or(Error::Storage)?;
+                        pending.extend(task.dependencies.iter().cloned());
+                    }
+                }
+                dependencies.extend(
+                    self.0
+                        .iter()
+                        .filter(|other| {
+                            other.objective.is_some() && ancestors.contains(&other.owner)
+                        })
+                        .map(|other| other.id.clone()),
+                );
+            }
+            let task = entry.task(original, &dependencies);
             // The grant is independent of the current planning row. A lost
             // or narrowed scope must fence a restored lease as well.
             if let Some(scopes) = &mut schedule.approved_scopes
@@ -231,5 +251,26 @@ impl Extension {
             tasks.push(task);
         }
         Ok(())
+    }
+}
+
+impl Schedule {
+    pub fn has_queued_repair(&self, g: &Generation) -> bool {
+        g.plan().is_some_and(|p| {
+            self.tasks.iter().zip(&p.tasks).any(|(t, task)| {
+                self.derived.contains_key(&t.id)
+                    && matches!(t.state, TaskState::Queued(_))
+                    && execution::writer(task).is_some()
+            })
+        })
+    }
+
+    pub fn retire_repairs(&mut self) -> Result<(), Error> {
+        for task in &mut self.tasks {
+            if self.derived.contains_key(&task.id) && matches!(task.state, TaskState::Queued(_)) {
+                task.state = TaskState::Cancelled;
+            }
+        }
+        self.advance()
     }
 }

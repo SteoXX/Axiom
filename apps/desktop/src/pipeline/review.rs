@@ -16,7 +16,7 @@ use axiom_engine::{
 };
 use axiom_infrastructure::{
     SqliteJournal,
-    inspection::{Review, Stage},
+    inspection::{Consent, Limits, Review, Stage},
 };
 use axiom_providers::LocalCli;
 use dioxus::prelude::*;
@@ -26,7 +26,7 @@ use std::time::Duration;
 pub(super) struct View {
     pub(super) current: Option<Review>,
     budget: RepairBudget,
-    limits: (u16, u16),
+    limits: Limits,
 }
 
 impl View {
@@ -52,7 +52,7 @@ struct Request {
     run: RunId,
     sequence: i64,
     revision: Option<i64>,
-    limits: (u16, u16),
+    limits: Limits,
 }
 
 fn dispatch(mut driver: Signal<Driver>, discovery: Report, request: Request, action: Action) {
@@ -149,7 +149,9 @@ async fn drive(
         return Err(Error::Stale);
     }
     if action == Action::Repair {
-        let batch = db.repair_review(run, revision.ok_or(Error::Stale)?).await?;
+        let batch = db
+            .repair_review_at(run, revision.ok_or(Error::Stale)?, limits)
+            .await?;
         if batch.stage != Stage::Repairing {
             return Ok(());
         }
@@ -158,7 +160,7 @@ async fn drive(
     }
     // One initial review and at most one re-review per granted cycle.
     // The journal also checks live limits and attempts for every problem.
-    for _ in 0..=limits.0 {
+    for _ in 0..=limits.cycles {
         let mut checks_queued = false;
         let mut review = loop {
             let current = schedule(db, run).await?;
@@ -168,7 +170,18 @@ async fn drive(
             {
                 return Err(Error::Stale);
             }
-            if let Some(review) = db.start_review(run, cli).await? {
+            if let Some(review) = db
+                .start_review_at(
+                    run,
+                    cli,
+                    Consent {
+                        sequence,
+                        revision,
+                        limits,
+                    },
+                )
+                .await?
+            {
                 break review;
             }
             if checks_queued {
@@ -195,7 +208,7 @@ async fn drive(
         if db.review_limits(run).await? != limits {
             return Err(Error::Stale);
         }
-        let batch = db.repair_review(run, review.revision).await?;
+        let batch = db.repair_review_at(run, review.revision, limits).await?;
         if batch.stage != Stage::Repairing {
             return Ok(());
         }
@@ -256,8 +269,8 @@ pub(super) fn Panel(
                 }
             }
             div {class:"review-heading review-budget",
-                span { "{l.cycles} · {view.budget.cycles} / {view.limits.0}" }
-                span { "{l.attempts} · {view.limits.1}" }
+                span { "{l.cycles} · {view.budget.cycles} / {view.limits.cycles}" }
+                span { "{l.attempts} · {view.limits.attempts}" }
             }
             if let Some(error)=error { p {role:"alert",class:"notice","{language.review_error(error)}"} }
             for task in schedule.tasks.iter().filter(|t|schedule.derived.contains_key(&t.id)){
@@ -324,7 +337,7 @@ pub(super) fn Panel(
                         code {"{f.evidence}"}
                         code {"{f.repository} · SHA {f.sha}"}
                         code {"{l.owner} · {f.owner} · {f.key}"}
-                        small {"{l.attempts} · {view.budget.attempts.get(&f.key).copied().unwrap_or_default()} / {view.limits.1}"}
+                        small {"{l.attempts} · {view.budget.attempts.get(&f.key).copied().unwrap_or_default()} / {view.limits.attempts}"}
                     }
                 }
             }

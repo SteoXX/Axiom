@@ -184,7 +184,9 @@ fn Queue(
         + disputed
             .as_ref()
             .and_then(|r| r.as_ref().ok())
-            .map_or(0, Vec::len)
+            .map_or(0, |rows| {
+                rows.iter().map(|r| r.dispute_count()).sum::<usize>()
+            })
         + pending
             .as_ref()
             .and_then(|r| r.as_ref().ok())

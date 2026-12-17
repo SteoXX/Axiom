@@ -181,3 +181,30 @@ async fn scope_damage_failed_work_and_forged_owners_cannot_start_a_new_turn() {
         TaskState::Queued(Some(Blocked::InvalidScope))
     );
 }
+
+#[tokio::test]
+async fn dependent_corrections_retain_transitive_input_edges_even_in_reverse_id_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, req) = setup(dir.path()).await;
+    let mut g = graph(&p, &project, &req, &["producer", "middle", "consumer"]).await;
+    let tasks = &mut g.workspace.as_mut().unwrap().plan.as_mut().unwrap().tasks;
+    tasks[1].dependencies = vec![tasks[0].id.clone()];
+    tasks[2].dependencies = vec![tasks[1].id.clone()];
+    let items = [finding(&tasks[0], "version"), finding(&tasks[2], "display")];
+    let mut s = Schedule::new(&g, Default::default(), true).unwrap();
+    complete(&mut s);
+    Extension::repair(&s, &g, &items)
+        .unwrap()
+        .enqueue(&mut s, &mut g)
+        .unwrap();
+    let tasks = &g.plan().unwrap().tasks;
+    let consumer = &tasks[4];
+    let producer = &tasks[5];
+    assert_eq!(s.derived[&consumer.id], items[1].owner);
+    assert_eq!(s.derived[&producer.id], items[0].owner);
+    assert!(consumer.dependencies.contains(&producer.id));
+    let provider = Provider::local(3);
+    let mut pending = Pending::new(s, g.clone(), (1, 1), &admission(&provider)).unwrap();
+    let first = pending.grant(&provider).unwrap().unwrap();
+    assert_eq!(first.task.id, producer.id);
+}

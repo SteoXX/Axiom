@@ -125,7 +125,13 @@ fn Overview(
         .filter_map(|e| e.evidence.as_ref()?.draft.as_ref().map(|url| (e, url)))
         .take(5)
         .collect();
-    let pending = data.decisions.len() + data.stops.len() + data.disputes.len();
+    let pending = data.decisions.len()
+        + data.stops.len()
+        + data
+            .disputes
+            .iter()
+            .map(|r| r.dispute_count())
+            .sum::<usize>();
     let inbox = language.inbox();
     rsx! {
         if pending > 0 {
