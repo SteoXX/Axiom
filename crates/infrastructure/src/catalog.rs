@@ -1,0 +1,295 @@
+//! One append per catalog change. Local Git inspections run outside SQLite.
+use crate::{SqliteJournal, git};
+use axiom_engine::{
+    catalog::{Active, Catalog, Change, Error, Target, Work},
+    clarification, feature,
+    ids::RepositoryId,
+};
+use std::path::{Path, PathBuf};
+
+struct Snapshot {
+    catalog: Catalog,
+    clarification: i64,
+    feature: i64,
+    planning: i64,
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    a == b || same_file::is_same_file(a, b).unwrap_or(false)
+}
+
+impl SqliteJournal {
+    async fn snapshot(&self) -> Result<Snapshot, Error> {
+        let row: Option<(i64, String)> =
+            sqlx::query_as("SELECT revision, state FROM catalog ORDER BY revision DESC LIMIT 1")
+                .fetch_optional(&self.0)
+                .await
+                .map_err(|_| Error::Storage)?;
+        let clarification = clarification::Journal::current(self)
+            .await
+            .map_err(|_| Error::Storage)?;
+        let feature = feature::Journal::current(self)
+            .await
+            .map_err(|_| Error::Storage)?;
+        // Planning sequences are per run. Capture the append-only table's
+        // global high-water mark before reading any project-specific rows.
+        let planning: i64 = sqlx::query_scalar("SELECT coalesce(max(rowid), 0) FROM planning")
+            .fetch_one(&self.0)
+            .await
+            .map_err(|_| Error::Storage)?;
+        let mut snapshot = tokio::task::spawn_blocking(move || {
+            let mut catalog = if let Some((revision, state)) = row {
+                let catalog: Catalog = serde_json::from_str(&state).map_err(|_| Error::Storage)?;
+                if catalog.revision != revision {
+                    return Err(Error::Storage);
+                }
+                catalog
+            } else {
+                Catalog::default()
+            };
+            for project in &catalog.projects {
+                if let Some(run) = clarification
+                    .as_ref()
+                    .filter(|r| !r.phase.terminal() && project.local_t3 == Some(r.project))
+                {
+                    catalog.active.push(Active {
+                        project: project.id,
+                        run: run.id.try_into().map_err(|_| Error::Storage)?,
+                        work: Work::Clarification,
+                    });
+                }
+                if let Some(run) = feature.as_ref().filter(|r| !r.permits_replacement()) {
+                    for repo in &project.repositories {
+                        if let Target::Local(root) = &repo.registration.target
+                            && (same(root, &run.repository)
+                                || same(root, &run.path)
+                                || same(root, &run.check_path()))
+                        {
+                            catalog.active.push(Active {
+                                project: project.id,
+                                run: run.id.try_into().map_err(|_| Error::Storage)?,
+                                work: Work::Implementation(repo.id),
+                            });
+                        }
+                    }
+                }
+            }
+            Ok::<_, Error>(Snapshot {
+                planning,
+                catalog,
+                clarification: clarification.map_or(0, |r| r.revision),
+                feature: feature.map_or(0, |r| r.revision),
+            })
+        })
+        .await
+        .map_err(|_| Error::Storage)??;
+        if planning > 0 {
+            for project in &snapshot.catalog.projects {
+                for generation in self
+                    .generations(project.id)
+                    .await
+                    .map_err(|_| Error::Storage)?
+                {
+                    if generation.state.pending() {
+                        snapshot.catalog.active.push(Active {
+                            project: project.id,
+                            run: generation.input.run,
+                            work: Work::Planning,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(snapshot)
+    }
+
+    pub async fn catalog(&self) -> Result<Catalog, Error> {
+        Ok(self.snapshot().await?.catalog)
+    }
+
+    pub async fn change_catalog(
+        &self,
+        expected: i64,
+        mut change: Change,
+    ) -> Result<Catalog, Error> {
+        let snapshot = self.snapshot().await?;
+        if expected != snapshot.catalog.revision {
+            return Err(Error::Stale);
+        }
+        let editing = match change {
+            Change::Update(project, id, ref registration) => {
+                let previous = snapshot
+                    .catalog
+                    .project(project)
+                    .and_then(|p| p.repositories.iter().find(|r| r.id == id))
+                    .ok_or(Error::Stale)?;
+                if std::mem::discriminant(&previous.registration.target)
+                    != std::mem::discriminant(&registration.target)
+                {
+                    return Err(Error::Reference);
+                }
+                if snapshot.catalog.busy(project) {
+                    return Err(Error::Busy);
+                }
+                Some(id)
+            }
+            _ => None,
+        };
+        if let Change::Attach(_, registration) | Change::Update(_, _, registration) = &mut change {
+            registration.validate()?;
+            if let Target::Local(root) = &mut registration.target {
+                *root = resolve(root).await?;
+            }
+        }
+        let state = tokio::task::spawn_blocking(move || {
+            check_aliases(&snapshot.catalog, &change, editing)?;
+            let catalog = snapshot.catalog.apply(change)?;
+            serde_json::to_string(&catalog).map_err(|_| Error::Storage)
+        })
+        .await
+        .map_err(|_| Error::Storage)??;
+        self.append_catalog(
+            expected,
+            snapshot.clarification,
+            snapshot.feature,
+            snapshot.planning,
+            &state,
+        )
+        .await?;
+        // An attachment or a new T3 binding can reveal pre-existing work.
+        self.catalog().await
+    }
+
+    async fn append_catalog(
+        &self,
+        expected: i64,
+        clarification: i64,
+        feature: i64,
+        planning: i64,
+        state: &str,
+    ) -> Result<(), Error> {
+        let result = sqlx::query(
+            "INSERT INTO catalog(revision, state)
+             SELECT ?1 + 1, ?2 WHERE ?1 = (SELECT coalesce(max(revision), 0) FROM catalog)
+             AND ?3 = (SELECT coalesce(max(revision), 0) FROM clarifications)
+             AND ?4 = (SELECT coalesce(max(revision), 0) FROM features)
+             AND ?5 = (SELECT coalesce(max(rowid), 0) FROM planning)",
+        )
+        .bind(expected)
+        .bind(state)
+        .bind(clarification)
+        .bind(feature)
+        .bind(planning)
+        .execute(&self.0)
+        .await
+        .map_err(|_| Error::Storage)?;
+        if result.rows_affected() != 1 {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+}
+
+fn check_aliases(
+    catalog: &Catalog,
+    change: &Change,
+    editing: Option<RepositoryId>,
+) -> Result<(), Error> {
+    if let Change::Attach(_, registration) | Change::Update(_, _, registration) = change
+        && let Target::Local(root) = &registration.target
+    {
+        for repo in catalog.projects.iter().flat_map(|p| &p.repositories) {
+            if Some(repo.id) != editing
+                && let Target::Local(existing) = &repo.registration.target
+                && same(root, existing)
+            {
+                return Err(Error::Duplicate);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn resolve(path: &Path) -> Result<PathBuf, Error> {
+    let path = git::canonical(path).await.map_err(|_| Error::Checkout)?;
+    let top = git::line(&path, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|_| Error::Checkout)?;
+    git::canonical(Path::new(&top))
+        .await
+        .map_err(|_| Error::Checkout)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Checkout {
+    pub branch: Option<String>,
+    pub dirty: bool,
+}
+
+/// Inspect only an explicitly selected local checkout. Never reinterpret a
+/// missing registration as the enclosing repository after a folder is moved.
+pub async fn inspect_checkout(target: &Target) -> Result<Checkout, Error> {
+    let Target::Local(path) = target else {
+        return Err(Error::Reference);
+    };
+    git::checkout(path).await.map_err(|_| Error::Checkout)?;
+    let bytes = git::git(
+        path,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--ignore-submodules=all",
+        ],
+    )
+    .await
+    .map_err(|_| Error::Checkout)?;
+    let mut branch = None;
+    let mut dirty = false;
+    for entry in bytes.split(|&byte| byte == 0) {
+        if let Some(value) = entry.strip_prefix(b"# branch.head ") {
+            if value != b"(detached)" {
+                branch = Some(String::from_utf8_lossy(value).into_owned());
+            }
+        } else if !entry.is_empty() && !entry.starts_with(b"# ") {
+            dirty = true;
+        }
+    }
+    Ok(Checkout { branch, dirty })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn racing_work_intent_invalidates_catalog_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        for (intent, clarification, feature) in [
+            (
+                "INSERT INTO clarifications(revision,state) VALUES(1,'intent')",
+                0,
+                0,
+            ),
+            (
+                "INSERT INTO features(revision,state) VALUES(1,'intent')",
+                1,
+                0,
+            ),
+            (
+                "INSERT INTO planning(project_id,run_id,sequence,plan_id,state) VALUES('p','r',1,'x','intent')",
+                1,
+                1,
+            ),
+        ] {
+            sqlx::query(intent).execute(&db.0).await.unwrap();
+            assert_eq!(
+                db.append_catalog(0, clarification, feature, 0, "stale")
+                    .await,
+                Err(Error::Stale)
+            );
+        }
+    }
+}

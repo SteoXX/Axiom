@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod canvas;
+mod catalog;
 mod discovery;
 mod implementation;
 mod linked;
@@ -30,6 +31,7 @@ fn main() {
 }
 
 fn shell(workspace: WorkspaceSnapshot) -> Element {
+    let count = use_signal(|| workspace.project_count);
     let mut language = use_signal(|| Language::from_locale(sys_locale::get_locale().as_deref()));
     use_effect(move || {
         let language = language().messages().code;
@@ -46,7 +48,7 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
         main { lang: messages.code, onmounted: smoke_test_heading,
             header {
                 strong { "Axiom" }
-                span { "{messages.projects} · {workspace.project_count}" }
+                span { "{messages.projects} · {count}" }
                 button {
                     lang: switch_to.code,
                     onclick: move |_| language.set(other),
@@ -57,7 +59,7 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
                     "{messages.close}"
                 }
             }
-            Canvas { language: language() }
+            Canvas { language: language(), count }
         }
     }
 }

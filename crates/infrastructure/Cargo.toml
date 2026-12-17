@@ -8,6 +8,7 @@ license.workspace = true
 axiom-engine = { path = "../engine" }
 dunce = "1.0.5"
 process-wrap = { version = "11.1.0", features = ["tokio1"] }
+same-file = "1.0.6"
 serde_json = "1.0.157"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "process", "time"] }

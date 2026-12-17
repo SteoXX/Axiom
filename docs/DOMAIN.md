@@ -37,3 +37,11 @@ A multi-repository run records one revision vector and one delivery state per re
 ### M2 implementation evidence
 
 Version 3 of the profile preserves the two existing tables and adds an optional implementation to the serialized feature journal. Old snapshots without this field remain readable. The [implementation state](../crates/engine/src/implementation.rs) records the request, exact candidate and independent check separately from the T3 binding. The same SQLite revision check protects dispatch, local commit and command intent. A newer profile cannot be opened by a version 2 client. Follow the [private profile and recovery rules](adr/006-implementation-evidence.md) before upgrading or restoring.
+
+## Project catalog
+
+The [catalog journal](adr/008-project-catalog.md) adds schema version 6. The local project UUID, original T3 project UUID and repository UUID serve distinct purposes. A project may have no repositories during setup. Project names and optional local T3 bindings must be unique in the current catalog, including archives. Register a trusted local Git checkout by absolute path or store an opaque T3 reference. Selecting a subdirectory resolves to its checkout root. Linked references have no local status or execution route.
+
+Each repository records a base branch name and 1–32 verification commands, one per line using the existing implementation command parser. The catalog checks syntax and stores these defaults without validating remote branches, running the commands or granting delivery permission. Keep credentials and provider material out of these fields.
+
+Reopen active clarifications using the original local T3 project ID. The implementation journal identifies its source, owned checkout and verification directory by canonical path. Pending planning turns match the original local project UUID and can be reopened offline. Pending launches, active workers, unresolved checks and pending publication block removal, archiving, changing the project binding and editing or detaching existing registrations. This still applies if the original folder disappears. A rename keeps the local project identity and ongoing work. Use **Refresh** after an external change or a stale write.

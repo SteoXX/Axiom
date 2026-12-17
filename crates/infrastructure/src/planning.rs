@@ -84,7 +84,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         sqlx::raw_sql(
-            "DROP TABLE planning; PRAGMA user_version = 4;
+            "DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 4;
              INSERT INTO features (revision, state) VALUES (1, 'existing')",
         )
         .execute(&db.0)

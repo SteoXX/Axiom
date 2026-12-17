@@ -129,3 +129,16 @@ target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" read sol
 Use `sol` for `gpt-6.2-sol` with medium effort or explicitly select `astra` for `gpt-6.3-astra` with high effort when authorized and advertised. There is no fallback. Repeat only `inspect` while running. The `read` command works offline. On `NativePending`, inspect the original thread in T3. After a lost receipt keep the same profile, sample, model and project. A duplicate start must fail. An absent or ambiguous thread requires reconciliation.
 
 Expect one task for [simple](../crates/infrastructure/examples/planning/simple.json), a four-task fork and join for [complex](../crates/infrastructure/examples/planning/complex.json) and a blocking question for [ambiguous](../crates/infrastructure/examples/planning/ambiguous.json). Each sample has its own run ID. Confirm one planning turn per run, the same state after restart, coverage of every criterion and no checkout changes. Record the candidate SHA, platform, CLI version, model, result and failures without publishing raw output or identifiers.
+
+## Project catalog
+
+Run `cargo test --locked -p axiom-infrastructure --test catalog` for the [temporary SQLite profiles and real Git checkouts](../crates/infrastructure/tests/catalog.rs). The suite upgrades a version 4 profile with active clarification and implementation records, reopens it after moving a checkout and checks that neither work nor registrations can be discarded. It covers duplicate paths across projects and archives, spaces, Unicode, symlinks where available, separate check profiles, opaque T3 references and byte preservation of the index, HEAD, configuration and working files. The version 5 migration test retains the original plan, blocks only the project with a pending planning turn and releases it after interruption. The infrastructure unit tests reject racing appends from all three work journals.
+
+The native smoke test creates a project offline, switches language with a draft open, archives and restores the project, saves separate T3 references and commands, then confirms removal. No T3 operation is issued. For keyboard verification use an isolated profile and a disposable dirty checkout.
+
+1. Open **Projects**, enter a name and save. Add two local repositories with different base branches and commands. Try adding an alias to another project. Expect a duplicate warning and the draft to remain editable.
+2. Move one checkout outside the app. Refresh, select the unavailable checkout and enter its new absolute path. Save, relaunch and check the same profile and both repositories. Tab through the controls at compact width and switch to Italian.
+3. With a matching unfinished implementation or a bound local T3 clarification, reopen the same profile. Check the active work link and disabled removal. Reopen the original workflow without launching a second turn. Resolve the original work before continuing.
+4. Detach one repository, then archive, restore and remove the project. Verify both checkouts, local changes, remotes and saved work remain intact.
+
+The [English inspector at 1,440 px](images/catalog-en.png) and [Italian layout at 590 px](images/catalog-it.png) show the Linux WebView with disposable local checkouts. The keyboard check exercised two projects, three local repositories, alias rejection and archive/restore.
