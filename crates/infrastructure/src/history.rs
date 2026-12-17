@@ -162,7 +162,12 @@ pub(super) async fn within_capacity(
     run: RunId,
     pool: u16,
 ) -> Result<bool, Error> {
-    Ok(capacity(db, run).await?.check(0, pool).is_ok())
+    if capacity(db, run).await?.check(0, pool).is_err() {
+        return Ok(false);
+    }
+    crate::scheduler::allows_start(db, run, pool)
+        .await
+        .map_err(storage)
 }
 
 pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Budget, Error> {
@@ -187,15 +192,12 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
         Some(text) => decode(&text)?,
         // A pre-v7 clarification can still have an unsent answer. Do not
         // retroactively give it the next run's overrides or store a policy.
-        None => live.clone(),
+        None => live,
     };
     // Compare the inherited layers at freeze time with those in force now.
     // Consuming NextRun itself advances the preferences revision. Neither
     // that append nor an unrelated edit should revoke a run override.
-    let mut inherited = Settings {
-        ceilings: current.ceilings.clone(),
-        ..Settings::default()
-    };
+    let mut inherited = Settings::default();
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT scope, overrides FROM preferences p
          WHERE ((scope='user' AND owner='') OR (scope='project' AND owner=?1))
@@ -214,20 +216,21 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
             _ => return Err(Error::Storage),
         }
     }
-    let prior = inherited.effective().map_err(Error::Invalid)?;
     // T3 may continue background work while asking a native question or
     // resume it outside this process. Keep that reservation until observed.
     // Local plan questions follow a completed turn and need no active slot.
-    let (global, local): (i64, i64) = sqlx::query_as(
-        "SELECT count(*), count(*) FILTER(WHERE project_id=?)
-         FROM runs JOIN requests USING(request_id) JOIN progress USING(run_id)
-         WHERE revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
-         AND (json_extract(status,'$')='Active' OR
-              (json_extract(intent,'$.workflow')='Planning' AND EXISTS (
-                 SELECT 1 FROM planning g
-                 WHERE g.run_id=substr(runs.run_id,-36) AND g.sequence=progress.revision
-                 AND json_extract(g.state,'$.state')='NativePending'
-              )))",
+    let (global,local,running_plans,running_project_plans):(i64,i64,i64,i64)=sqlx::query_as(
+        "WITH active AS (
+           SELECT requests.project_id, json_extract(g.state,'$.state') AS phase,progress.status
+           FROM runs JOIN requests USING(request_id) JOIN progress USING(run_id)
+           LEFT JOIN planning g ON json_extract(intent,'$.workflow')='Planning'
+               AND g.run_id=substr(runs.run_id,-36) AND g.sequence=progress.revision
+           WHERE progress.revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
+         )
+         SELECT count(*), count(*) FILTER(WHERE project_id=?1),
+                count(*) FILTER(WHERE phase='Running'),
+                count(*) FILTER(WHERE phase='Running' AND project_id=?1)
+         FROM active WHERE json_extract(status,'$')='Active' OR phase='NativePending'",
     )
     .bind(&owner)
     .fetch_one(&mut *db)
@@ -249,15 +252,18 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
         {
             cap = cap.min(global);
         }
-        let now = live.limits[&key];
-        let before = prior.limits[&key];
-        if now.value < before.value {
-            cap = cap.min(now.value);
+        // The global limit is enforced separately. Applying it to both
+        // project preferences here can hide a later project tightening.
+        let now = current.inherited_limit(key);
+        if now < inherited.inherited_limit(key) {
+            cap = cap.min(now);
         }
         Ok(saved.min(cap))
     };
     Ok(Budget {
         global: global + scheduled,
+        running_plans,
+        running_project_plans,
         project: local + project_slots,
         global_limit: limit(Limit::GlobalAgents)?,
         provider_limit: provider

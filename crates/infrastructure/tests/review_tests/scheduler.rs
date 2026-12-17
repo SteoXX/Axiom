@@ -23,7 +23,7 @@ pub(super) fn provider() -> Provider {
     }
 }
 
-async fn project(dir: &Path, db: &SqliteJournal, name: &str) -> Project {
+pub(super) async fn project(dir: &Path, db: &SqliteJournal, name: &str) -> Project {
     let path = dir.join(name);
     assert!(
         std::process::Command::new("git")
@@ -61,7 +61,7 @@ async fn project(dir: &Path, db: &SqliteJournal, name: &str) -> Project {
     .unwrap()
 }
 
-async fn graph(
+pub(super) async fn graph(
     planner: &Planner<SqliteJournal, Fixture>,
     p: &Project,
     request: &Request,
@@ -89,14 +89,14 @@ async fn graph(
     propose(planner, &g, tasks, &[]).await
 }
 
-async fn view(db: &SqliteJournal, g: &Generation) -> Schedule {
+pub(super) async fn view(db: &SqliteJournal, g: &Generation) -> Schedule {
     db.schedule(g.input.run, &provider())
         .await
         .unwrap()
         .unwrap()
 }
 
-async fn set(db: &SqliteJournal, id: ProjectId, layer: Layer, changes: &[(Limit, u16)]) {
+pub(super) async fn set(db: &SqliteJournal, id: ProjectId, layer: Layer, changes: &[(Limit, u16)]) {
     let current = db.settings(id).await.unwrap();
     let mut prefs = current.layer(layer).clone();
     prefs.limits.extend(changes.iter().copied());
@@ -961,6 +961,10 @@ async fn narrower_frozen_global_budget_drains_for_a_single_slot() {
         .await
         .unwrap();
     for op in keys {
+        assert_eq!(
+            view(db, &gb).await.tasks[2].state,
+            TaskState::Queued(Some(Blocked::Priority))
+        );
         assert!(db.reserve(&provider()).await.unwrap().is_none());
         db.observe(op, Observation::Succeeded).await.unwrap();
     }
@@ -1072,4 +1076,124 @@ async fn stale_reconcile_after_a_pause_cannot_fence_original_grants() {
         .await
         .unwrap();
     assert!(db.active().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn disjoint_sibling_does_not_forfeit_an_older_runs_resource_priority() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let b = project(dir.path(), db, "Resource B").await;
+    let c = project(dir.path(), db, "Resource C").await;
+    let ga = graph(&p, &a, &request, &["needs-both"]).await;
+    let gb = graph(&p, &b, &request, &["left"]).await;
+    let gc = graph(&p, &c, &request, &["right"]).await;
+    let resources = |g: &Generation, n: usize, keys: &[&str]| {
+        (
+            g.plan().unwrap().tasks[n].id.clone(),
+            Requirements {
+                resources: keys.iter().copied().map(String::from).collect(),
+                ..Default::default()
+            },
+        )
+    };
+    for (g, key) in [(&gb, "r1"), (&gc, "r2")] {
+        db.enqueue(RequestId::new(), g, [resources(g, 0, &[key])].into(), false)
+            .await
+            .unwrap();
+    }
+    let left = db.reserve(&provider()).await.unwrap().unwrap();
+    // Join before the second grant. While the first start is still
+    // uncertain, it cannot stop another project from taking r2.
+    db.enqueue(
+        RequestId::new(),
+        &ga,
+        [resources(&ga, 0, &["r1", "r2"])].into(),
+        false,
+    )
+    .await
+    .unwrap();
+    let right = db.reserve(&provider()).await.unwrap().unwrap();
+    for l in [&left, &right] {
+        db.observe(l.lease.operation, Observation::Running)
+            .await
+            .unwrap();
+    }
+    assert_eq!(left.task.project, b.id);
+    assert_eq!(right.task.project, c.id);
+
+    let x = left.lease.operation;
+    let y = right.lease.operation;
+    for (pr, name, key) in [(&a, "sibling", ""), (&b, "left", "r1"), (&c, "right", "r2")] {
+        let g = graph(&p, pr, &request, &[name]).await;
+        let reqs = if key.is_empty() {
+            BTreeMap::new()
+        } else {
+            [resources(&g, 0, &[key])].into()
+        };
+        db.enqueue(RequestId::new(), &g, reqs, false).await.unwrap();
+    }
+    db.observe(x, Observation::Succeeded).await.unwrap();
+    let other = db
+        .reserve(&provider())
+        .await
+        .unwrap()
+        .expect("expected unrelated work");
+    assert_eq!(other.task.id.to_string(), "sibling");
+    db.observe(other.lease.operation, Observation::Running)
+        .await
+        .unwrap();
+
+    // Serving a disjoint run in A changes its project cursor, not the
+    // older request's priority for r1. The next scan still protects it.
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.observe(y, Observation::Succeeded).await.unwrap();
+    let after = SqliteJournal::open(dir.path()).await.unwrap();
+    let first = after.reserve(&provider()).await.unwrap().unwrap();
+    assert_eq!(first.task.id.to_string(), "needs-both");
+    assert_eq!(first.task.project, a.id);
+}
+#[tokio::test]
+async fn new_planning_turns_cannot_repeatedly_take_the_last_released_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, a, request) = setup(dir.path()).await;
+    p.journal = p.journal.with_provider_limit(1);
+    let db = &p.journal;
+    let g = graph(&p, &a, &request, &["old"]).await;
+    let mut first = input();
+    first.run = RunId::new();
+    let project = first.project;
+    let mut running = p.start(first, project, Model::SolMedium).await.unwrap();
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let pool = Provider {
+        capacity: 1,
+        ..provider()
+    };
+
+    running.sequence += 1;
+    running.state = State::Failed;
+    db.append(&running).await.unwrap();
+    for _ in 0..8 {
+        let mut next = input();
+        next.project = project;
+        next.run = RunId::new();
+        next.request = RequestId::new();
+        assert_eq!(
+            p.start(next.clone(), project, Model::SolMedium).await,
+            Err(Error::Limit)
+        );
+        assert!(db.generation(next.run).await.unwrap().is_none());
+    }
+    let first = db.reserve(&pool).await.unwrap().unwrap();
+    assert_eq!(first.task.project, a.id);
+    db.observe(first.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    let mut next = input();
+    next.project = project;
+    next.run = RunId::new();
+    next.request = RequestId::new();
+    p.start(next, project, Model::SolMedium).await.unwrap();
 }

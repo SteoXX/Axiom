@@ -10,9 +10,7 @@ use axiom_engine::{
     feature::Run,
     ids::{OperationId, RequestId, RunId},
     planning::{Generation, TaskId},
-    scheduler::{
-        Control, Error, Launch, Observation, Provider, Requirements, Schedule, State, TaskState,
-    },
+    scheduler::{Control, Error, Launch, Observation, Requirements, Schedule, State, TaskState},
 };
 use axiom_infrastructure::{
     SqliteJournal,
@@ -64,7 +62,7 @@ pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Sign
 #[derive(Clone, PartialEq)]
 pub(crate) struct Snapshot {
     pub schedule: Option<Schedule>,
-    controlled: bool,
+    unavailable: Option<Error>,
     pub operation: Option<axiom_engine::scheduler::OperationId>,
     pub worker: Option<Run>,
 }
@@ -91,8 +89,10 @@ pub(crate) fn use_snapshot(
             let db = open().await?;
             let pool = match cli {
                 Some(cli) => cli.worker().pool().await,
-                None => Provider::default(),
+                None => Err(Error::Offline),
             };
+            let unavailable = pool.as_ref().err().copied();
+            let pool = pool.unwrap_or_default();
             let mut schedule = db.schedule(run, &pool).await?;
             if let Some(s) = &schedule {
                 for task in &s.tasks {
@@ -119,7 +119,7 @@ pub(crate) fn use_snapshot(
             Ok(Snapshot {
                 schedule,
                 operation,
-                controlled: pool.controlled,
+                unavailable,
                 worker,
             })
         }
@@ -140,9 +140,7 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
             let db = open().await?;
             match command {
                 Command::Enqueue(g, resources) => {
-                    if !cli.as_ref().ok_or(Error::Invalid)?.pool().await.controlled {
-                        return Err(Error::Invalid);
-                    }
+                    cli.as_ref().ok_or(Error::Offline)?.pool().await?;
                     let (task, _) = execution::local_writer(&g).ok_or(Error::Invalid)?;
                     let requirements = Requirements {
                         resources: resources
@@ -226,7 +224,7 @@ async fn coordinate(
         for launch in db.active().await? {
             queue(launch, false);
         }
-        let pool = cli.pool().await;
+        let pool = cli.pool().await.unwrap_or_default();
         while let Some(launch) = db.reserve(&pool).await? {
             driver.write().starting.insert(launch.lease.operation);
             queue(launch, true);
@@ -252,10 +250,16 @@ async fn coordinate(
                         Ok(Observation::Running) => running = true,
                         Ok(Observation::Unknown) => {}
                         Ok(_) => released = true,
-                        Err(_) => driver.write().failure = Some(Error::Storage),
+                        Err(error) => {
+                            driver.write().failure = Some(match error {
+                                axiom_engine::feature::Error::Stale => Error::Stale,
+                                axiom_engine::feature::Error::Storage => Error::Storage,
+                                _ => Error::Worker,
+                            })
+                        }
                     }
                 }
-                Err(_) => driver.write().failure = Some(Error::Storage),
+                Err(_) => driver.write().failure = Some(Error::Worker),
             }
             driver.write().revision += 1;
         }
@@ -303,7 +307,7 @@ pub(crate) fn Controls(
                 rsx!{
                     div{class:"plan-actions pipeline-bar",
                         strong {role:"status", {l.execution} " · " {s.tasks.iter().filter(|t|t.state==TaskState::Succeeded).count().to_string()} " / {s.tasks.len()}"}
-                        if pending && !snapshot.controlled {span {{l.profile}}}
+                        if (pending||active) && let Some(problem)=snapshot.unavailable {span {{language.schedule_error(problem)}}}
                         if s.state==State::Cancelled && active {
                             span{ {l.cancel_requested} }
                         } else if paused {span{ {l.paused} }}
@@ -324,8 +328,8 @@ pub(crate) fn Controls(
             }}
         }else if execution::local_writer(&g).is_none(){
             small{ {l.adapter} }
-        }else if !snapshot.controlled{
-            p{class:"notice", {l.profile} }
+        }else if let Some(problem)=snapshot.unavailable{
+            p{class:"notice", {language.schedule_error(problem)} }
         }else{
             div{class:"plan-actions pipeline-bar",
                 label{{l.resources} input{r#type:"text",id:"worker-resources",disabled,value:resources(),oninput:move|e|{consent.set(false);resources.set(e.value())}}}
@@ -343,6 +347,23 @@ pub(crate) fn Controls(
 mod tests {
     use super::*;
     use axiom_engine::scheduler::Lease;
+
+    #[test]
+    fn recovery_guidance_distinguishes_qualification_and_observation_errors() {
+        for language in [Language::English, Language::Italian] {
+            let messages: std::collections::BTreeSet<_> = [
+                Error::Storage,
+                Error::Stale,
+                Error::Worker,
+                Error::Profile,
+                Error::Offline,
+                Error::Limit,
+            ]
+            .map(|error| language.schedule_error(error))
+            .into();
+            assert_eq!(messages.len(), 6);
+        }
+    }
 
     #[test]
     fn unrelated_waiters_and_starts_do_not_block_recovery_after_restart() {

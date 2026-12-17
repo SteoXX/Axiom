@@ -247,14 +247,14 @@ async fn worker_receipt(home: &std::path::Path, policy: &str) -> Result<u16, Err
     let receipt = home.join("axiom-worker-policy");
     let meta = tokio::fs::symlink_metadata(&receipt)
         .await
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_| Error::ProjectAmbiguous)?;
     if !meta.is_file() || meta.len() > 1024 {
-        return Err(Error::Unavailable);
+        return Err(Error::ProjectAmbiguous);
     }
     let saved = tokio::fs::read_to_string(receipt)
         .await
-        .map_err(|_| Error::Unavailable)?;
-    worker_slots(&saved, policy).ok_or(Error::Unavailable)
+        .map_err(|_| Error::ProjectAmbiguous)?;
+    worker_slots(&saved, policy).ok_or(Error::ProjectAmbiguous)
 }
 
 impl WorkerCli {
@@ -293,22 +293,26 @@ impl WorkerCli {
         else {
             return Err(Error::Unavailable);
         };
+        if !policy.contains("The running server (pid ") {
+            return Err(Error::Unavailable);
+        }
         local_defaults(home, &policy).await?;
         worker_receipt(home, &policy).await
     }
 
     /// The caller has separately authorized the approved plan, its commands
     /// and subscription route. No additional paid route can be selected here.
-    pub async fn pool(&self) -> axiom_engine::scheduler::Provider {
-        use axiom_engine::planning::Capability::*;
-        let capacity = self.qualified().await.ok();
-        axiom_engine::scheduler::Provider {
-            capacity: capacity.unwrap_or_default(),
-            capabilities: [Read, Write, Check].into(),
-            permitted: true,
-            paid_usage_allowed_or_unused: true,
-            controlled: capacity.is_some(),
-        }
+    pub async fn pool(
+        &self,
+    ) -> Result<axiom_engine::scheduler::Provider, axiom_engine::scheduler::Error> {
+        use axiom_engine::scheduler::{Error as Admission, Provider};
+        self.qualified()
+            .await
+            .map(Provider::local)
+            .map_err(|e| match e {
+                Error::Unavailable if cfg!(target_os = "linux") => Admission::Offline,
+                _ => Admission::Profile,
+            })
     }
 }
 

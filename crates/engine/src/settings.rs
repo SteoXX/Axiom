@@ -145,6 +145,17 @@ impl Settings {
         })
     }
 
+    /// Compare a single inherited preference across revisions. Run overrides,
+    /// ceilings and other limits must not mask a change to this value.
+    pub fn inherited_limit(&self, key: Limit) -> u16 {
+        self.project
+            .limits
+            .get(&key)
+            .or_else(|| self.user.limits.get(&key))
+            .copied()
+            .unwrap_or_else(|| key.builtin())
+    }
+
     /// A newer hard ceiling can restrict a frozen run before its next effect.
     pub fn hard_ceiling(&self, key: Limit) -> u16 {
         self.ceilings.limits.get(&key).copied().unwrap_or_else(|| {

@@ -5,8 +5,8 @@ use axiom_engine::{
     ids::{RequestId, RunId},
     planning::{self as plan, Generation, TaskId},
     scheduler::{
-        Admission, Control, Error, Launch, Observation, OperationId, Provider, Requirements,
-        Schedule, Selection, TaskState, Waiters,
+        Admission, Control, Error, Launch, Observation, OperationId, Pending, Provider,
+        Requirements, Schedule, TaskState,
     },
 };
 use sqlx::SqliteConnection;
@@ -116,6 +116,20 @@ async fn load(
     Ok(Some((s, g)))
 }
 
+async fn checked_snapshot(
+    db: &mut SqliteConnection,
+    expected: &Schedule,
+) -> Result<Schedule, Error> {
+    let (saved, _) = load(db, expected.run).await?.ok_or(Error::Stale)?;
+    if saved.sequence != expected.sequence
+        || saved.project != expected.project
+        || saved.plan_sequence != expected.plan_sequence
+    {
+        return Err(Error::Stale);
+    }
+    Ok(saved)
+}
+
 async fn held(db: &mut SqliteConnection) -> Result<Vec<Launch>, Error> {
     let rows: Vec<String> =
         sqlx::query_scalar("SELECT DISTINCT run_id FROM active_leases ORDER BY run_id")
@@ -157,26 +171,85 @@ async fn admission<'a>(
     })
 }
 
-async fn queued(db: &mut SqliteConnection) -> Result<Vec<RunId>, Error> {
-    let queue: Vec<String> = sqlx::query_scalar(
-            "SELECT s.run_id FROM current_schedules s
-             JOIN schedules first ON first.run_id=s.run_id AND first.sequence=1
-             WHERE json_extract(s.state, '$.state')='Running'
-             AND EXISTS (SELECT 1 FROM json_each(s.state, '$.tasks') t
-                         WHERE json_type(t.value, '$.state.Queued') IS NOT NULL)
-             ORDER BY coalesce((SELECT max(id) FROM schedules grants
-                               WHERE grants.project_id=s.project_id AND grants.operation IS NOT NULL),
-                               (SELECT max(id) - 1 FROM schedules prior
-                                WHERE prior.operation IS NOT NULL AND prior.id < first.id), 0),
-                      first.id",
+async fn queued(db: &mut SqliteConnection) -> Result<Vec<(RunId, (i64, i64))>, Error> {
+    let queue: Vec<(String, i64, i64)> = sqlx::query_as(
+        "WITH candidates AS (
+           SELECT s.run_id,s.project_id,first.id AS original,
+             coalesce((SELECT max(id)-1 FROM schedules prior
+                       WHERE prior.operation IS NOT NULL AND prior.id<first.id),0) AS arrival
+           FROM current_schedules s
+           JOIN schedules first ON first.run_id=s.run_id AND first.sequence=1
+           WHERE json_extract(s.state,'$.state')='Running'
+           AND EXISTS (SELECT 1 FROM json_each(s.state,'$.tasks') t
+                       WHERE json_type(t.value,'$.state.Queued') IS NOT NULL)
         )
-        .fetch_all(db)
-        .await
-        .map_err(storage)?;
+        SELECT c.run_id,coalesce((SELECT max(id) FROM schedules g
+               WHERE g.run_id=c.run_id AND g.operation IS NOT NULL),c.arrival),c.original
+        FROM candidates c
+        ORDER BY coalesce((SELECT max(id) FROM schedules g
+                           WHERE g.project_id=c.project_id AND g.operation IS NOT NULL),
+                          c.arrival),c.original",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(storage)?;
     queue
-        .iter()
-        .map(|row| RunId::parse(row).map_err(storage))
+        .into_iter()
+        .map(|(run, rank, first)| Ok((RunId::parse(&run).map_err(storage)?, (rank, first))))
         .collect()
+}
+
+async fn project_queue(
+    db: &mut SqliteConnection,
+    provider: &Provider,
+    profile_limit: u16,
+) -> Result<Vec<Pending>, Error> {
+    let held = held(db).await?;
+    let mut queue = Vec::new();
+    for (run, rank) in queued(db).await? {
+        let (schedule, g) = load(db, run).await?.ok_or(Error::Storage)?;
+        let a = admission(db, &g, provider, &held, profile_limit).await?;
+        queue.push(Pending::new(schedule, g, rank, &a)?);
+    }
+    Pending::prioritize(&mut queue)?;
+    Ok(queue)
+}
+
+/// Called after recording the tentative legacy start. A denied start rolls
+/// its complete transaction back, including settings consumption. Never
+/// count a reservation a second time when an existing feature advances.
+pub(super) async fn allows_start(
+    db: &mut SqliteConnection,
+    run: RunId,
+    pool: u16,
+) -> Result<bool, Error> {
+    let queue = queued(db).await?;
+    if queue.is_empty() {
+        return Ok(true);
+    }
+    let (owner,previous):(Option<String>,Option<String>)=sqlx::query_as(
+        "SELECT project_id,(SELECT json_extract(status,'$') FROM progress WHERE run_id=?1 ORDER BY revision DESC LIMIT 1 OFFSET 1)
+         FROM requests JOIN runs USING(request_id) WHERE run_id=?1"
+    ).bind(run.to_string()).fetch_one(&mut *db).await.map_err(storage)?;
+    if previous.as_deref() == Some("Active") {
+        return Ok(true);
+    }
+    let held = held(db).await?;
+    let provider = Provider::local(pool);
+    for (queued, _) in queue {
+        let (mut schedule, g) = load(db, queued).await?.ok_or(Error::Storage)?;
+        let same = owner
+            .as_ref()
+            .is_some_and(|s| s == &schedule.project.to_string());
+        let mut a = admission(db, &g, &provider, &held, pool).await?;
+        a.budget.global -= 1;
+        a.budget.project -= i64::from(same);
+        schedule.project_queue(&g, &a)?;
+        if schedule.displaced_by_start(&g, &a, same)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl SqliteJournal {
@@ -227,9 +300,17 @@ impl SqliteJournal {
         let Some((mut schedule, g)) = load(&mut tx, run).await? else {
             return Ok(None);
         };
-        let held = held(&mut tx).await?;
-        let a = admission(&mut tx, &g, provider, &held, self.provider_limit).await?;
-        schedule.project_queue(&g, &a)?;
+        if let Some(row) = project_queue(&mut tx, provider, self.provider_limit)
+            .await?
+            .into_iter()
+            .find(|row| row.schedule.run == run)
+        {
+            schedule = row.schedule;
+        } else {
+            let held = held(&mut tx).await?;
+            let a = admission(&mut tx, &g, provider, &held, self.provider_limit).await?;
+            schedule.project_queue(&g, &a)?;
+        }
         tx.commit().await.map_err(storage)?;
         Ok(Some(schedule))
     }
@@ -248,7 +329,7 @@ impl SqliteJournal {
     pub async fn waiting_for_capacity(&self, provider: &Provider) -> Result<bool, Error> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         let held = held(&mut tx).await?;
-        for run in queued(&mut tx).await? {
+        for (run, _) in queued(&mut tx).await? {
             let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
             let a = admission(&mut tx, &g, provider, &held, self.provider_limit).await?;
             schedule.project_queue(&g, &a)?;
@@ -271,30 +352,17 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        let held = held(&mut tx).await?;
-        let mut draining = Vec::new();
-        let mut waiters = Waiters::default();
-        for run in queued(&mut tx).await? {
-            let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
-            if draining.contains(&schedule.project) {
-                continue;
-            }
-            let a = admission(&mut tx, &g, provider, &held, self.provider_limit).await?;
-            match schedule.select(&g, &a, &mut waiters)? {
-                Selection::Grant(launch) => {
-                    append(
-                        &mut tx,
-                        &schedule,
-                        RequestId::new(),
-                        Event::Grant(launch.lease.operation),
-                    )
-                    .await?;
-                    tx.commit().await.map_err(storage)?;
-                    return Ok(Some(*launch));
-                }
-                Selection::Drain => break,
-                Selection::DrainProject => draining.push(schedule.project),
-                Selection::Skip => {}
+        for mut row in project_queue(&mut tx, provider, self.provider_limit).await? {
+            if let Some(launch) = row.grant(provider)? {
+                append(
+                    &mut tx,
+                    &row.schedule,
+                    RequestId::new(),
+                    Event::Grant(launch.lease.operation),
+                )
+                .await?;
+                tx.commit().await.map_err(storage)?;
+                return Ok(Some(launch));
             }
         }
         tx.commit().await.map_err(storage)?;
@@ -312,13 +380,7 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        let (mut schedule, _) = load(&mut tx, expected.run).await?.ok_or(Error::Stale)?;
-        if expected.sequence != schedule.sequence
-            || expected.project != schedule.project
-            || expected.plan_sequence != schedule.plan_sequence
-        {
-            return Err(Error::Stale);
-        }
+        let mut schedule = checked_snapshot(&mut tx, expected).await?;
         let budget = history::capacity(&mut tx, schedule.run)
             .await
             .map_err(storage)?;
@@ -390,13 +452,7 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        let (saved, _) = load(&mut tx, expected.run).await?.ok_or(Error::Stale)?;
-        if saved.sequence != expected.sequence
-            || saved.project != expected.project
-            || saved.plan_sequence != expected.plan_sequence
-        {
-            return Err(Error::Stale);
-        }
+        let saved = checked_snapshot(&mut tx, expected).await?;
         for &op in operations {
             if !saved
                 .tasks

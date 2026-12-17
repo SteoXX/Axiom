@@ -57,8 +57,26 @@ pub struct Provider {
     pub controlled: bool,
 }
 
+impl Provider {
+    /// Capacity and capabilities of the qualified local route. Constructing
+    /// this description does not grant permission to invoke a provider.
+    pub fn local(capacity: u16) -> Self {
+        use Capability::*;
+        Self {
+            capacity,
+            capabilities: [Read, Write, Check].into(),
+            permitted: true,
+            paid_usage_allowed_or_unused: true,
+            controlled: true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    Offline,
+    Profile,
+    Worker,
     Storage,
     Stale,
     Unapproved,
@@ -71,6 +89,7 @@ pub enum Error {
 pub enum Blocked {
     Paused,
     Unavailable,
+    Priority,
     Dependency,
     Permission,
     PaidUsage,
@@ -172,6 +191,10 @@ pub struct Schedule {
 pub struct Budget {
     pub global: i64,
     pub project: i64,
+    /// Subset of existing turns that have a confirmed running receipt.
+    /// Used for projection only. These still consume capacity until terminal.
+    pub running_plans: i64,
+    pub running_project_plans: i64,
     pub global_limit: u16,
     pub provider_limit: u16,
     pub project_limit: u16,
@@ -221,16 +244,104 @@ fn conflict(
         .then_some(Blocked::Files)
 }
 
-/// Exists only during one ordered scan. An older waiter can keep a younger
-/// grant from reoccupying a needed resource. No lease or slot is issued.
-#[derive(Default)]
-pub struct Waiters(Vec<(Requirements, Task)>);
+/// One read of the ready queue. The journal supplies the project rotation
+/// order and the run's own durable rank. Serving another run of that project
+/// must not erase the first run's place in line for a shared resource.
+pub struct Pending {
+    pub schedule: Schedule,
+    pub generation: Generation,
+    rank: (i64, i64),
+    drain: Vec<bool>,
+}
 
-impl Waiters {
-    fn conflicts(&self, requirements: &Requirements, task: &Task) -> bool {
-        self.0
+impl Pending {
+    pub fn new(
+        mut schedule: Schedule,
+        generation: Generation,
+        rank: (i64, i64),
+        a: &Admission<'_>,
+    ) -> Result<Self, Error> {
+        schedule.project_queue(&generation, a)?;
+        let drain = schedule
+            .tasks
             .iter()
-            .any(|(r, t)| conflict(requirements, task, r, t).is_some())
+            .zip(&generation.plan().ok_or(Error::Storage)?.tasks)
+            .map(|(t, task)| {
+                matches!(
+                    t.state,
+                    TaskState::Queued(
+                        None | Some(
+                            Blocked::Global
+                                | Blocked::Project
+                                | Blocked::Provider
+                                | Blocked::Resource
+                                | Blocked::Files
+                        )
+                    )
+                ) && a.can_drain(&t.requirements, task)
+            })
+            .collect();
+        Ok(Self {
+            schedule,
+            generation,
+            rank,
+            drain,
+        })
+    }
+
+    /// Enforce aging for contended files and named resources independently
+    /// of project rotation. This is a projection only. No slot is held.
+    pub fn prioritize(queue: &mut [Self]) -> Result<(), Error> {
+        let mut order: Vec<_> = queue.iter_mut().collect();
+        order.sort_by_key(|row| row.rank);
+        let mut older = vec![];
+        for row in order {
+            let tasks = &row.generation.plan().ok_or(Error::Storage)?.tasks;
+            for (i, t) in row.schedule.tasks.iter_mut().enumerate() {
+                if !row.drain[i] {
+                    continue;
+                }
+                let task = &tasks[i];
+                if older
+                    .iter()
+                    .any(|&(req, other)| conflict(&t.requirements, task, req, other).is_some())
+                {
+                    t.state = TaskState::Queued(Some(Blocked::Priority));
+                    row.drain[i] = false;
+                } else {
+                    older.push((&t.requirements, task));
+                }
+            }
+        }
+        // A narrower budget may need several releases. Do not replenish
+        // the exhausted budget while its oldest eligible contender waits.
+        let mut global = false;
+        let mut projects = Vec::new();
+        for row in queue {
+            let owner = row.schedule.project;
+            for (i, t) in row.schedule.tasks.iter_mut().enumerate() {
+                if global || projects.contains(&owner) {
+                    if t.state == TaskState::Queued(None) {
+                        t.state = TaskState::Queued(Some(Blocked::Priority));
+                    }
+                } else if row.drain[i] {
+                    match t.state {
+                        TaskState::Queued(Some(Blocked::Project)) => {
+                            projects.push(owner);
+                        }
+                        TaskState::Queued(Some(Blocked::Global | Blocked::Provider)) => {
+                            global = true
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn grant(&mut self, provider: &Provider) -> Result<Option<Launch>, Error> {
+        self.schedule.grant(&self.generation, provider)
     }
 }
 
@@ -239,6 +350,8 @@ impl Admission<'_> {
     /// compatible project for a group which needs an unresolved lease to end.
     fn can_drain(&self, req: &Requirements, task: &Task) -> bool {
         let mut available = self.budget;
+        available.global -= self.budget.running_plans;
+        available.project -= self.budget.running_project_plans;
         for held in self.held {
             if held.lease.unknown {
                 if conflict(req, task, &held.requirements, &held.task).is_some() {
@@ -482,6 +595,39 @@ impl Schedule {
         Ok(())
     }
 
+    /// A later unscheduled start cannot take the last slot needed by an
+    /// eligible waiter. The caller has subtracted that tentative start and
+    /// projected the queue under the same SQLite write lock.
+    pub fn displaced_by_start(
+        &self,
+        g: &Generation,
+        a: &Admission<'_>,
+        same_project: bool,
+    ) -> Result<bool, Error> {
+        let tasks = &g.plan().ok_or(Error::Storage)?.tasks;
+        Ok(self.tasks.iter().zip(tasks).any(|(t, task)| {
+            if !matches!(
+                t.state,
+                TaskState::Queued(
+                    None | Some(Blocked::Global | Blocked::Project | Blocked::Provider)
+                )
+            ) || !a.can_drain(&t.requirements, task)
+            {
+                return false;
+            }
+            let mut after = a.budget;
+            after.global += 1;
+            after.project += i64::from(same_project);
+            let slots = i64::from(t.requirements.slots());
+            let total = after
+                .global_limit
+                .min(after.provider_limit)
+                .min(a.provider.capacity);
+            after.global + slots > i64::from(total)
+                || (same_project && after.project + slots > i64::from(after.project_limit))
+        }))
+    }
+
     /// An idle driver only needs to poll for work that could start when
     /// existing reservations, including other workflows, are released.
     pub fn waiting_for_capacity(&self, admission: &Admission<'_>) -> bool {
@@ -514,45 +660,19 @@ impl Schedule {
         })
     }
 
-    /// The same rule covers weighted grants and single workers with
-    /// narrower frozen limits than the other queued projects.
-    pub fn select(
-        &mut self,
-        g: &Generation,
-        admission: &Admission<'_>,
-        waiters: &mut Waiters,
-    ) -> Result<Selection, Error> {
-        self.project_queue(g, admission)?;
-        let tasks = &g.plan().ok_or(Error::Storage)?.tasks;
-        for (i, task) in tasks.iter().enumerate() {
+    fn grant(&mut self, g: &Generation, provider: &Provider) -> Result<Option<Launch>, Error> {
+        if let Some(i) = self
+            .tasks
+            .iter()
+            .position(|t| t.state == TaskState::Queued(None))
+        {
             let t = &mut self.tasks[i];
-            if waiters.conflicts(&t.requirements, task) {
-                continue;
-            }
-            match t.state {
-                TaskState::Queued(None) => {}
-                TaskState::Queued(Some(
-                    reason @ (Blocked::Project
-                    | Blocked::Global
-                    | Blocked::Provider
-                    | Blocked::Resource
-                    | Blocked::Files),
-                )) if admission.can_drain(&t.requirements, task) => match reason {
-                    Blocked::Project => return Ok(Selection::DrainProject),
-                    Blocked::Resource | Blocked::Files => {
-                        waiters.0.push((t.requirements.clone(), task.clone()));
-                        continue;
-                    }
-                    _ => return Ok(Selection::Drain),
-                },
-                _ => continue,
-            }
             let lease = Lease {
                 operation: OperationId::new(),
                 slots: t.requirements.slots(),
                 cancel_requested: false,
                 unknown: true,
-                provider_capacity: admission.provider.capacity,
+                provider_capacity: provider.capacity,
             };
             t.state = TaskState::Active(lease);
             t.operation = Some(lease.operation);
@@ -565,15 +685,8 @@ impl Schedule {
             self.advance()?;
             let mut launch = self.launch(g, &self.tasks[i], lease)?;
             launch.start = Some(lease.operation);
-            return Ok(Selection::Grant(Box::new(launch)));
+            return Ok(Some(launch));
         }
-        Ok(Selection::Skip)
+        Ok(None)
     }
-}
-
-pub enum Selection {
-    Grant(Box<Launch>),
-    Skip,
-    DrainProject,
-    Drain,
 }
