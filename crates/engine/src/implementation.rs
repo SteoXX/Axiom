@@ -5,7 +5,7 @@ use crate::{
     feature::{AgentStatus, Error, Feature, FeatureThreads, Journal, Phase, Run, Worktrees},
 };
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
@@ -46,6 +46,8 @@ pub struct Candidate {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
+    pub directory: PathBuf,
+    pub checkout_changed: bool,
     pub exit: Option<i32>,
     pub duration_ms: u64,
     pub output: String,
@@ -73,6 +75,7 @@ pub struct Implementation {
 pub trait CandidateOps {
     fn commit(&self, run: &Run) -> impl Future<Output = Result<Candidate, Error>>;
     fn inspect(&self, run: &Run) -> impl Future<Output = Result<Candidate, Error>>;
+    fn check_copy(&self, run: &Run, sha: &str) -> impl Future<Output = Result<(), Error>>;
     fn test(
         &self,
         run: &Run,
@@ -80,13 +83,18 @@ pub trait CandidateOps {
     ) -> impl Future<Output = Result<Evidence, Error>>;
 }
 
-fn completed(run: &Run) -> bool {
-    !run.cancelled
-        && run.phase == Phase::Bound
-        && run
-            .binding
-            .as_ref()
-            .is_some_and(|b| b.status == AgentStatus::Completed && run.project == Some(b.project))
+impl Run {
+    pub fn completed(&self) -> bool {
+        !self.cancelled
+            && self.phase == Phase::Bound
+            && self.binding.as_ref().is_some_and(|b| {
+                b.status == AgentStatus::Completed && self.project == Some(b.project)
+            })
+    }
+
+    pub fn check_path(&self) -> PathBuf {
+        self.path.with_file_name(format!("{}-check", self.id))
+    }
 }
 
 async fn advance(journal: &impl Journal, run: &mut Run, stage: Stage) -> Result<(), Error> {
@@ -109,19 +117,23 @@ pub async fn inspect_local(
     };
     if let Some(task) = &run.implementation {
         match task.stage {
-            Stage::Committing if completed(&run) => {
+            Stage::Committing if run.completed() => {
                 if let Ok(candidate) = git.inspect(&run).await {
                     run.implementation.as_mut().unwrap().candidate = Some(candidate);
                     advance(journal, &mut run, Stage::Committed).await?;
                 }
             }
             Stage::Passed | Stage::Committed | Stage::Failed if task.candidate.is_some() => {
-                let current = completed(&run)
+                let current = run.completed()
                     && git.inspect(&run).await.ok().as_ref() == task.candidate.as_ref();
-                if !current
-                    || (task.stage == Stage::Passed
-                        && task.evidence.as_ref().and_then(|e| e.exit) != Some(0))
-                {
+                let verified = task.stage != Stage::Passed
+                    || (task.evidence.as_ref().is_some_and(|e| {
+                        e.exit == Some(0) && e.directory == run.check_path() && !e.checkout_changed
+                    }) && git
+                        .check_copy(&run, &task.candidate.as_ref().unwrap().sha)
+                        .await
+                        .is_ok());
+                if !current || !verified {
                     advance(journal, &mut run, Stage::Stale).await?;
                 }
             }
@@ -160,7 +172,7 @@ impl<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads> Feature<J, G, P
 
     pub async fn verify_candidate(&self, expected: i64) -> Result<Run, Error> {
         let mut run = self.current(expected).await?;
-        if !completed(&run) {
+        if !run.completed() {
             return Err(Error::Busy);
         }
         let task = run.implementation.as_ref().ok_or(Error::InvalidInput)?;
@@ -205,9 +217,13 @@ impl<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads> Feature<J, G, P
                 return Err(error);
             }
         };
+        let directory = run.check_path();
         let observed = self.git.inspect(&run).await;
         let task = run.implementation.as_mut().unwrap();
-        let stage = if observed.as_ref().ok() != task.candidate.as_ref() {
+        let stage = if evidence.checkout_changed
+            || evidence.directory != directory
+            || observed.as_ref().ok() != task.candidate.as_ref()
+        {
             Stage::Stale
         } else if evidence.exit == Some(0) {
             Stage::Passed

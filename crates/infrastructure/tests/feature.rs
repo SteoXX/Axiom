@@ -740,7 +740,7 @@ async fn lost_commit_or_test_ack_never_replays_a_write_on_reopen() {
         assert!(task.evidence.is_none());
         if lost == Stage::Committed {
             assert_eq!(task.stage, Stage::Committed);
-            assert!(!run.path.join("private").exists());
+            assert!(!run.check_path().join("private").exists());
             engine.verify_candidate(restored.revision).await.unwrap();
         } else {
             assert_eq!(task.stage, Stage::Testing);
@@ -749,8 +749,57 @@ async fn lost_commit_or_test_ack_never_replays_a_write_on_reopen() {
                 Err(Error::Busy)
             );
         }
-        assert_eq!(fs::read(run.path.join("private")).unwrap(), b"check");
+        assert_eq!(
+            fs::read(run.check_path().join("private")).unwrap(),
+            b"check"
+        );
         assert_eq!(fake.launches.get(), 1);
         assert_eq!(git(&run.path, &["rev-parse", "HEAD"]), head);
+        if lost == Stage::Passed {
+            let abandoned = engine.cancel(restored.revision).await.unwrap();
+            assert!(abandoned.cancelled && abandoned.permits_replacement());
+            assert_eq!(
+                engine.cleanup(abandoned.revision).await,
+                Err(Error::Uncertain)
+            );
+            assert_eq!(
+                engine.verify_candidate(abandoned.revision).await,
+                Err(Error::Busy)
+            );
+            let fresh = engine
+                .implement(
+                    abandoned.revision,
+                    &repo.main,
+                    &repo.root,
+                    request("print(1)"),
+                )
+                .await
+                .unwrap();
+            assert_ne!(fresh.path, run.path);
+        }
     }
+}
+
+#[tokio::test]
+async fn cancelled_worker_completion_does_not_authorize_a_commit_or_check() {
+    let repo = Repo::new();
+    let fake = Fake::default();
+    fake.running.set(true);
+    let engine = repo.feature(&fake).await;
+    let run = engine
+        .implement(0, &repo.main, &repo.root, request("print('unreachable')"))
+        .await
+        .unwrap();
+    let cancelled = engine.cancel(run.revision).await.unwrap();
+    assert!(!cancelled.permits_replacement());
+    fake.running.set(false);
+    let observed = engine.reconcile().await.unwrap();
+    assert!(observed.cancelled && observed.permits_replacement());
+    assert_eq!(
+        engine.verify_candidate(observed.revision).await,
+        Err(Error::Busy)
+    );
+    assert_eq!(git(&run.path, &["rev-parse", "HEAD"]), run.base);
+    assert!(!run.check_path().exists());
+    assert!(run.path.join("feature.txt").exists());
 }

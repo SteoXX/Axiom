@@ -11,6 +11,35 @@ use sqlx::{
 };
 use std::path::Path;
 
+// A v1/v2 journal may predate private implementation evidence. Tighten the
+// application file without changing the permissions of a caller's directory.
+#[cfg(unix)]
+async fn private_database(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use tokio::fs::{OpenOptions, symlink_metadata};
+    if symlink_metadata(path).await.is_ok_and(|m| !m.is_file()) {
+        return Err(Error::Storage);
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .await
+        .map_err(|_| Error::Storage)?;
+    let meta = file.metadata().await.map_err(|_| Error::Storage)?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(Error::Storage);
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct SqliteJournal(SqlitePool);
 
@@ -23,14 +52,22 @@ impl SqliteJournal {
         if !directory.is_absolute() {
             return Err(Error::Storage);
         }
-        tokio::fs::create_dir_all(directory)
+        let mut builder = tokio::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder
+            .create(directory)
             .await
             .map_err(|_| Error::Storage)?;
+        let database = directory.join("clarifications.sqlite3");
+        #[cfg(unix)]
+        private_database(&database).await?;
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
                 SqliteConnectOptions::new()
-                    .filename(directory.join("clarifications.sqlite3"))
+                    .filename(database)
                     .create_if_missing(true),
             )
             .await
@@ -173,6 +210,22 @@ mod tests {
             .unwrap();
         assert_eq!(state, "fixture");
         assert!(feature::Journal::current(&db).await.unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_and_reopened_journals_are_private() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let file = profile.join("clarifications.sqlite3");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        SqliteJournal::open(&profile).await.unwrap().close().await;
+        assert_eq!(mode(&profile), 0o700);
+        assert_eq!(mode(&file), 0o600);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        SqliteJournal::open(&profile).await.unwrap().close().await;
+        assert_eq!(mode(&file), 0o600);
     }
 
     #[tokio::test]

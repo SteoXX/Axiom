@@ -53,10 +53,11 @@ pub struct Run {
 
 impl Run {
     pub fn permits_replacement(&self) -> bool {
-        if self
-            .implementation
-            .as_ref()
-            .is_some_and(|i| matches!(i.stage, Stage::Testing | Stage::Committing))
+        if !self.cancelled
+            && self
+                .implementation
+                .as_ref()
+                .is_some_and(|i| matches!(i.stage, Stage::Testing | Stage::Committing))
         {
             return false;
         }
@@ -311,12 +312,14 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
     }
 
     /// Stop further dispatch. T3 may still be running. Never infer it stopped.
+    /// During an unresolved local check, only the operator who has verified
+    /// process exit can abandon the operation. Keep its artifacts untouched.
     pub async fn cancel(&self, expected: i64) -> Result<Run, Error> {
         let mut run = self.current(expected).await?;
         if run
             .implementation
             .as_ref()
-            .is_some_and(|i| i.stage != Stage::Worker)
+            .is_some_and(|i| !matches!(i.stage, Stage::Worker | Stage::Committing | Stage::Testing))
         {
             return Err(Error::Busy);
         }
@@ -333,6 +336,13 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
 
     pub async fn cleanup(&self, expected: i64) -> Result<Run, Error> {
         let mut run = self.current(expected).await?;
+        if run
+            .implementation
+            .as_ref()
+            .is_some_and(|i| matches!(i.stage, Stage::Committing | Stage::Testing))
+        {
+            return Err(Error::Uncertain);
+        }
         match run.phase {
             Phase::Collision | Phase::Removed => return Ok(run),
             Phase::Bound => {
