@@ -252,6 +252,7 @@ pub struct Pending {
     pub generation: Generation,
     rank: (i64, i64),
     drain: Vec<bool>,
+    budget: Budget,
 }
 
 impl Pending {
@@ -286,6 +287,10 @@ impl Pending {
             generation,
             rank,
             drain,
+            budget: Budget {
+                provider_limit: a.budget.provider_limit.min(a.provider.capacity),
+                ..a.budget
+            },
         })
     }
 
@@ -338,6 +343,33 @@ impl Pending {
             }
         }
         Ok(())
+    }
+
+    /// Reuse the full queue projection, including the ordering of resource
+    /// waiters. An ineligible task cannot veto a standalone start.
+    pub fn displaced_by_start(&self, owner: Option<ProjectId>) -> bool {
+        let same_project = owner == Some(self.schedule.project);
+        self.schedule
+            .tasks
+            .iter()
+            .zip(&self.drain)
+            .any(|(t, &drains)| {
+                if !drains
+                    || !matches!(
+                        t.state,
+                        TaskState::Queued(
+                            None | Some(Blocked::Global | Blocked::Project | Blocked::Provider)
+                        )
+                    )
+                {
+                    return false;
+                }
+                let slots = i64::from(t.requirements.slots());
+                let total = self.budget.global_limit.min(self.budget.provider_limit);
+                self.budget.global + 1 + slots > i64::from(total)
+                    || (same_project
+                        && self.budget.project + 1 + slots > i64::from(self.budget.project_limit))
+            })
     }
 
     pub fn grant(&mut self, provider: &Provider) -> Result<Option<Launch>, Error> {
@@ -593,39 +625,6 @@ impl Schedule {
             }
         }
         Ok(())
-    }
-
-    /// A later unscheduled start cannot take the last slot needed by an
-    /// eligible waiter. The caller has subtracted that tentative start and
-    /// projected the queue under the same SQLite write lock.
-    pub fn displaced_by_start(
-        &self,
-        g: &Generation,
-        a: &Admission<'_>,
-        same_project: bool,
-    ) -> Result<bool, Error> {
-        let tasks = &g.plan().ok_or(Error::Storage)?.tasks;
-        Ok(self.tasks.iter().zip(tasks).any(|(t, task)| {
-            if !matches!(
-                t.state,
-                TaskState::Queued(
-                    None | Some(Blocked::Global | Blocked::Project | Blocked::Provider)
-                )
-            ) || !a.can_drain(&t.requirements, task)
-            {
-                return false;
-            }
-            let mut after = a.budget;
-            after.global += 1;
-            after.project += i64::from(same_project);
-            let slots = i64::from(t.requirements.slots());
-            let total = after
-                .global_limit
-                .min(after.provider_limit)
-                .min(a.provider.capacity);
-            after.global + slots > i64::from(total)
-                || (same_project && after.project + slots > i64::from(after.project_limit))
-        }))
     }
 
     /// An idle driver only needs to poll for work that could start when

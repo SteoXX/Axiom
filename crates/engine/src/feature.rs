@@ -121,6 +121,17 @@ impl From<clarification::Error> for Error {
 pub trait Journal {
     fn current(&self) -> impl Future<Output = Result<Option<Run>, Error>>;
     fn append(&self, next: &Run) -> impl Future<Output = Result<(), Error>>;
+
+    /// A failed read does not end a turn or advance its workflow revision.
+    /// The shared capacity journal tracks whether its release can be expected.
+    /// Scheduled attempts record uncertainty on their own lease instead.
+    fn record_inspection(
+        &self,
+        _current: &Run,
+        _confirmed: bool,
+    ) -> impl Future<Output = Result<(), Error>> {
+        std::future::ready(Ok(()))
+    }
 }
 
 /// Resolve the canonical checkout, external worktree root and commit before any write.
@@ -286,8 +297,20 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
     }
 
     async fn observe(&self, run: &mut Run) -> Result<(), Error> {
-        let binding = self.threads.find(run).await?.ok_or(Error::Uncertain)?;
-        run.bind(binding)
+        let running = run
+            .binding
+            .as_ref()
+            .is_some_and(|b| b.status == AgentStatus::Running);
+        let result = self
+            .threads
+            .find(run)
+            .await
+            .map_err(Error::from)
+            .and_then(|binding| run.bind(binding.ok_or(Error::Uncertain)?));
+        if running {
+            self.journal.record_inspection(run, result.is_ok()).await?;
+        }
+        result
     }
 
     /// Inspect only. A lost project receipt cannot be reconstructed by path.
@@ -303,7 +326,16 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
                 run.phase = Phase::Removed;
             }
             phase => {
-                self.git.verify(&run).await?;
+                if let Err(error) = self.git.verify(&run).await {
+                    if run
+                        .binding
+                        .as_ref()
+                        .is_some_and(|b| b.status == AgentStatus::Running)
+                    {
+                        self.journal.record_inspection(&run, false).await?;
+                    }
+                    return Err(error);
+                }
                 match phase {
                     Phase::Preparing => run.phase = Phase::Prepared,
                     Phase::Registering => return Err(Error::Uncertain),

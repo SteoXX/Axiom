@@ -1074,9 +1074,11 @@ async fn stale_reconcile_after_a_pause_cannot_fence_original_grants() {
         Err(ScheduleError::Stale)
     );
     assert_eq!(db.active().await.unwrap().len(), 2);
-    db.reconcile_prelaunch(RequestId::new(), &view(db, &g).await, &[op, second])
+    let recovered = db
+        .reconcile_prelaunch(RequestId::new(), &view(db, &g).await, &[op, second])
         .await
         .unwrap();
+    assert_eq!(recovered, [op, second]);
     assert!(db.active().await.unwrap().is_empty());
 }
 
@@ -1316,6 +1318,137 @@ async fn stale_worker_identity_retains_the_ceiling_without_vetoing_a_planning_tu
             .unwrap()
             .task
             .project,
+        a.id
+    );
+}
+
+#[tokio::test]
+async fn resource_priority_is_shared_with_standalone_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, a, request) = setup(dir.path()).await;
+    p.journal = p
+        .journal
+        .with_start_profile(|| Box::pin(async { Provider::local(2) }));
+    let db = &p.journal;
+    let b = project(dir.path(), db, "W").await;
+    let c = project(dir.path(), db, "Y").await;
+    let holder = graph(&p, &a, &request, &["holder"]).await;
+    let older = graph(&p, &b, &request, &["older"]).await;
+    let younger = graph(&p, &c, &request, &["younger"]).await;
+    let requirements = |g: &Generation, names: &[&str]| {
+        BTreeMap::from([(
+            g.plan().unwrap().tasks[0].id.clone(),
+            Requirements {
+                resources: names.iter().copied().map(String::from).collect(),
+                ..Default::default()
+            },
+        )])
+    };
+    let pool = Provider::local(2);
+    db.enqueue(
+        RequestId::new(),
+        &holder,
+        requirements(&holder, &["x"]),
+        false,
+    )
+    .await
+    .unwrap();
+    let h = db.reserve(&pool).await.unwrap().unwrap();
+    db.observe(h.lease.operation, Observation::Running)
+        .await
+        .unwrap();
+    db.enqueue(
+        RequestId::new(),
+        &older,
+        requirements(&older, &["x", "y"]),
+        false,
+    )
+    .await
+    .unwrap();
+    db.enqueue(
+        RequestId::new(),
+        &younger,
+        requirements(&younger, &["y"]),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(db.reserve(&pool).await.unwrap().is_none());
+    assert_eq!(
+        db.schedule(younger.input.run, &pool)
+            .await
+            .unwrap()
+            .unwrap()
+            .tasks[0]
+            .state,
+        TaskState::Queued(Some(Blocked::Priority))
+    );
+    let mut next = input();
+    next.run = RunId::new();
+    let id = next.project;
+    p.start(next, id, Model::SolMedium)
+        .await
+        .expect("younger priority-blocked turn vetoed a standalone start");
+    db.observe(h.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+    assert_eq!(db.reserve(&pool).await.unwrap().unwrap().task.project, b.id);
+}
+
+#[tokio::test]
+async fn lost_standalone_observation_cannot_drain_a_compatible_spare_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, a, request) = setup(dir.path()).await;
+    p.journal = p
+        .journal
+        .with_start_profile(|| Box::pin(async { Provider::local(2) }));
+    let db = &p.journal;
+    let b = project(dir.path(), db, "Other").await;
+    set(db, a.id, Layer::NextRun, &[(Limit::GlobalAgents, 1)]).await;
+    let older = graph(&p, &a, &request, &["older"]).await;
+    let younger = graph(&p, &b, &request, &["first", "second"]).await;
+    let mut existing = input();
+    existing.run = RunId::new();
+    let running = p
+        .start(existing.clone(), existing.project, Model::SolMedium)
+        .await
+        .unwrap();
+    db.enqueue(RequestId::new(), &older, Default::default(), false)
+        .await
+        .unwrap();
+    db.enqueue(RequestId::new(), &younger, Default::default(), false)
+        .await
+        .unwrap();
+    let pool = Provider::local(2);
+    assert!(db.reserve(&pool).await.unwrap().is_none());
+    assert_eq!(
+        p.inspect_exact(&running).await,
+        Err(Error::Provider(ProviderError::Missing))
+    );
+    let after = SqliteJournal::open(dir.path()).await.unwrap();
+    let first = after
+        .reserve(&pool)
+        .await
+        .unwrap()
+        .expect("spare slot after lost inspection");
+    assert_eq!(first.task.project, b.id);
+    assert!(after.reserve(&pool).await.unwrap().is_none());
+    after
+        .observe(first.lease.operation, Observation::Succeeded)
+        .await
+        .unwrap();
+
+    p.threads
+        .observation
+        .set(Some((binding(), Response::Running)));
+    assert_eq!(p.inspect_exact(&running).await.unwrap(), running);
+    assert!(after.reserve(&pool).await.unwrap().is_none());
+    p.threads
+        .observation
+        .set(Some((binding(), Response::Failed)));
+    p.inspect_exact(&running).await.unwrap();
+    assert_eq!(
+        after.reserve(&pool).await.unwrap().unwrap().task.project,
         a.id
     );
 }

@@ -34,15 +34,16 @@ pub(crate) struct Driver {
     starting: BTreeSet<OperationId>,
     wake: Option<RunId>,
     revision: usize,
-    failures: BTreeMap<RunId, Error>,
+    command_failures: BTreeMap<RunId, Error>,
+    worker_failures: BTreeMap<(RunId, OperationId), Error>,
 }
 
 impl Driver {
     fn report(&mut self, run: RunId, problem: Option<Error>) {
         if let Some(error) = problem {
-            self.failures.insert(run, error);
+            self.command_failures.insert(run, error);
         } else {
-            self.failures.remove(&run);
+            self.command_failures.remove(&run);
         }
         self.revision += 1;
     }
@@ -54,7 +55,18 @@ impl Driver {
         result: Result<Observation, Error>,
     ) {
         self.starting.remove(&operation);
-        self.report(run, result.err());
+        match result {
+            Err(error) => {
+                self.worker_failures.insert((run, operation), error);
+            }
+            Ok(Observation::Unknown) => {}
+            Ok(_) => self.retire(run, operation),
+        }
+        self.revision += 1;
+    }
+
+    fn retire(&mut self, run: RunId, operation: OperationId) {
+        self.worker_failures.remove(&(run, operation));
     }
 
     fn recoverable(&self, task: TaskState) -> Option<OperationId> {
@@ -114,7 +126,7 @@ pub(crate) fn use_snapshot(
     selected: Option<TaskId>,
     discovery: Report,
 ) -> Resource<Result<Snapshot, Error>> {
-    let driver = use_context::<Signal<Driver>>();
+    let mut driver = use_context::<Signal<Driver>>();
     let mut selection = use_reactive((&run, &selected), |selection| selection);
     use_resource(move || {
         let _ = driver.read().revision;
@@ -131,11 +143,29 @@ pub(crate) fn use_snapshot(
             let mut schedule = db.schedule(run, &pool).await?;
             if let Some(s) = &schedule {
                 for task in &s.tasks {
-                    if task.state == TaskState::Succeeded
-                        && let Some(op) = task.operation
-                        && !db.revalidate_worker(run, op).await.map_err(worker_error)?
-                    {
+                    if task.state != TaskState::Succeeded {
+                        continue;
+                    }
+                    let op = task.operation.ok_or(Error::Stale)?;
+                    let result = match db.revalidate_worker(run, op).await {
+                        Ok(true) => Ok(Observation::Succeeded),
+                        Ok(false) => Err(Error::Worker),
+                        Err(error) => Err(worker_error(error)),
+                    };
+                    // A change wakes this resource again. Keep the diagnostic
+                    // through the refresh without triggering a read/write loop.
+                    if driver.peek().worker_failures.get(&(run, op)).copied() != result.err() {
+                        driver.write().worker_result(run, op, result);
+                    }
+                    if let Err(problem) = result {
                         schedule = db.schedule(run, &pool).await?;
+                        if schedule.as_ref().is_some_and(|s| {
+                            s.tasks
+                                .iter()
+                                .any(|t| t.operation == Some(op) && t.state == TaskState::Succeeded)
+                        }) {
+                            return Err(problem);
+                        }
                         break;
                     }
                 }
@@ -199,7 +229,9 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, command: Command) {
                         .iter()
                         .filter_map(|t| driver.peek().recoverable(t.state))
                         .collect();
-                    db.reconcile_prelaunch(request, &snapshot, &recover).await?;
+                    for op in db.reconcile_prelaunch(request, &snapshot, &recover).await? {
+                        driver.write().retire(run, op);
+                    }
                 }
             }
             Ok::<_, Error>(db)
@@ -320,9 +352,19 @@ pub(crate) fn Controls(
     let mut consent = use_signal(|| false);
     let send = EventHandler::new(move |cmd| dispatch(driver, discovery, cmd));
     let online = crate::workspace::ready(discovery);
-    let problem = driver.read().failures.get(&g.input.run).copied();
+    let problem = driver.read().command_failures.get(&g.input.run).copied();
+    let worker_problem = snapshot.operation.and_then(|op| {
+        driver
+            .read()
+            .worker_failures
+            .get(&(g.input.run, op))
+            .copied()
+    });
     rsx! {
         if let Some(error)=problem {p{role:"alert",class:"notice",{language.schedule_error(error)}}}
+        if worker_problem != problem && let Some(error)=worker_problem {
+            p{role:"alert",class:"notice",{language.schedule_error(error)}}
+        }
         if let Some(s)=snapshot.schedule {
             {{
                 let active=s.tasks.iter().any(|t|matches!(t.state,TaskState::Active(_)));
@@ -428,18 +470,59 @@ mod tests {
         driver.starting.extend([op_a, op_b]);
         driver.report(a, Some(Error::Stale));
         driver.report(b, None);
-        assert_eq!(driver.failures.get(&a), Some(&Error::Stale));
-        assert!(!driver.failures.contains_key(&b));
+        assert_eq!(driver.command_failures.get(&a), Some(&Error::Stale));
+        assert!(!driver.command_failures.contains_key(&b));
         driver.worker_result(b, op_b, Err(Error::Offline));
-        assert_eq!(driver.failures.get(&a), Some(&Error::Stale));
-        assert_eq!(driver.failures.get(&b), Some(&Error::Offline));
+        assert_eq!(driver.command_failures.get(&a), Some(&Error::Stale));
+        assert_eq!(
+            driver.worker_failures.get(&(b, op_b)),
+            Some(&Error::Offline)
+        );
         assert_eq!(driver.starting, BTreeSet::from([op_a]));
         driver.worker_result(a, op_a, Ok(Observation::Running));
         driver.report(a, None);
-        assert!(!driver.failures.contains_key(&a));
-        assert_eq!(driver.failures.get(&b), Some(&Error::Offline));
+        assert!(!driver.command_failures.contains_key(&a));
+        assert_eq!(
+            driver.worker_failures.get(&(b, op_b)),
+            Some(&Error::Offline)
+        );
         driver.worker_result(b, op_b, Ok(Observation::Succeeded));
-        assert!(driver.failures.is_empty());
+        assert!(driver.command_failures.is_empty());
+        assert!(driver.worker_failures.is_empty());
+    }
+
+    #[test]
+    fn successful_controls_and_unknown_observations_preserve_operation_diagnostics() {
+        let mut driver = Driver::default();
+        let run = RunId::new();
+        let op = OperationId::new();
+        let other = OperationId::new();
+        driver.worker_result(run, op, Err(Error::Offline));
+        driver.worker_result(run, other, Err(Error::Profile));
+        // Pause, resume and cancel all use this command acknowledgement.
+        driver.report(run, None);
+        assert_eq!(
+            driver.worker_failures.get(&(run, op)),
+            Some(&Error::Offline)
+        );
+        driver.report(run, Some(Error::Storage));
+        driver.worker_result(run, op, Ok(Observation::Unknown));
+        driver.worker_result(run, other, Ok(Observation::Running));
+        assert_eq!(driver.command_failures.get(&run), Some(&Error::Storage));
+        assert_eq!(
+            driver.worker_failures.get(&(run, op)),
+            Some(&Error::Offline)
+        );
+        assert!(!driver.worker_failures.contains_key(&(run, other)));
+        driver.worker_result(run, other, Err(Error::Worker));
+        driver.retire(run, other);
+        assert_eq!(
+            driver.worker_failures.get(&(run, op)),
+            Some(&Error::Offline)
+        );
+        driver.worker_result(run, op, Ok(Observation::Cancelled));
+        assert!(driver.worker_failures.is_empty());
+        assert_eq!(driver.command_failures.get(&run), Some(&Error::Storage));
     }
 
     #[test]

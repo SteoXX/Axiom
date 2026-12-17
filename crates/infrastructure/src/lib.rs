@@ -196,7 +196,11 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
-        if version < 10 {
+        // The v10 tables and views are additive. A pre-release v10 profile
+        // may lack the observation index but already own live worker leases.
+        if version < 10 || sqlx::query_scalar::<_,i64>(
+            "SELECT count(*) FROM sqlite_schema WHERE name='turn_observations' AND type='table'"
+        ).fetch_one(&mut *tx).await.map_err(|_| Error::Storage)? == 0 {
             sqlx::raw_sql(include_str!("../migrations/0010_scheduler.sql"))
                 .execute(&mut *tx)
                 .await
@@ -218,6 +222,18 @@ impl SqliteJournal {
 }
 
 impl Journal for SqliteJournal {
+    async fn record_inspection(&self, run: &Run, confirmed: bool) -> Result<(), Error> {
+        crate::history::inspection(
+            &self.pool,
+            axiom_engine::history::Workflow::Clarification,
+            run.id.try_into().map_err(|_| Error::Storage)?,
+            run.revision,
+            confirmed,
+        )
+        .await
+        .map_err(|_| Error::Storage)
+    }
+
     async fn current(&self) -> Result<Option<Run>, Error> {
         let row: Option<(i64, String)> = sqlx::query_as(
             "SELECT revision, state FROM clarifications ORDER BY revision DESC LIMIT 1",
@@ -275,6 +291,22 @@ impl Journal for SqliteJournal {
 }
 
 impl feature::Journal for SqliteJournal {
+    async fn record_inspection(
+        &self,
+        run: &feature::Run,
+        confirmed: bool,
+    ) -> Result<(), feature::Error> {
+        crate::history::inspection(
+            &self.pool,
+            axiom_engine::history::Workflow::Implementation,
+            run.id.try_into().map_err(|_| feature::Error::Storage)?,
+            run.revision,
+            confirmed,
+        )
+        .await
+        .map_err(|_| feature::Error::Storage)
+    }
+
     async fn current(&self) -> Result<Option<feature::Run>, feature::Error> {
         let row: Option<(i64, String)> =
             sqlx::query_as("SELECT revision, state FROM features ORDER BY revision DESC LIMIT 1")

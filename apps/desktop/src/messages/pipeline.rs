@@ -63,8 +63,8 @@ impl Language {
             ),
             Profile => self.pipeline().profile,
             Worker => self.translated(
-                "Check the original T3 thread and checkout before reconciling.",
-                "Controlla il thread T3 e il worktree originali prima di riconciliare.",
+                "Check the original T3 thread, base branch and checkout before continuing.",
+                "Controlla il thread T3, il ramo di base e il worktree originali prima di continuare.",
             ),
             Storage => self.implementation_messages().storage,
             Stale => self.implementation_messages().stale_run,

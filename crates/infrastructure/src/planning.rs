@@ -90,6 +90,18 @@ pub(super) async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) ->
 }
 
 impl Journal for SqliteJournal {
+    async fn record_inspection(&self, run: &Generation, confirmed: bool) -> Result<(), Error> {
+        crate::history::inspection(
+            &self.pool,
+            axiom_engine::history::Workflow::Planning,
+            run.input.run,
+            run.sequence,
+            confirmed,
+        )
+        .await
+        .map_err(|_| Error::Storage)
+    }
+
     async fn generation(&self, run: RunId) -> Result<Option<Generation>, Error> {
         let row: Option<Row> = sqlx::query_as(
             "SELECT project_id, run_id, sequence, plan_id, state FROM planning

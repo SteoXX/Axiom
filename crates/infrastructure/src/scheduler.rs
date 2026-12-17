@@ -2,6 +2,7 @@
 //! No checkout inspection, provider call or subprocess runs in a transaction.
 use crate::{SqliteJournal, history, planning};
 use axiom_engine::{
+    clarification::ProjectId,
     ids::{RequestId, RunId},
     planning::{self as plan, Generation, TaskId},
     scheduler::{
@@ -197,15 +198,25 @@ async fn queued(db: &mut SqliteConnection) -> Result<Vec<(RunId, (i64, i64))>, E
         .collect()
 }
 
+enum Scan {
+    Current,
+    BeforeStart(Option<ProjectId>),
+}
+
 async fn project_queue(
     db: &mut SqliteConnection,
     provider: &Provider,
+    scan: Scan,
 ) -> Result<Vec<Pending>, Error> {
     let held = held(db).await?;
     let mut queue = Vec::new();
     for (run, rank) in queued(db).await? {
         let (schedule, g) = load(db, run).await?.ok_or(Error::Storage)?;
-        let a = admission(db, &g, provider, &held).await?;
+        let mut a = admission(db, &g, provider, &held).await?;
+        if let Scan::BeforeStart(owner) = scan {
+            a.budget.global -= 1;
+            a.budget.project -= i64::from(owner == Some(schedule.project));
+        }
         queue.push(Pending::new(schedule, g, rank, &a)?);
     }
     Pending::prioritize(&mut queue)?;
@@ -223,10 +234,6 @@ pub(super) async fn allows_start(
     if !provider.controlled {
         return Ok(true);
     }
-    let queue = queued(db).await?;
-    if queue.is_empty() {
-        return Ok(true);
-    }
     let (owner,previous):(Option<String>,Option<String>)=sqlx::query_as(
         "SELECT project_id,(SELECT json_extract(status,'$') FROM progress WHERE run_id=?1 ORDER BY revision DESC LIMIT 1 OFFSET 1)
          FROM requests JOIN runs USING(request_id) WHERE run_id=?1"
@@ -234,21 +241,13 @@ pub(super) async fn allows_start(
     if previous.as_deref() == Some("Active") {
         return Ok(true);
     }
-    let held = held(db).await?;
-    for (queued, _) in queue {
-        let (mut schedule, g) = load(db, queued).await?.ok_or(Error::Storage)?;
-        let same = owner
-            .as_ref()
-            .is_some_and(|s| s == &schedule.project.to_string());
-        let mut a = admission(db, &g, provider, &held).await?;
-        a.budget.global -= 1;
-        a.budget.project -= i64::from(same);
-        schedule.project_queue(&g, &a)?;
-        if schedule.displaced_by_start(&g, &a, same)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let owner = owner
+        .as_deref()
+        .map(ProjectId::parse)
+        .transpose()
+        .map_err(storage)?;
+    let queue = project_queue(db, provider, Scan::BeforeStart(owner)).await?;
+    Ok(!queue.iter().any(|row| row.displaced_by_start(owner)))
 }
 
 impl SqliteJournal {
@@ -299,7 +298,7 @@ impl SqliteJournal {
         let Some((mut schedule, g)) = load(&mut tx, run).await? else {
             return Ok(None);
         };
-        if let Some(row) = project_queue(&mut tx, provider)
+        if let Some(row) = project_queue(&mut tx, provider, Scan::Current)
             .await?
             .into_iter()
             .find(|row| row.schedule.run == run)
@@ -351,7 +350,7 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        for mut row in project_queue(&mut tx, provider).await? {
+        for mut row in project_queue(&mut tx, provider, Scan::Current).await? {
             if let Some(launch) = row.grant(provider)? {
                 append(
                     &mut tx,
@@ -445,13 +444,14 @@ impl SqliteJournal {
         request: RequestId,
         expected: &Schedule,
         operations: &[OperationId],
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<OperationId>, Error> {
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
         let saved = checked_snapshot(&mut tx, expected).await?;
+        let mut recovered = Vec::new();
         for &op in operations {
             if !saved
                 .tasks
@@ -460,9 +460,12 @@ impl SqliteJournal {
             {
                 return Err(Error::Stale);
             }
-            fence(&mut tx, request, op).await?;
+            if fence(&mut tx, request, op).await? {
+                recovered.push(op);
+            }
         }
-        tx.commit().await.map_err(storage)
+        tx.commit().await.map_err(storage)?;
+        Ok(recovered)
     }
 
     /// The caller has rechecked this exact successful operation and found

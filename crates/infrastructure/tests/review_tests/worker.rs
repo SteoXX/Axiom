@@ -477,3 +477,126 @@ async fn rejected_worker_profile_surfaces_the_cause_and_never_launches() {
         TaskState::Failed
     );
 }
+
+#[tokio::test]
+async fn missing_base_revokes_the_pass_even_after_the_branch_is_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    let run = launch.generation.input.run;
+    let op = launch.lease.operation;
+    drive(&db, &launch, &threads, Step::Start(&root))
+        .await
+        .unwrap();
+    threads.status.set(AgentStatus::Completed);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Ok(Observation::Succeeded)
+    );
+    let saved = db.worker_run(op).await.unwrap().unwrap();
+    let base = git(&saved.repository, &["branch", "--show-current"]);
+    assert!(db.revalidate_worker(run, op).await.unwrap());
+    git(&saved.repository, &["branch", "-m", "renamed"]);
+    assert_eq!(
+        db.revalidate_worker(run, op).await,
+        Err(feature::Error::Git)
+    );
+    let entry = db
+        .history(launch.task.project)
+        .await
+        .unwrap()
+        .entries
+        .remove(0);
+    assert!(!entry.evidence.unwrap().passed);
+    git(&saved.repository, &["branch", "-m", &base]);
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert_eq!(
+        db.revalidate_worker(run, op).await,
+        Err(feature::Error::Stale)
+    );
+    assert_eq!(
+        db.schedule(run, &provider()).await.unwrap().unwrap().tasks[0].state,
+        TaskState::Failed
+    );
+    assert_eq!(db.worker_run(op).await.unwrap().unwrap(), saved);
+}
+
+#[tokio::test]
+async fn missing_base_after_a_completed_check_releases_the_lease_and_reports_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    drive(&db, &launch, &threads, Step::Start(&root))
+        .await
+        .unwrap();
+    threads.status.set(AgentStatus::Completed);
+    // Stop between recording the check and applying the terminal observation.
+    let mut connection = reject_event(dir.path()).await;
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Err(feature::Error::Storage)
+    );
+    let saved = db
+        .worker_run(launch.lease.operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.implementation.as_ref().unwrap().stage, Stage::Passed);
+    sqlx::query("DROP TRIGGER reject_event")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    git(&saved.repository, &["branch", "-m", "renamed"]);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Err(feature::Error::Git)
+    );
+    assert!(db.active().await.unwrap().is_empty());
+    let run = launch.generation.input.run;
+    assert_eq!(
+        db.schedule(run, &provider()).await.unwrap().unwrap().tasks[0].state,
+        TaskState::Failed
+    );
+    let entry = db
+        .history(launch.task.project)
+        .await
+        .unwrap()
+        .entries
+        .remove(0);
+    assert!(!entry.evidence.unwrap().passed);
+}
+
+#[tokio::test]
+async fn missing_base_before_commit_keeps_capacity_until_the_provider_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    drive(&db, &launch, &threads, Step::Start(&root))
+        .await
+        .unwrap();
+    let op = launch.lease.operation;
+    let saved = db.worker_run(op).await.unwrap().unwrap();
+    git(&saved.repository, &["branch", "-m", "renamed"]);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Ok(Observation::Running)
+    );
+    assert_eq!(db.active().await.unwrap()[0].lease.operation, op);
+    threads.status.set(AgentStatus::Completed);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Err(feature::Error::Git)
+    );
+    assert!(db.active().await.unwrap().is_empty());
+    assert!(
+        db.worker_run(op)
+            .await
+            .unwrap()
+            .unwrap()
+            .implementation
+            .unwrap()
+            .candidate
+            .is_none()
+    );
+}

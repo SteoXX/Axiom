@@ -998,3 +998,48 @@ mod publication {
         assert_eq!(host.counts(), (1, 0));
     }
 }
+
+#[tokio::test]
+async fn unconfirmed_implementation_survives_cancellation_until_the_original_binding_returns() {
+    use sqlx::Connection;
+    let repo = Repo::new();
+    let fake = Fake::default();
+    fake.running.set(true);
+    let engine = repo.feature(&fake).await;
+    let started = engine
+        .start(0, &repo.main, &repo.root, "synthetic request")
+        .await
+        .unwrap();
+    fake.empty.set(true);
+    assert_eq!(engine.reconcile().await, Err(Error::Uncertain));
+    let cancelled = engine.cancel(started.revision).await.unwrap();
+    engine.journal.close().await;
+    let engine = repo.feature(&fake).await;
+    fake.empty.set(false);
+    fake.shifted.set(true);
+    assert_eq!(engine.reconcile().await, Err(Error::Stale));
+    fake.shifted.set(false);
+    assert_eq!(engine.reconcile().await.unwrap(), cancelled);
+    // A reply to a superseded revision cannot undo the fresh observation.
+    engine
+        .journal
+        .record_inspection(&started, false)
+        .await
+        .unwrap();
+    let mut db = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(repo.dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    let events: Vec<(i64, bool)> =
+        sqlx::query_as("SELECT revision,confirmed FROM turn_observations ORDER BY id")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(
+        events,
+        [(started.revision, false), (cancelled.revision, true)]
+    );
+    assert_eq!(fake.launches.get(), 1);
+}

@@ -154,6 +154,36 @@ pub(super) async fn record(
     Ok(())
 }
 
+/// A failed read changes confidence in a future release, never capacity
+/// itself. Ignore late replies to a superseded revision. The original turn
+/// stays uncertain across unrelated appends such as a cancellation request.
+pub(super) async fn inspection(
+    db: &sqlx::SqlitePool,
+    workflow: Workflow,
+    run: RunId,
+    revision: i64,
+    confirmed: bool,
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO turn_observations (run_id,revision,confirmed)
+         SELECT r.run_id,?1,?2 FROM runs r JOIN requests USING(request_id)
+         WHERE r.run_id IN (?3,?4) AND json_extract(intent,'$.workflow')=?5
+           AND ?1=(SELECT max(p.revision) FROM progress p WHERE p.run_id=r.run_id)
+           AND ?2<>coalesce((SELECT o.confirmed FROM turn_observations o
+                             WHERE o.run_id=r.run_id AND (o.revision=?1 OR ?5='Implementation')
+                             ORDER BY o.id DESC LIMIT 1),1)",
+    )
+    .bind(revision)
+    .bind(confirmed)
+    .bind(run.to_string())
+    .bind(format!("legacy/{workflow:?}/{run}"))
+    .bind(format!("{workflow:?}"))
+    .execute(db)
+    .await
+    .map_err(storage)?;
+    Ok(())
+}
+
 /// Count the new intent as part of the same serialized SQLite transaction.
 /// An unowned run consumes global capacity but never another project's budget.
 /// Recovery and terminal observations must always be able to release capacity.
@@ -226,6 +256,10 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
     let (global,local,running_turns,running_project_turns):(i64,i64,i64,i64)=sqlx::query_as(
         "WITH active AS (
            SELECT requests.project_id, progress.status,
+                  coalesce((SELECT o.confirmed FROM turn_observations o
+                            WHERE o.run_id=runs.run_id
+                              AND (o.revision=progress.revision OR json_extract(intent,'$.workflow')='Implementation')
+                            ORDER BY o.id DESC LIMIT 1),1) AS observed,
                   json_extract(g.state,'$.state') AS plan_phase,
                   CASE WHEN json_valid(f.state)
                        THEN json_extract(f.state,'$.id')=substr(runs.run_id,-36)
@@ -245,7 +279,7 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
                AND c.revision=progress.revision
            WHERE progress.revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
          ), occupied AS (
-           SELECT project_id, plan_phase='Running' OR implementing OR clarifying AS confirmed
+           SELECT project_id, observed AND (plan_phase='Running' OR implementing OR clarifying) AS confirmed
            FROM active WHERE json_extract(status,'$')='Active' OR plan_phase='NativePending'
          )
          SELECT count(*), count(*) FILTER(WHERE project_id=?1),

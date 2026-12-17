@@ -36,6 +36,18 @@ impl SqliteJournal {
     /// Refresh terminal evidence without contacting the provider. Preserve
     /// the original result, but never restore a stale grant automatically.
     pub async fn revalidate_worker(&self, id: RunId, op: OperationId) -> Result<bool, Error> {
+        let result = self.verify_worker_evidence(id, op).await;
+        if !matches!(result, Ok(true)) {
+            // A missing base or unreadable checkout is no longer evidence of a
+            // pass. Keep the specific diagnostic once the revocation commits.
+            self.invalidate_worker(id, op)
+                .await
+                .map_err(journal_error)?;
+        }
+        result
+    }
+
+    async fn verify_worker_evidence(&self, id: RunId, op: OperationId) -> Result<bool, Error> {
         let g = self
             .generation(id)
             .await
@@ -57,11 +69,21 @@ impl SqliteJournal {
                 Err(error) => return Err(error),
             };
         if !valid {
-            self.invalidate_worker(id, op)
-                .await
-                .map_err(journal_error)?;
+            return Ok(false);
         }
-        Ok(valid)
+        // The worker receipt outlives its grant. Restoring a deleted branch
+        // cannot turn a previously revoked receipt back into a valid pass.
+        let granted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM current_schedules s, json_each(s.state,'$.tasks') t
+             WHERE s.run_id=? AND json_extract(t.value,'$.operation')=?
+             AND json_extract(t.value,'$.state')='Succeeded')",
+        )
+        .bind(id.to_string())
+        .bind(op.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| Error::Storage)?;
+        granted.then_some(true).ok_or(Error::Stale)
     }
 
     pub async fn worker_run(&self, operation: OperationId) -> Result<Option<Run>, Error> {
@@ -226,20 +248,24 @@ pub async fn drive(
                 let run = worker.journal.current().await?.ok_or(Error::Uncertain)?;
                 match check_base(&launch.generation, &launch.task, &run).await {
                     Ok(()) => (Observation::Succeeded, None),
-                    Err(Error::InvalidCandidate) => (Observation::Failed, None),
-                    Err(error) => (Observation::Unknown, Some(error)),
+                    // The provider and foreground check have both stopped.
+                    // A missing base invalidates the result and releases the slot.
+                    Err(error) => (Observation::Failed, Some(error)),
                 }
             }
             Ok(outcome) => (outcome, None),
             Err(
-                Error::InvalidCandidate | Error::NoChanges | Error::TestUnavailable | Error::Git,
+                error @ (Error::InvalidCandidate
+                | Error::NoChanges
+                | Error::TestUnavailable
+                | Error::Git),
             ) if worker.journal.current().await?.is_some_and(|r| {
                 r.completed()
                     && r.implementation
                         .is_some_and(|i| !matches!(i.stage, Stage::Testing | Stage::Committing))
             }) =>
             {
-                (Observation::Failed, None)
+                (Observation::Failed, (error == Error::Git).then_some(error))
             }
             Err(error) => (Observation::Unknown, Some(error)),
         },
