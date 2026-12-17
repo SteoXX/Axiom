@@ -602,6 +602,20 @@ impl Schedule {
         Ok(())
     }
 
+    /// Before any review, a checks-only extension consists solely of
+    /// terminal read-only verifiers. A retry never changes a writer or a
+    /// predecessor of an approved correction. The journal fences reviews.
+    pub fn standalone_check(&self, id: &TaskId) -> bool {
+        self.derived.contains_key(id)
+            && self.approved_scopes.as_ref().is_some_and(|approved| {
+                self.derived.keys().all(|task| {
+                    approved.get(task).is_some_and(|scopes| {
+                        !scopes.is_empty() && scopes.iter().all(|s| s.write.is_empty())
+                    })
+                })
+            })
+    }
+
     pub fn control(&mut self, command: Control, budget: Budget) -> Result<(), Error> {
         if self.state == State::Cancelled || self.status() == Status::Finished {
             return Err(Error::Stale);
@@ -621,7 +635,9 @@ impl Schedule {
             }
             // The complete predecessor set is frozen when review appends
             // work. Replacing any operation would invalidate that reservation.
-            Control::Retry(_) if !self.derived.is_empty() => return Err(Error::Limit),
+            Control::Retry(ref id) if !self.derived.is_empty() && !self.standalone_check(id) => {
+                return Err(Error::Limit);
+            }
             Control::Retry(id) => {
                 let t = self
                     .tasks

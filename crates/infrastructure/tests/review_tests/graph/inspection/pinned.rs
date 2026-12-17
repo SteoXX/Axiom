@@ -102,9 +102,51 @@ async fn optional_review_allows_composed_delivery_checks_without_a_reviewer() {
     };
     assert!(db.verify_delivery_at(run, consent).await.unwrap());
     assert!(db.verify_delivery_at(run, consent).await.is_err());
+    // Simulate a known failed verifier. Its retry reuses the ordinary
+    // scheduler and budget without invalidating any writer or starting AI.
+    let failed = db.reserve(&provider()).await.unwrap().unwrap();
+    assert_eq!(failed.task.role, Role::Verifier);
+    db.observe(failed.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    let snapshot = view(&db, &g).await;
+    assert!(snapshot.standalone_check(&failed.task.id));
+    assert!(
+        db.control(
+            RequestId::new(),
+            &snapshot,
+            Control::Retry(g.plan().unwrap().tasks[0].id.clone())
+        )
+        .await
+        .is_err()
+    );
+    db.control(
+        RequestId::new(),
+        &snapshot,
+        Control::Retry(failed.task.id.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        db.control(
+            RequestId::new(),
+            &snapshot,
+            Control::Retry(failed.task.id.clone())
+        )
+        .await
+        .is_err()
+    );
     for _ in 0..3 {
         assert_eq!(check_only(&db, &root).await.vector, composed.vector);
     }
+    let latest = view(&db, &g).await;
+    let retried = latest
+        .tasks
+        .iter()
+        .find(|t| t.id == failed.task.id)
+        .unwrap();
+    assert_eq!(retried.attempts, 2);
+    assert_ne!(retried.operation, Some(failed.lease.operation));
     let after = db.delivery_candidates(run).await.unwrap().remove(0);
     assert_eq!(after.head, before.head);
     assert_eq!(after.block, None);

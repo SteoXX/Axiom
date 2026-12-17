@@ -442,7 +442,10 @@ fn pending_update_settles_only_for_the_original_merged_pr_and_exact_head() {
     let mut before = remote.clone();
     before.branch = Some(old_release.head.clone());
     before.pull.as_mut().unwrap().head = old_release.head.clone();
-    old.remember(before.clone());
+    let mut before_open = before.clone();
+    before_open.pull = None;
+    old.remember(before_open);
+    assert_eq!(old.pr, None);
     let mut record = Publication::authorized(&release, dest.target.clone(), Some(old)).unwrap();
     let decision = decide(
         &evidence(&candidate, &settings),
@@ -452,8 +455,11 @@ fn pending_update_settles_only_for_the_original_merged_pr_and_exact_head() {
         record.pr,
     );
     assert_eq!(decision, Apply(Push));
-    record.decide_refresh(before.clone(), Ok(decision));
-    assert_eq!(record.state, State::Blocked(Block::Stale));
+    let mut preview = record.clone();
+    preview.decide_refresh(before.clone(), Ok(decision));
+    assert_eq!(preview.state, State::Blocked(Block::Stale));
+    assert_eq!(preview.pr, Some(PR));
+    assert_eq!(record.pr, None);
     assert_eq!(record.expected_branch(), Some(&old_release.head));
     record.state = Apply(Push).into();
     record.remember(before);

@@ -98,7 +98,12 @@ impl Publication {
 
     pub fn remember(&mut self, remote: Remote) {
         if let Some(pr) = &remote.pull
-            && pr.head == self.destination.head
+            // The PR may first appear after the previous push while CI
+            // was pending. Pin it before dispatching an authorized update.
+            && (pr.head == self.destination.head ||
+                (self.expected_branch.as_ref()==Some(&pr.head)
+                && remote.branch.as_ref()==Some(&pr.head)
+                && remote.base==self.destination.base))
             && self.pr.is_none()
         {
             self.pr = Some(pr.number);
