@@ -40,14 +40,19 @@ async fn private_database(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+fn directory_builder(recursive: bool) -> tokio::fs::DirBuilder {
+    let mut builder = tokio::fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
+}
+
 /// Older profiles may be traversable. Protect both checkouts without
 /// changing permissions on any directory supplied by the caller.
 pub async fn worktree_root(profile: &Path) -> Result<std::path::PathBuf, feature::Error> {
     let root = profile.join("worktrees");
-    let mut builder = tokio::fs::DirBuilder::new();
-    #[cfg(unix)]
-    builder.mode(0o700);
-    if let Err(e) = builder.create(&root).await
+    if let Err(e) = directory_builder(false).create(&root).await
         && e.kind() != std::io::ErrorKind::AlreadyExists
     {
         return Err(feature::Error::Storage);
@@ -80,11 +85,7 @@ impl SqliteJournal {
         if !directory.is_absolute() {
             return Err(Error::Storage);
         }
-        let mut builder = tokio::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        builder.mode(0o700);
-        builder
+        directory_builder(true)
             .create(directory)
             .await
             .map_err(|_| Error::Storage)?;
