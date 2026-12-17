@@ -276,3 +276,19 @@ Run `cargo test --locked -p axiom-engine inspection`, `cargo test --locked -p ax
 Run `cargo test --locked -p axiom-engine publication` and `cargo test --locked -p axiom-infrastructure publication`. Use the [simulated forge](../crates/infrastructure/tests/review_tests/graph/inspection/publication.rs) with temporary Git repositories. Drop the response to each write in turn. Reopen the journal, inspect the original destination, and verify one effect per action. Repeat with a changed branch, unavailable CI and a previously opened PR. Verify that only an opted-in Full Autonomous project can merge and that a second repository can remain blocked independently.
 
 The [English](images/m6-delivery-en.png) and [Italian](images/m6-delivery-it.png) Linux WebKitGTK captures use the desktop built at `33e1e7ec7d0ac04544a65c68659b34af09e31b66`. Retain the synthetic manual-merge fixture after a successful branch check and PR creation. Use Tab and Enter to open Runs, Plan review and Preview locally. Expect the approved head, matching PR, passing CI and a manual merge explanation in each language. The PR and CI are simulated. No live GitHub write is needed for this check.
+
+## Integrated M6 qualification
+
+The [live receipt](https://github.com/SteoXX/Axiom/pull/64#issuecomment-7816776413) applies to `e44564ce27388126a6c0d6823cc38a3fd36ad6a9`. A temporary repository with no remotes returned the wrong singular file label. On Linux x64 the schedule example and a local driver linked against the production crates ran one approved writer, one registered command and one independent review through T3 Code 0.1.16 and Codex CLI 0.178.0.
+
+| Role | T3 model and reasoning selection | User turns |
+| --- | --- | ---: |
+| Planning | gpt-6.2-sol high | 1 |
+| Implementation | gpt-6.2-sol medium | 1 |
+| Review | gpt-6.2-sol medium | 1 |
+
+The ledger recorded three starts. Each of three distinct threads had one completed run and one user message. T3 showed the requested model and effort. Provider-internal execution identity, token usage, remaining quota and billing were unavailable.
+
+Only `src/label.py` changed. The detached `python3 -B check.py` verified counts 0, 1, 2 and 11 on `75435e3056aec554078f8c40bcffbd180ad715c8` with exit 0. Review recorded no findings. The local delivery preview required independent review and left automatic merge off. SQLite integrity passed. No fixer, re-review, publication or direct Codex comparison ran.
+
+The [English](images/m6-live-en.png) and [Italian](images/m6-live-it.png) captures show that saved result reopened offline on `8c3e1382671be0d61fd5707b0f414b55c235f7e7`. Repairs, disputed findings, recovery and GitHub effects were exercised with deterministic fixtures. Later changes were checked offline without repeating the live scenario.
