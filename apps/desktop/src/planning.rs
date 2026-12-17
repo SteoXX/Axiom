@@ -343,9 +343,6 @@ enum Action {
 
 async fn apply(expected: Generation, action: Action) -> Result<(), Error> {
     let db = journal().await?;
-    if db.generation(expected.input.run).await?.as_ref() != Some(&expected) {
-        return Err(Error::Stale);
-    }
     match action {
         Action::Edit(change) => {
             review::edit(&db, &expected, *change).await?;

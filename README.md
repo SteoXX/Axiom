@@ -2,7 +2,9 @@
 
 **A desktop software factory for Linux, Windows and macOS.** Give Axiom a brief, answer the decisions that matter and inspect the tested change before delivery.
 
-**Desktop preview.** Draft a request offline, check the [local T3 Code CLI](docs/PROVIDERS.md#local-discovery) and switch between English and Italian. With a registered local T3 project and an authorized Codex account, you can [ask for a clarification](docs/PROVIDERS.md#local-clarification), reopen the desktop and answer in the same thread. Project registration and code delivery from Axiom are still planned.
+**Desktop preview.** Register multiple local repositories in a project, keep separate request drafts while switching projects and inspect saved history and settings offline. The interface supports English and Italian.
+
+With a registered local T3 Code project and an authorized Codex account, [generate a plan](docs/WORKFLOWS.md#review-a-local-plan), resolve questions in Inbox, edit task dependencies and review the exact revision. Approval stops at the plan. To deliver a change, use the separate [local implementation workflow](docs/WORKFLOWS.md#one-local-implementation) and explicitly authorize any draft pull request. The [M3 and M4 qualification report](docs/qualification-m3-m4.md) includes native screenshots, a real plan and the limits of the checks.
 
 [Install the native prerequisites](docs/TESTING.md#prerequisites), then run these commands from the repository root.
 
@@ -15,14 +17,14 @@ To test just the engine without desktop libraries, run `cargo test --locked -p a
 
 Axiom will coordinate existing coding agents. A small bug may need one agent and a regression test. A feature spanning an API and a client can start with one shared contract, branch into independent worktrees and converge on a single tested candidate.
 
-## What the first delivery must prove
+## First delivery workflow
 
 1. Give the desktop a scoped change in an existing repository.
 2. Run a real agent through T3 Code, with a durable place to answer questions.
 3. Inspect the integrated diff and the checks for its exact commit.
 4. Open one authorized pull request and recover it after an interrupted response.
 
-[Track the first delivery](https://github.com/SteoXX/Axiom/issues/9) · [All milestones](https://github.com/SteoXX/Axiom/milestones) · [Issue map](docs/ROADMAP.md)
+[First delivery](https://github.com/SteoXX/Axiom/issues/9) · [All milestones](https://github.com/SteoXX/Axiom/milestones) · [Issue map](docs/ROADMAP.md)
 
 ## Execution boundaries
 

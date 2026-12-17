@@ -85,7 +85,7 @@ impl Workspace {
         request: Request,
         settings: EffectiveSettings,
     ) -> Result<(Input, Self), Error> {
-        if !crate::clarification::valid_input(&request.conventions) {
+        if !super::valid_input(&request.conventions) {
             return Err(Error::Invalid(Invalid::Input));
         }
         if project.archived || project.local_t3.is_none() {
