@@ -70,11 +70,11 @@ impl Publisher for Forge<'_> {
 
     async fn apply(
         &self,
-        _: &Path,
-        dest: &Destination,
-        before: &Remote,
-        effect: Effect,
+        grant: axiom_infrastructure::publication::Grant<'_>,
     ) -> Result<(), Error> {
+        let dest = grant.destination();
+        let before = grant.before();
+        let effect = grant.effect();
         // The intent must already be visible to another writer before dispatch.
         let other = SqliteJournal::open(self.profile).await.unwrap();
         let intent = other

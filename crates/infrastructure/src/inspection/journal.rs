@@ -52,8 +52,14 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM active_publications WHERE run_id=?)")
-            .bind(run.to_string()).fetch_one(&mut *tx).await.map_err(storage)? {
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM active_publications WHERE run_id=?)",
+        )
+        .bind(run.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?
+        {
             return Err(Error::Busy);
         }
         if latest(&mut tx, run).await?.map_or(0, |r| r.revision) != revision {

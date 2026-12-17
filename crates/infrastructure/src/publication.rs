@@ -9,19 +9,55 @@ use axiom_engine::{
 use serde::{Deserialize, Serialize};
 use std::{num::NonZeroU64, path::Path};
 
+/// One non-cloneable capability, created only after the intent commits.
+/// A caller cannot turn a persisted receipt into fresh dispatch authority.
+pub struct Grant<'a> {
+    db: &'a SqliteJournal,
+    root: &'a Path,
+    release: &'a Release,
+    intent: &'a Publication,
+    before: &'a Remote,
+    effect: Effect,
+}
+
+impl Grant<'_> {
+    pub fn root(&self) -> &Path {
+        self.root
+    }
+    pub fn destination(&self) -> &Destination {
+        &self.intent.destination
+    }
+    pub fn before(&self) -> &Remote {
+        self.before
+    }
+    pub fn effect(&self) -> Effect {
+        self.effect
+    }
+
+    pub(crate) async fn recheck(&self) -> Result<(), Error> {
+        self.db.validate_release(self.release).await?;
+        if !self
+            .db
+            .publications(self.release.run)
+            .await?
+            .iter()
+            .any(|row| row == self.intent)
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+}
+
 pub trait Publisher {
     fn observe(
         &self,
         root: &Path,
         dest: &Destination,
     ) -> impl Future<Output = Result<Remote, Error>>;
-    fn apply(
-        &self,
-        root: &Path,
-        dest: &Destination,
-        before: &Remote,
-        effect: Effect,
-    ) -> impl Future<Output = Result<(), Error>>;
+    /// Return Uncertain for every missing or ambiguous acknowledgement.
+    /// Other errors must establish that no external effect was attempted.
+    fn apply(&self, grant: Grant<'_>) -> impl Future<Output = Result<(), Error>>;
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -239,7 +275,14 @@ impl SqliteJournal {
                 return Ok(record);
             };
             match forge
-                .apply(&root, &record.destination, &remote, effect)
+                .apply(Grant {
+                    db: self,
+                    root: &root,
+                    release,
+                    intent: &record,
+                    before: &remote,
+                    effect,
+                })
                 .await
             {
                 // Only a positively unsent preflight failure may retire the intent.

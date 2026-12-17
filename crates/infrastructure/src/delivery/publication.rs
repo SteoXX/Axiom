@@ -339,17 +339,16 @@ impl Publisher for Github {
         Ok(remote)
     }
 
-    async fn apply(
-        &self,
-        root: &Path,
-        dest: &Destination,
-        before: &Remote,
-        effect: Effect,
-    ) -> Result<(), Error> {
+    async fn apply(&self, grant: crate::publication::Grant<'_>) -> Result<(), Error> {
+        let root = grant.root();
+        let dest = grant.destination();
+        let before = grant.before();
+        let effect = grant.effect();
         let action = prepare(dest, before, effect)?;
         if self.observe(root, dest).await? != *before {
             return Err(Error::Stale);
         }
+        grant.recheck().await?;
         let url = origin(root, dest.target.repository()).await?;
         match action {
             Action::Push { lease, refspec } => git(root, &push_args(&url, &lease, &refspec))
