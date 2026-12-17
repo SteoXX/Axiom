@@ -6,6 +6,7 @@ use axiom_engine::{
 };
 use serde_json::{Value, json};
 use std::{
+    num::NonZeroU64,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -23,25 +24,30 @@ async fn tool(dir: &Path, name: &str) -> Result<PathBuf, Error> {
 
 // Check raw URLs as well as Git's effective values. An insteadOf rule can
 // redirect an apparently correct URL, and pushurl may list several destinations.
-async fn origin(dir: &Path, slug: &str) -> Result<(), Error> {
+async fn origin(dir: &Path, slug: &str) -> Result<String, Error> {
     let raw = git(
         dir,
         &[
             "config",
             "--null",
             "--get-regexp",
-            r"^remote\.origin\.(url|pushurl|vcs|uploadpack|receivepack|mirror)$",
+            r"^(remote\.origin\.(url|pushurl|vcs|uploadpack|receivepack|mirror)|url\..*\.(insteadof|pushinsteadof))$",
         ],
     )
     .await
     .map_err(|_| Error::Destination)?;
     let canonical = format!("https://github.com/{slug}");
     let (mut fetch, mut push) = (None, None);
+    let mut rewrites = Vec::new();
     for row in std::str::from_utf8(&raw)
         .map_err(|_| Error::Destination)?
         .split_terminator('\0')
     {
         let (key, url) = row.split_once('\n').ok_or(Error::Destination)?;
+        if key.starts_with("url.") {
+            rewrites.push(url);
+            continue;
+        }
         if !url
             .strip_suffix(".git")
             .unwrap_or(url)
@@ -56,18 +62,24 @@ async fn origin(dir: &Path, slug: &str) -> Result<(), Error> {
         }
     }
     let fetch = fetch.ok_or(Error::Destination)?;
-    if line(dir, &["remote", "get-url", "--all", "origin"])
-        .await
-        .map_err(|_| Error::Forge)?
-        != fetch
+    let push = push.unwrap_or(fetch);
+    // An explicit origin.pushurl masks pushInsteadOf for the alias but not for
+    // a literal URL. Refuse matching rules for either form before returning it.
+    if rewrites
+        .iter()
+        .any(|prefix| fetch.starts_with(prefix) || push.starts_with(prefix))
+        || line(dir, &["remote", "get-url", "--all", "origin"])
+            .await
+            .map_err(|_| Error::Forge)?
+            != fetch
         || line(dir, &["remote", "get-url", "--push", "--all", "origin"])
             .await
             .map_err(|_| Error::Forge)?
-            != push.unwrap_or(fetch)
+            != push
     {
         return Err(Error::Destination);
     }
-    Ok(())
+    Ok(push.to_owned())
 }
 
 fn refs(bytes: &[u8], run: &Run, delivery: &Delivery) -> Result<Remote, Error> {
@@ -100,7 +112,7 @@ fn refs(bytes: &[u8], run: &Run, delivery: &Delivery) -> Result<Remote, Error> {
 fn pull(data: &Value, run: &Run, delivery: &Delivery) -> Result<Remote, Error> {
     let number = data["number"]
         .as_u64()
-        .filter(|n| *n > 0)
+        .and_then(NonZeroU64::new)
         .ok_or(Error::Forge)?;
     let slug = delivery.target.repository();
     let matches_repo = |side: &str| {
@@ -238,7 +250,7 @@ fn authorize(run: &Run, delivery: &Delivery, state: State) -> Result<(), Error> 
     Ok(())
 }
 
-async fn recheck(run: &Run, delivery: &Delivery) -> Result<(), Error> {
+async fn recheck(run: &Run, delivery: &Delivery) -> Result<String, Error> {
     if head(&run.path).await? != delivery.head.as_str()
         || line(&run.path, &["symbolic-ref", "HEAD"]).await? != format!("refs/heads/{}", run.branch)
     {
@@ -247,17 +259,34 @@ async fn recheck(run: &Run, delivery: &Delivery) -> Result<(), Error> {
     origin(&run.path, delivery.target.repository()).await
 }
 
+fn push_args<'a>(url: &'a str, lease: &'a str, refspec: &'a str) -> Vec<&'a str> {
+    let mut args = NETWORK.to_vec();
+    args.extend([
+        "-c",
+        "push.pushOption=",
+        "push",
+        "--no-verify",
+        "--no-signed",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+        lease,
+        url,
+        refspec,
+    ]);
+    args
+}
+
 impl Forge for Github {
     async fn inspect(&self, run: &Run, delivery: &Delivery) -> Result<Remote, Error> {
         if run.branch != format!("axiom/{}", run.id) || run.branch == delivery.target.base() {
             return Err(Error::Destination);
         }
         tool(&run.path, "git").await?;
-        origin(&run.path, delivery.target.repository()).await?;
+        let url = origin(&run.path, delivery.target.repository()).await?;
         let base = format!("refs/heads/{}", delivery.target.base());
         let head = format!("refs/heads/{}", run.branch);
         let mut args = NETWORK.to_vec();
-        args.extend(["ls-remote", "--refs", "origin", &base, &head]);
+        args.extend(["ls-remote", "--refs", &url, &base, &head]);
         let remote = refs(
             &git(&run.path, &args).await.map_err(|_| Error::Forge)?,
             run,
@@ -271,25 +300,13 @@ impl Forge for Github {
         if self.inspect(run, delivery).await? != Remote::Missing {
             return Err(Error::Destination);
         }
-        recheck(run, delivery).await?;
+        let url = recheck(run, delivery).await?;
         let branch = format!("refs/heads/{}", run.branch);
         // An explicitly empty expected value admits creation only, even when
         // another writer races the preceding inspection.
         let lease = format!("--force-with-lease={branch}:");
         let refspec = format!("{}:{branch}", delivery.head);
-        let mut args = NETWORK.to_vec();
-        args.extend([
-            "-c",
-            "push.pushOption=",
-            "push",
-            "--no-verify",
-            "--no-signed",
-            "--no-follow-tags",
-            "--recurse-submodules=no",
-            &lease,
-            "origin",
-            &refspec,
-        ]);
+        let args = push_args(&url, &lease, &refspec);
         git(&run.path, &args)
             .await
             .map(|_| ())
@@ -420,7 +437,18 @@ mod tests {
         git(dir, &["config", "remote.origin.pushurl", URL])
             .await
             .unwrap();
-        origin(dir, SLUG).await.unwrap();
+        assert_eq!(origin(dir, SLUG).await, Err(Error::Destination));
+        git(
+            dir,
+            &[
+                "config",
+                "--unset-all",
+                "url.https://else.invalid/.pushInsteadOf",
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(origin(dir, SLUG).await.unwrap(), URL);
         git(dir, &["config", "--add", "remote.origin.pushurl", URL])
             .await
             .unwrap();
@@ -432,22 +460,47 @@ mod tests {
             dir,
             &[
                 "config",
-                "--unset-all",
-                "url.https://else.invalid/.pushInsteadOf",
-            ],
-        )
-        .await
-        .unwrap();
-        git(
-            dir,
-            &[
-                "config",
                 "url.https://else.invalid/.insteadOf",
                 "https://github.com/",
             ],
         )
         .await
         .unwrap();
+        assert_eq!(origin(dir, SLUG).await, Err(Error::Destination));
+    }
+
+    #[tokio::test]
+    async fn changing_origin_cannot_retarget_a_prepared_push() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        git(dir, &["init", "--quiet"]).await.unwrap();
+        git(dir, &["config", "remote.origin.url", URL])
+            .await
+            .unwrap();
+        let approved = origin(dir, SLUG).await.unwrap();
+        git(
+            dir,
+            &[
+                "config",
+                "remote.origin.url",
+                "https://github.com/Other/repo.git",
+            ],
+        )
+        .await
+        .unwrap();
+        let args = push_args(
+            &approved,
+            "--force-with-lease=refs/heads/axiom/test:",
+            "sha:refs/heads/axiom/test",
+        );
+        assert!(!args.contains(&"origin"));
+        let target = args[args.len() - 2];
+        assert_eq!(
+            line(dir, &["ls-remote", "--get-url", target])
+                .await
+                .unwrap(),
+            URL
+        );
         assert_eq!(origin(dir, SLUG).await, Err(Error::Destination));
     }
 
@@ -483,7 +536,24 @@ mod tests {
         });
         let inspect = |response: Value| reconcile(Remote::Pushed, &response, &run, &delivery);
         assert_eq!(inspect(json!([])), Ok(Remote::Pushed));
-        assert_eq!(inspect(json!([pr])), Ok(Remote::Open(17)));
+        assert_eq!(
+            inspect(json!([pr])),
+            Ok(Remote::Open(NonZeroU64::new(17).unwrap()))
+        );
+        let mut zero = pr.clone();
+        zero["number"] = json!(0);
+        assert_eq!(inspect(json!([zero])), Err(Error::Forge));
+        // A successful POST receipt is insufficient when the subsequent Git
+        // readback finds a different commit on the same head ref.
+        let moved = format!(
+            "{}\trefs/heads/release/test\n{}\trefs/heads/{}\n",
+            run.base,
+            "c".repeat(40),
+            run.branch
+        );
+        let readback = refs(moved.as_bytes(), &run, &delivery)
+            .and_then(|remote| reconcile(remote, &json!([pr]), &run, &delivery));
+        assert_eq!(readback, Err(Error::Destination));
         assert_eq!(inspect(json!([pr, pr])), Err(Error::Destination));
         assert_eq!(inspect(json!({})), Err(Error::Forge));
         assert_eq!(
