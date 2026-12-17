@@ -19,3 +19,7 @@ The profile stores private request content, typed questions and validated plans.
 ## Verification
 
 Run the [planning tests and live procedure](../TESTING.md#planning). Exercise cancellation, competing starts, a lost receipt and reopening the database. Verify one launch and no worker activity. Confirm v4 feature history survives migration and a newer database is refused.
+
+## M6 planning profiles
+
+Schema 13 adds a reader version fence for the Sol High planning variant. Previous clients cannot decode that selection when loading the project catalog. Opening an existing profile advances its version in the same migration transaction without rewriting earlier planning records. Older clients will report a newer schema before writing. Back up the entire closed profile before upgrading. Keep the upgraded journal for any operations submitted since the backup. Never replay a launch from a backup. The [migration regression](../../crates/infrastructure/tests/planning.rs) reopens both v12 routes and compares the original sessions.

@@ -948,3 +948,40 @@ mod review_tests {
         assert_eq!(edit(&db, &saved, Edit::Decline).await, Err(Error::Stale));
     }
 }
+
+#[tokio::test]
+async fn v12_planning_sessions_keep_their_original_route_after_upgrade() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let planner = Planner {
+        journal: SqliteJournal::open(dir.path()).await.unwrap(),
+        threads: Fixture::default(),
+    };
+    let mut originals = Vec::new();
+    for model in [Model::AstraHigh, Model::SolMedium] {
+        let mut request = input();
+        request.run = RunId::new();
+        request.request = axiom_engine::ids::RequestId::new();
+        let project = request.project;
+        originals.push(planner.start(request, project, model).await.unwrap());
+    }
+    planner.journal.close().await;
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    // v13 is a reader fence only. Both tables and legacy payloads are identical.
+    sqlx::query("PRAGMA user_version=12")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+    let journal = SqliteJournal::open(dir.path()).await.unwrap();
+    for original in originals {
+        assert_eq!(
+            journal.generation(original.input.run).await.unwrap(),
+            Some(original)
+        );
+    }
+}
