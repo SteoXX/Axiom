@@ -280,6 +280,56 @@ async fn conflict_only_prevents_affected_join_and_keeps_both_tips() {
 }
 
 #[tokio::test]
+async fn late_conflict_retains_the_intermediate_merge_and_never_replaces_a_ref() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &dunce::canonicalize(tmp.path()).unwrap();
+    let p = fixture(root, "Late conflict").await;
+    let dir = p.path().unwrap();
+    let pins = Pins::from([(p.repository.id, p.clone())]);
+    let mut edits = Vec::new();
+    for (task, file, value) in [
+        ("B", "contract", "left"),
+        ("C", "extra", "ok"),
+        ("E", "contract", "right"),
+    ] {
+        edits.push(change(writer(root, &p, &p.base).await, &p, task, file, value).await);
+    }
+    let left = compose(&pins, &edits[..2]).await.unwrap()[&p.repository.id].clone();
+    assert!(edits.iter().all(|edit| edit.candidate.sha != left));
+    let right = edits[2].candidate.sha.clone();
+    let expected = Failure::Conflict {
+        repository: p.repository.id,
+        left: left.clone(),
+        right: right.clone(),
+    };
+    for _ in 0..2 {
+        assert_eq!(compose(&pins, &edits).await.unwrap_err(), expected);
+        for tip in [&left, &right] {
+            let name = format!("refs/axiom/conflicts/{tip}");
+            assert_eq!(
+                git(dir, &["show-ref", "--hash", "--verify", &name]),
+                tip.as_str()
+            );
+        }
+    }
+    // Only prune this test's private repository, with all writers stopped.
+    git(dir, &["prune", "--expire=now"]);
+    for tip in [&left, &right] {
+        assert_eq!(git(dir, &["cat-file", "-t", tip.as_str()]), "commit");
+    }
+    let name = format!("refs/axiom/conflicts/{left}");
+    git(dir, &["update-ref", &name, p.base.as_str(), left.as_str()]);
+    assert_eq!(
+        compose(&pins, &edits).await,
+        Err(Failure::Invalid(Error::Git))
+    );
+    assert_eq!(git(dir, &["rev-parse", &name]), p.base.as_str());
+    for edit in &edits {
+        assert_eq!(Git.inspect(&edit.run).await.unwrap(), edit.candidate);
+    }
+}
+
+#[tokio::test]
 async fn interrupted_checkout_cannot_be_recreated_or_launder_untracked_files_or_wrong_session() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &dunce::canonicalize(tmp.path()).unwrap();

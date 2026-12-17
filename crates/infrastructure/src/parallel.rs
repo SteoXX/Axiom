@@ -64,6 +64,37 @@ async fn inspect(pins: &Pins, items: &[Contribution]) -> Result<(), Error> {
     Ok(())
 }
 
+// A partial fold can leave a synthetic parent with no worker branch. Keep
+// both reported objects reachable even after Git's ordinary object pruning.
+// The journal has already recorded the composition intent and inputs.
+async fn retain_conflict_tip(dir: &Path, tip: &str) -> Result<(), Error> {
+    let name = format!("refs/axiom/conflicts/{tip}");
+    // Create only. Concurrent joins may already have protected this object.
+    // Accept an existing direct ref only when it names the exact same tip.
+    if run_git(
+        dir,
+        &["update-ref", "--no-deref", &name, tip, ""],
+        Mode::Isolated,
+    )
+    .await
+    .is_err()
+    {
+        let saved = line(
+            dir,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname) %(symref)",
+                &name,
+            ],
+        )
+        .await?;
+        if saved != format!("{name} {tip} ") {
+            return Err(Error::Git);
+        }
+    }
+    Ok(())
+}
+
 async fn join(pin: &Pin, left: CommitId, right: &CommitId) -> Result<CommitId, Failure> {
     let dir = pin.path()?;
     let (a, b) = (left.as_str(), right.as_str());
@@ -77,6 +108,8 @@ async fn join(pin: &Pin, left: CommitId, right: &CommitId) -> Result<CommitId, F
     let (clean, tree) =
         run_git(dir, &["merge-tree", "--write-tree", a, b], Mode::MergeTree).await?;
     if !clean {
+        retain_conflict_tip(dir, a).await?;
+        retain_conflict_tip(dir, b).await?;
         return Err(Failure::Conflict {
             repository: pin.repository.id,
             left,
@@ -114,7 +147,8 @@ async fn join(pin: &Pin, left: CommitId, right: &CommitId) -> Result<CommitId, F
     Ok(commit(parse_line(bytes)?)?)
 }
 
-/// Merge only the supplied prerequisites. No checkout, reset or branch update.
+/// Merge only the supplied prerequisites. Retain conflicting tips under
+/// refs/axiom/conflicts without checking out, resetting or moving a branch.
 pub async fn compose(pins: &Pins, items: &[Contribution]) -> Result<Vector, Failure> {
     inspect(pins, items).await?;
     let mut result = Vector::new();

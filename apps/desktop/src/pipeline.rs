@@ -373,6 +373,9 @@ pub(crate) fn Controls(
     disabled: bool,
 ) -> Element {
     let l = language.pipeline();
+    let has_writer = g
+        .plan()
+        .is_some_and(|p| p.tasks.iter().any(|t| execution::writer(t).is_some()));
     let mut resources = use_signal(String::new);
     let driver = use_context::<Signal<Driver>>();
     let mut consent = use_signal(|| false);
@@ -431,7 +434,7 @@ pub(crate) fn Controls(
             div{class:"plan-actions pipeline-bar",
                 label{{l.resources} input{r#type:"text",id:"worker-resources",placeholder:"B=port:8101, C=port:8102",disabled,value:resources(),oninput:move|e|{consent.set(false);resources.set(e.value())}}}
                 label{class:"plan-check",input{r#type:"checkbox",id:"worker-consent",checked:consent(),disabled,onchange:move|e|consent.set(e.checked())}
-                    {l.consent} }
+                    if has_writer {{l.consent}} else {{l.checks_consent}} }
                 button{id:"start-schedule",class:"primary",disabled:disabled||!online||!consent(),onclick:move|_|{
                     if *consent.peek(){consent.set(false);send.call(Command::Enqueue(Box::new(g.clone()),resources()));}
                 },{l.run}}
@@ -444,6 +447,17 @@ pub(crate) fn Controls(
 mod tests {
     use super::*;
     use axiom_engine::scheduler::Lease;
+
+    #[test]
+    fn checks_only_consent_never_requests_a_model() {
+        for language in [Language::English, Language::Italian] {
+            let labels = language.pipeline();
+            assert!(labels.consent.contains("Codex"));
+            assert!(!labels.checks_consent.is_empty());
+            assert!(!labels.checks_consent.contains("Codex"));
+            assert!(!labels.checks_consent.contains("Sol Medium"));
+        }
+    }
 
     #[test]
     fn recovery_guidance_distinguishes_qualification_and_observation_errors() {

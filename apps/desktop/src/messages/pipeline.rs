@@ -48,6 +48,7 @@ pub(crate) struct PipelineLabels {
     pub adapter: &'static str,
     pub profile: &'static str,
     pub consent: &'static str,
+    pub checks_consent: &'static str,
     pub run: &'static str,
     pub resources: &'static str,
     pub retry: &'static str,
@@ -111,6 +112,10 @@ impl Language {
             consent: tr(
                 "Authorize local Codex Sol Medium and the listed checks. Worktrees do not sandbox commands.",
                 "Autorizzo Codex Sol Medium locale e le verifiche indicate. I worktree non isolano i comandi.",
+            ),
+            checks_consent: tr(
+                "Authorize only the listed local checks. Worktrees do not sandbox commands.",
+                "Autorizzo solo le verifiche locali indicate. I worktree non isolano i comandi.",
             ),
             run: tr("Run plan", "Esegui piano"),
             resources: tr(
