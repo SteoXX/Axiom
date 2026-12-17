@@ -124,6 +124,7 @@ pub enum Blocked {
     Priority,
     Dependency,
     Permission,
+    InvalidScope,
     PaidUsage,
     Capability,
     Opaque,
@@ -668,10 +669,10 @@ impl Schedule {
         if !a.provider.controlled && a.provider.capacity == 0 {
             return Some(Unavailable);
         }
-        if !a.current_grants
-            || !a.provider.permitted
-            || self.scope_status(g, task) == ScopeStatus::Invalid
-        {
+        if self.scope_status(g, task) == ScopeStatus::Invalid {
+            return Some(InvalidScope);
+        }
+        if !a.current_grants || !a.provider.permitted {
             return Some(Permission);
         }
         if !a.provider.paid_usage_allowed_or_unused {

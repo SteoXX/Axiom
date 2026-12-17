@@ -181,7 +181,13 @@ async fn legacy_grant_holds_the_project_until_the_original_worker_settles() {
     check_restored_scopes(ScopeChange::Legacy).await;
 }
 
+#[tokio::test]
+async fn changed_scope_before_first_grant_needs_a_new_request() {
+    check_restored_scopes(ScopeChange::BeforeGrant).await;
+}
+
 enum ScopeChange {
+    BeforeGrant,
     Narrow(linked::Target),
     Clear,
     Legacy,
@@ -220,24 +226,29 @@ async fn check_restored_scopes(change: ScopeChange) {
     db.enqueue(RequestId::new(), &approved, Default::default(), false)
         .await
         .unwrap();
-    let launch = db.reserve(&provider()).await.unwrap().unwrap();
-    let root = axiom_infrastructure::worktree_root(dir.path())
-        .await
-        .unwrap();
     let threads = Threads::default();
-    assert_eq!(
-        drive(&db, &launch, &threads, Step::Start(&root)).await,
-        Ok(Observation::Running)
-    );
-    for g in [&docs, &independent] {
-        db.enqueue(RequestId::new(), g, Default::default(), false)
+    let launch = if matches!(change, ScopeChange::BeforeGrant) {
+        None
+    } else {
+        let launch = db.reserve(&provider()).await.unwrap().unwrap();
+        let root = axiom_infrastructure::worktree_root(dir.path())
             .await
             .unwrap();
-    }
-    assert_eq!(
-        scheduler::view(&db, &independent).await.tasks[0].state,
-        TaskState::Queued(None)
-    );
+        assert_eq!(
+            drive(&db, &launch, &threads, Step::Start(&root)).await,
+            Ok(Observation::Running)
+        );
+        for g in [&docs, &independent] {
+            db.enqueue(RequestId::new(), g, Default::default(), false)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            scheduler::view(&db, &independent).await.tasks[0].state,
+            TaskState::Queued(None)
+        );
+        Some(launch)
+    };
     db.close().await;
 
     let mut connection = SqliteConnection::connect_with(
@@ -252,11 +263,13 @@ async fn check_restored_scopes(change: ScopeChange) {
         )
         .bind(approved.input.run.to_string())
     } else {
-        let mut task = launch.task.clone();
-        if let ScopeChange::Narrow(target) = change {
+        let mut task = approved.plan().unwrap().tasks[0].clone();
+        if matches!(change, ScopeChange::Narrow(_) | ScopeChange::BeforeGrant) {
             task.scopes[0].read.pop();
             task.scopes[0].write.pop();
-            task.target = target;
+            if let ScopeChange::Narrow(target) = change {
+                task.target = target;
+            }
         } else {
             task.scopes.clear();
         }
@@ -275,6 +288,15 @@ async fn check_restored_scopes(change: ScopeChange) {
     connection.close().await.unwrap();
 
     let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let Some(launch) = launch else {
+        let waiting = scheduler::view(&db, &approved).await;
+        assert_eq!(
+            waiting.tasks[0].state,
+            TaskState::Queued(Some(Blocked::InvalidScope))
+        );
+        assert!(db.reserve(&provider()).await.unwrap().is_none());
+        return;
+    };
     let held = db.active().await.unwrap().pop().unwrap();
     assert_eq!(held.lease.operation, launch.lease.operation);
     assert_eq!(held.lease.slots, 1);

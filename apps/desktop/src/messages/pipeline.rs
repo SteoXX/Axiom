@@ -12,6 +12,10 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
             ),
             Blocked::Paused => tr("Paused", "In pausa"),
             Blocked::Dependency => tr("Waiting for dependencies", "In attesa di dipendenze"),
+            Blocked::InvalidScope => tr(
+                "Saved scope changed. Submit a new request.",
+                "Ambito salvato modificato. Invia una nuova richiesta.",
+            ),
             Blocked::Permission => tr("Permission required", "Servono permessi"),
             Blocked::PaidUsage => tr("Billing blocked", "Spesa bloccata"),
             Blocked::Capability => tr("Missing capability", "Funzione mancante"),
@@ -133,4 +137,11 @@ impl Language {
             history: tr("Previous evidence", "Esito precedente"),
         }
     }
+}
+
+#[test]
+fn changed_scope_requires_a_new_request_in_both_languages() {
+    let state = TaskState::Queued(Some(Blocked::InvalidScope));
+    assert!(label(Language::English, state).contains("new request"));
+    assert!(label(Language::Italian, state).contains("nuova richiesta"));
 }
