@@ -66,6 +66,7 @@ enum Action {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkspaceView {
+    Inbox,
     Projects,
     Clarification,
     Implementation,
@@ -259,12 +260,22 @@ pub fn Canvas(language: Language, count: Signal<usize>) -> Element {
                 disabled: locked, onclick: move |_| select(WorkspaceView::Implementation),
                 "{implement}"
             }
+            button { id: "inbox", aria_pressed: current == WorkspaceView::Inbox,
+                disabled: locked, onclick: move |_| select(WorkspaceView::Inbox),
+                "{language.inbox().title}"
+            }
             button { id: "linked", aria_pressed: current == WorkspaceView::Linked,
                 disabled: locked || discovery.read().is_none(), onclick: move |_| select(WorkspaceView::Linked),
                 "{labels.linked}"
             }
         }
     };
+    if current == WorkspaceView::Inbox {
+        return rsx! {
+            {tabs}
+            crate::inbox::Inbox { language, discovery, project: None }
+        };
+    }
     if current == WorkspaceView::Projects {
         return rsx! {
             {tabs}

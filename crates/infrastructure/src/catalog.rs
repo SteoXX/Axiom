@@ -89,7 +89,7 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?
             {
-                if generation.state.pending() {
+                if generation.state.pending() || generation.state.waiting_for_answer() {
                     let active = Active {
                         project: generation.input.project,
                         run: generation.input.run,

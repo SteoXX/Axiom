@@ -182,7 +182,11 @@ impl Event {
             origin: Origin::Project(plan.input.project),
             status: match plan.state {
                 Launching | Running => Status::Active,
-                NativePending | NeedsInput { .. } => Status::Waiting,
+                NativePending
+                | NeedsInput { .. }
+                | Options(_)
+                | TaskQuestion { .. }
+                | Clarified(_) => Status::Waiting,
                 NonExecutable { .. } => Status::Finished,
                 _ => Status::Failed,
             },

@@ -145,6 +145,7 @@ impl LocalCli {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Listing {
+    link: Option<String>,
     title: String,
     project_id: ProjectId,
     thread_id: ThreadId,

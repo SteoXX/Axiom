@@ -335,6 +335,7 @@ async fn v5_plans_survive_upgrade_and_active_planning_blocks_only_its_project() 
         t3_project: ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap(),
         input: input.clone(),
         model: Model::SolMedium,
+        protocol: Default::default(),
         binding: None,
         state: State::Launching,
     };
