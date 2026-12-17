@@ -1,5 +1,8 @@
 use super::Autonomy;
-use crate::implementation::CommitId;
+use crate::{
+    implementation::CommitId,
+    settings::{EffectiveSettings, Flag},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Review<'a> {
@@ -63,15 +66,15 @@ pub enum Outcome {
 
 /// An advisory gate for one action. No outcome grants a new permission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Policy {
-    pub autonomy: Autonomy,
+pub struct Policy<'a> {
+    pub settings: &'a EffectiveSettings,
     pub permitted: bool,
     pub paid_usage_allowed_or_unused: bool,
     pub within_limits: bool,
     pub material_ambiguity: bool,
 }
 
-impl Policy {
+impl Policy<'_> {
     pub fn evaluate(self, action: Action<'_>) -> Outcome {
         use Action::*;
         use Autonomy::*;
@@ -93,19 +96,32 @@ impl Policy {
         if self.material_ambiguity {
             return Clarify;
         }
+        let mode = self.settings.autonomy.value;
+        let confirm_complex = self
+            .settings
+            .flags
+            .get(&Flag::ConfirmComplex)
+            .is_none_or(|f| f.value);
+        let merge_allowed = self
+            .settings
+            .flags
+            .get(&Flag::AutomaticMerge)
+            .is_some_and(|f| f.value);
         let confirm = match action {
             Plan {
                 complex,
                 require_confirmation,
             } => {
                 require_confirmation
-                    || matches!(self.autonomy, Assisted | Supervised)
-                    || (self.autonomy == Autonomous && complex)
+                    || matches!(mode, Assisted | Supervised)
+                    || (mode == Autonomous && complex && confirm_complex)
             }
             Routine => false,
-            MajorStage => self.autonomy == Assisted,
-            PullRequest(_) => matches!(self.autonomy, Assisted | Supervised),
-            Merge { project_opt_in, .. } => self.autonomy != FullAutonomous || !project_opt_in,
+            MajorStage => mode == Assisted,
+            PullRequest(_) => matches!(mode, Assisted | Supervised),
+            Merge { project_opt_in, .. } => {
+                mode != FullAutonomous || !project_opt_in || !merge_allowed
+            }
         };
         if confirm { Confirm } else { Continue }
     }

@@ -176,6 +176,12 @@ async fn persist_one_answer_for_the_exact_request_and_keep_unrelated_decisions()
     assert_eq!(saved.decision.question, Some(options()));
     assert_eq!(g.input, decision.input);
     assert_eq!(g.sequence, 2);
+    let history = db.history(ctx.project).await.unwrap();
+    let entry = history.entries.iter().find(|e| e.run == ctx.run).unwrap();
+    assert_eq!(entry.status, axiom_engine::history::Status::Waiting);
+    assert_eq!(entry.revision, g.sequence);
+    assert_eq!(entry.settings, db.run_settings(ctx.run).await.unwrap());
+    assert_eq!(db.catalog().await.unwrap().unassigned.len(), 1);
     let remaining = db.inbox(Some(ctx.project)).await.unwrap();
     assert_eq!(remaining, [second.decision().unwrap().unwrap()]);
     let answer = Answer {

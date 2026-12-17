@@ -25,6 +25,12 @@ A plan is complex if it creates a product, spans independent repositories, chang
 
 A question includes the request, affected task, blocking reason, recommended option, alternatives, consequences and a free-text answer. A visual decision includes comparable previews. Persist an answer once, tied to the exact plan or candidate revision. Expired questions explain what changed. If T3 owns a prompt that cannot be answered through a public interface, offer a link to the original thread and show the pending state until confirmed.
 
+The [desktop inbox](../apps/desktop/src/inbox.rs) reads the latest planning decisions from the private profile. Open the request details to check the run, plan and affected task. Choose an option with optional context or write another answer. A visual alternative uses labelled fields arranged side by side or vertically. Changing questions clears the draft. Changing language keeps the draft and the original question text. Saving an answer leaves planning paused until the plan is updated.
+
+For a native T3 question, use **Open in T3 Code** when the authenticated project listing supplies an exact thread link. Otherwise search for the displayed title in T3 and match the project and thread IDs. Resolve it in T3, then use **Check original thread**. A missing or ambiguous observation leaves the decision pending. See [ADR 011](adr/011-decisions.md).
+
+The [autonomy policy](../crates/engine/src/decisions/policy.rs) evaluates each requested action against frozen run preferences and current limits. A denied permission, unapproved paid usage or exceeded limit blocks the action. Material ambiguity requires clarification in every mode. Publication and merge also need verified evidence for the current candidate, applicable review, resolved effects, an allowed destination and passing branch rules. Full Autonomous can skip human merge confirmation only when both the frozen settings and current project grant allow it. The policy returns a decision and never issues a delivery command.
+
 ## Project lifecycle
 
 Create, edit, archive, reattach and remove catalog entries. Removal cannot delete source directories, remote repositories or unfinished work. Offer a recovery path for missing folders. Multiple projects run concurrently under shared [limits](QUALITY.md).

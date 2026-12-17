@@ -1,8 +1,19 @@
-use axiom_engine::{decisions::*, implementation::CommitId};
+use axiom_engine::{
+    decisions::*,
+    implementation::CommitId,
+    settings::{EffectiveSettings, Flag, Settings},
+};
 
-fn policy(autonomy: Autonomy) -> Policy {
+fn settings(autonomy: Autonomy, merge: bool) -> EffectiveSettings {
+    let mut prefs = Settings::default();
+    prefs.project.autonomy = Some(autonomy);
+    prefs.project.flags.insert(Flag::AutomaticMerge, merge);
+    prefs.effective().unwrap()
+}
+
+fn policy(settings: &EffectiveSettings) -> Policy<'_> {
     Policy {
-        autonomy,
+        settings,
         permitted: true,
         paid_usage_allowed_or_unused: true,
         within_limits: true,
@@ -42,7 +53,8 @@ fn each_mode_distinguishes_plans_stages_publication_and_project_merge_opt_in() {
             Continue,
         ),
     ] {
-        let p = policy(mode);
+        let frozen = settings(mode, true);
+        let p = policy(&frozen);
         assert_eq!(
             p.evaluate(Plan {
                 complex: false,
@@ -67,6 +79,14 @@ fn each_mode_distinguishes_plans_stages_publication_and_project_merge_opt_in() {
         assert_eq!(p.evaluate(Routine), Continue);
         assert_eq!(p.evaluate(MajorStage), major);
         assert_eq!(p.evaluate(PullRequest(gates)), pr);
+        // A later opt-in cannot silently grant an earlier run permission.
+        assert_eq!(
+            policy(&settings(mode, false)).evaluate(Merge {
+                gates,
+                project_opt_in: true
+            }),
+            Confirm
+        );
         assert_eq!(
             p.evaluate(Merge {
                 gates,
@@ -92,7 +112,8 @@ fn no_mode_overrides_a_hard_limit_ambiguity_or_outdated_evidence() {
     let other = CommitId::try_from("a".repeat(40)).unwrap();
     let good = current(&head);
     for mode in [Assisted, Supervised, Autonomous, FullAutonomous] {
-        let p = policy(mode);
+        let frozen = settings(mode, true);
+        let p = policy(&frozen);
         for opted_in in [true, false] {
             let merge = |gates| Action::Merge {
                 gates,

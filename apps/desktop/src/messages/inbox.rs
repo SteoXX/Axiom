@@ -5,6 +5,7 @@ pub(crate) struct InboxLabels {
     pub title: &'static str,
     pub project: &'static str,
     pub run: &'static str,
+    pub pending: &'static str,
     pub planner: &'static str,
     pub task: &'static str,
     pub plan: &'static str,
@@ -34,6 +35,10 @@ impl Language {
             title: tr("Inbox", "Posta in arrivo"),
             project: tr("Project", "Progetto"),
             run: tr("Run", "Esecuzione"),
+            pending: tr(
+                "Open Inbox to review this question.",
+                "Apri Posta in arrivo per esaminare la domanda.",
+            ),
             planner: tr("Planner", "Pianificazione"),
             task: tr("Task", "Attività"),
             plan: tr("Plan", "Piano"),

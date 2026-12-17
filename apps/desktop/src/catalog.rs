@@ -487,7 +487,11 @@ fn PendingPlan(language: Language, run: RunId) -> Element {
                     if let Some(binding) = &plan.binding {
                         p { "T3 Code · {binding.thread}" }
                     }
-                    small { {copy.inspect_plan} }
+                    if plan.state.waiting_for_answer() {
+                        small { "{language.inbox().pending}" }
+                    } else {
+                        small { {copy.inspect_plan} }
+                    }
                 },
                 Some(None) => rsx! { p { class: "notice", "{language.catalog_error(Error::Storage)}" } },
                 None => rsx! { small { {copy.loading} } },
