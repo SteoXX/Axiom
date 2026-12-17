@@ -357,3 +357,70 @@ async fn racing_starts_consume_one_override_exactly_once_even_across_connections
     assert_eq!(modes, [Autonomy::Autonomous, Autonomy::Assisted]);
     assert!(db.settings(a).await.unwrap().next_run.autonomy.is_none());
 }
+
+#[tokio::test]
+async fn planning_and_original_local_tools_reserve_the_same_global_capacity() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let other = SqliteJournal::open(dir.path()).await.unwrap();
+    let (project, _) = projects(&db).await;
+    let mut ceiling = Overrides::default();
+    ceiling.limits.insert(Limit::GlobalAgents, 1);
+    db.save_settings(project, 0, Scope::Ceilings, ceiling)
+        .await
+        .unwrap();
+    let old: serde_json::Value = serde_json::from_str(include_str!("fixtures/m2-v4.json")).unwrap();
+    let mut question: clarification::Run =
+        serde_json::from_value(old["clarifications"].clone()).unwrap();
+    question.revision = 1;
+    question.phase = clarification::Phase::Launching;
+    let mut feature: feature::Run = serde_json::from_value(old["features"].clone()).unwrap();
+    feature.revision = 1;
+    feature.phase = feature::Phase::Preparing;
+    feature.delivery = None;
+    let mut first = plan(project);
+    db.append(&first).await.unwrap();
+    assert_eq!(
+        clarification::Journal::append(&other, &question).await,
+        Err(clarification::Error::Limit)
+    );
+    assert_eq!(
+        feature::Journal::append(&other, &feature).await,
+        Err(feature::Error::Provider(clarification::Error::Limit))
+    );
+    assert!(
+        clarification::Journal::current(&other)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(feature::Journal::current(&other).await.unwrap().is_none());
+    first.sequence += 1;
+    first.state = State::Failed;
+    db.append(&first).await.unwrap();
+    clarification::Journal::append(&other, &question)
+        .await
+        .unwrap();
+    let second = plan(project);
+    assert_eq!(db.append(&second).await, Err(planning::Error::Limit));
+    question.revision += 1;
+    question.phase = clarification::Phase::Waiting;
+    clarification::Journal::append(&other, &question)
+        .await
+        .unwrap();
+    db.append(&second).await.unwrap();
+    question.revision += 1;
+    question.phase = clarification::Phase::Sending;
+    assert_eq!(
+        clarification::Journal::append(&other, &question).await,
+        Err(clarification::Error::Limit)
+    );
+    assert_eq!(
+        clarification::Journal::current(&other)
+            .await
+            .unwrap()
+            .unwrap()
+            .phase,
+        clarification::Phase::Waiting
+    );
+}

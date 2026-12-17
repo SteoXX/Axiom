@@ -4,7 +4,7 @@ use axiom_engine::{
     decisions::{Decision, Error as DecisionError},
     ids::RunId,
     planning::{Error, Generation, Journal, State},
-    settings::{EffectiveSettings, Limit},
+    settings::EffectiveSettings,
 };
 
 type Row = (String, String, i64, String, String);
@@ -86,34 +86,6 @@ async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) -> Result<(),
     {
         return Err(Error::Stale);
     }
-    if next.state == State::Launching {
-        let (global, local): (i64, i64) = sqlx::query_as(
-            "SELECT count(*), count(*) FILTER(WHERE project_id=?)
-           FROM runs JOIN requests USING(request_id) JOIN progress USING(run_id)
-           WHERE revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
-           AND json_extract(status,'$')='Active'",
-        )
-        .bind(&project)
-        .fetch_one(&mut *db)
-        .await
-        .map_err(|_| Error::Storage)?;
-        let current = crate::settings::read(db, Some(next.input.project))
-            .await
-            .map_err(|_| Error::Storage)?;
-        for (limit, used) in [(Limit::GlobalAgents, global), (Limit::ProjectAgents, local)] {
-            let cap = w.settings.limits[&limit].value.min(
-                current
-                    .ceilings
-                    .limits
-                    .get(&limit)
-                    .copied()
-                    .unwrap_or(u16::MAX),
-            );
-            if used > i64::from(cap) {
-                return Err(Error::Limit);
-            }
-        }
-    }
     Ok(())
 }
 
@@ -170,6 +142,13 @@ impl Journal for SqliteJournal {
             .await
             .map_err(|_| Error::Storage)?;
         guard(&mut tx, next).await?;
+        if next.state == State::Launching
+            && !crate::history::within_capacity(&mut tx, next.input.run)
+                .await
+                .map_err(|_| Error::Storage)?
+        {
+            return Err(Error::Limit);
+        }
         tx.commit().await.map_err(|_| Error::Storage)
     }
 }

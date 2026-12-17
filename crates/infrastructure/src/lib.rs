@@ -215,9 +215,18 @@ impl Journal for SqliteJournal {
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
         }
+        let run = event.run;
         history::record(&mut tx, event, None)
             .await
             .map_err(|_| Error::Storage)?;
+        use axiom_engine::clarification::Phase;
+        if matches!(next.phase, Phase::Launching | Phase::Sending)
+            && !history::within_capacity(&mut tx, run)
+                .await
+                .map_err(|_| Error::Storage)?
+        {
+            return Err(Error::Limit);
+        }
         tx.commit().await.map_err(|_| Error::Storage)
     }
 }
@@ -269,9 +278,19 @@ impl feature::Journal for SqliteJournal {
         if result.rows_affected() != 1 {
             return Err(feature::Error::Stale);
         }
+        let run = event.run;
         history::record(&mut tx, event, None)
             .await
             .map_err(|_| feature::Error::Storage)?;
+        if matches!(
+            next.phase,
+            feature::Phase::Preparing | feature::Phase::Launching
+        ) && !history::within_capacity(&mut tx, run)
+            .await
+            .map_err(|_| feature::Error::Storage)?
+        {
+            return Err(feature::Error::Provider(Error::Limit));
+        }
         tx.commit().await.map_err(|_| feature::Error::Storage)
     }
 }
