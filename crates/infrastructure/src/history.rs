@@ -181,11 +181,19 @@ pub(super) async fn within_capacity(db: &mut SqliteConnection, run: RunId) -> Re
             inherited.effective().map_err(Error::Invalid)?
         }
     };
+    // T3 may continue background work while asking a native question or
+    // resume it outside this process. Keep that reservation until observed.
+    // Local plan questions follow a completed turn and need no active slot.
     let (global, local): (i64, i64) = sqlx::query_as(
         "SELECT count(*), count(*) FILTER(WHERE project_id=?)
          FROM runs JOIN requests USING(request_id) JOIN progress USING(run_id)
          WHERE revision=(SELECT max(p.revision) FROM progress p WHERE p.run_id=runs.run_id)
-         AND json_extract(status,'$')='Active'",
+         AND (json_extract(status,'$')='Active' OR
+              (json_extract(intent,'$.workflow')='Planning' AND EXISTS (
+                 SELECT 1 FROM planning g
+                 WHERE g.run_id=substr(runs.run_id,-36) AND g.sequence=progress.revision
+                 AND json_extract(g.state,'$.state')='NativePending'
+              )))",
     )
     .bind(owner)
     .fetch_one(db)
