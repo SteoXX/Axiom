@@ -5,8 +5,8 @@ use crate::{
     clarification::ProjectId,
     decisions::{Action, Outcome, Policy},
     history::Status,
-    ids::RunId,
-    planning::{self, Capability, Generation, Task, TaskId, review::Disposition},
+    ids::{RepositoryId, RunId},
+    planning::{self, Capability, Generation, Scope, Task, TaskId, review::Disposition},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,8 +171,16 @@ pub struct Lease {
     pub provider_capacity: u16,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScopeStatus {
+    Verified,
+    Legacy,
+    Invalid,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
+    scopes: ScopeStatus,
     pub generation: Generation,
     pub task: Task,
     pub lease: Lease,
@@ -184,6 +192,31 @@ pub struct Launch {
 }
 
 impl Launch {
+    pub fn scopes_valid(&self) -> bool {
+        self.scopes != ScopeStatus::Invalid
+    }
+
+    pub fn reserved_repositories(&self) -> Vec<RepositoryId> {
+        if self.scopes == ScopeStatus::Verified {
+            self.task.scopes.iter().map(|s| s.repository).collect()
+        } else {
+            self.generation
+                .input
+                .repositories
+                .iter()
+                .map(|r| r.id)
+                .collect()
+        }
+    }
+
+    fn conflict(&self, req: &Requirements, task: &Task) -> Option<Blocked> {
+        // A missing or damaged snapshot cannot establish disjointness.
+        if self.scopes != ScopeStatus::Verified && self.generation.input.project == task.project {
+            return Some(Blocked::Files);
+        }
+        conflict(req, task, &self.requirements, &self.task)
+    }
+
     pub fn instance(&self) -> Option<&PoolIdentity> {
         self.instance.as_ref()
     }
@@ -220,6 +253,9 @@ pub struct Schedule {
     pub project: ProjectId,
     pub state: State,
     pub tasks: Vec<ScheduledTask>,
+    /// Read only from the enqueue event, never from a later projection.
+    #[serde(skip)]
+    pub approved_scopes: Option<BTreeMap<TaskId, Vec<Scope>>>,
 }
 
 /// Read under the same lock as the intent. The counters include all earlier
@@ -422,8 +458,8 @@ impl Admission<'_> {
         available.global -= self.budget.running_turns;
         available.project -= self.budget.running_project_turns;
         for held in self.held {
-            if held.lease.unknown {
-                if conflict(req, task, &held.requirements, &held.task).is_some() {
+            if held.lease.unknown || !held.scopes_valid() {
+                if held.conflict(req, task).is_some() {
                     return false;
                 }
                 continue;
@@ -488,6 +524,12 @@ impl Schedule {
             plan_sequence: g.sequence,
             project: g.input.project,
             state: State::Running,
+            approved_scopes: Some(
+                plan.tasks
+                    .iter()
+                    .map(|t| (t.id.clone(), t.scopes.clone()))
+                    .collect(),
+            ),
             tasks,
         })
     }
@@ -589,7 +631,28 @@ impl Schedule {
         self.advance()
     }
 
-    fn blocked(&self, t: &ScheduledTask, task: &Task, a: &Admission<'_>) -> Option<Blocked> {
+    fn scope_status(&self, g: &Generation, task: &Task) -> ScopeStatus {
+        if task.project != self.project
+            || task.target != crate::linked::Target::Local
+            || task.scopes.is_empty()
+        {
+            return ScopeStatus::Invalid;
+        }
+        match &self.approved_scopes {
+            Some(original) if original.get(&task.id) == Some(&task.scopes) => ScopeStatus::Verified,
+            Some(_) => ScopeStatus::Invalid,
+            None if g.plan().is_some_and(|p| p.validate(&g.input).is_ok()) => ScopeStatus::Legacy,
+            None => ScopeStatus::Invalid,
+        }
+    }
+
+    fn blocked(
+        &self,
+        g: &Generation,
+        t: &ScheduledTask,
+        task: &Task,
+        a: &Admission<'_>,
+    ) -> Option<Blocked> {
         use Blocked::*;
         if self.state != State::Running {
             return Some(Paused);
@@ -605,7 +668,10 @@ impl Schedule {
         if !a.provider.controlled && a.provider.capacity == 0 {
             return Some(Unavailable);
         }
-        if !a.current_grants || !a.provider.permitted {
+        if !a.current_grants
+            || !a.provider.permitted
+            || self.scope_status(g, task) == ScopeStatus::Invalid
+        {
             return Some(Permission);
         }
         if !a.provider.paid_usage_allowed_or_unused {
@@ -629,8 +695,7 @@ impl Schedule {
             return Some(Attempts);
         }
         for other in a.held {
-            if let Some(reason) = conflict(&t.requirements, task, &other.requirements, &other.task)
-            {
+            if let Some(reason) = other.conflict(&t.requirements, task) {
                 return Some(reason);
             }
         }
@@ -658,7 +723,7 @@ impl Schedule {
                 return Err(Error::Storage);
             }
             if matches!(t.state, TaskState::Queued(_)) {
-                self.tasks[i].state = TaskState::Queued(self.blocked(t, task, admission));
+                self.tasks[i].state = TaskState::Queued(self.blocked(g, t, task, admission));
             }
         }
         Ok(())
@@ -688,6 +753,7 @@ impl Schedule {
             .and_then(|p| p.tasks.iter().find(|item| item.id == t.id))
             .ok_or(Error::Storage)?;
         Ok(Launch {
+            scopes: self.scope_status(g, task),
             generation: g.clone(),
             task: task.clone(),
             lease,
