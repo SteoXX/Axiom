@@ -1,5 +1,6 @@
 mod catalog;
 mod delivery;
+mod graph;
 mod history;
 mod implementation;
 mod inbox;
