@@ -21,6 +21,8 @@ struct Fields {
     repository: String,
     base: String,
     title: String,
+    // Early v4 journals recorded publication intent before optional notes.
+    #[serde(default)]
     note: String,
 }
 

@@ -505,6 +505,23 @@ mod tests {
     }
 
     #[test]
+    fn pending_v4_delivery_without_notes_preserves_its_original_identity() {
+        let (run, delivery) = fixture();
+        let mut saved = serde_json::to_value(&run).unwrap();
+        saved["delivery"]["target"]
+            .as_object_mut()
+            .unwrap()
+            .remove("note");
+        let recovered: Run = serde_json::from_value(saved).unwrap();
+        assert_eq!(recovered.delivery.as_ref(), Some(&delivery));
+        assert_eq!(
+            delivery.body(&recovered).unwrap(),
+            delivery.body(&run).unwrap()
+        );
+        assert!(!recovered.permits_replacement());
+    }
+
+    #[test]
     fn require_exact_remote_base_and_optional_matching_head() {
         let (run, delivery) = fixture();
         let base = format!("{}\trefs/heads/release/test\n", run.base);
