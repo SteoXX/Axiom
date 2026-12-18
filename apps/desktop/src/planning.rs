@@ -283,6 +283,7 @@ pub(crate) fn Generate(
             select {id:"planning-model", disabled:busy(), value:match options.model {
                     Model::SolMedium=>"sol",
                     Model::SolHigh=>"sol-high",
+                    Model::TerraHigh=>"terra",
                     Model::AstraHigh=>"astra",
                 },
                 onchange:move |e| {
@@ -290,6 +291,7 @@ pub(crate) fn Generate(
                     let model=match e.value().as_str(){
                         "sol"=>Model::SolMedium,
                         "sol-high"=>Model::SolHigh,
+                        "terra"=>Model::TerraHigh,
                         "astra"=>Model::AstraHigh,
                         _=>return,
                     };
@@ -297,6 +299,7 @@ pub(crate) fn Generate(
                 },
                 option {value:"sol","{language.model(Model::SolMedium)}"}
                 option {value:"sol-high","{language.model(Model::SolHigh)}"}
+                option {value:"terra","{language.model(Model::TerraHigh)}"}
                 option {value:"astra","{language.model(Model::AstraHigh)}"}
             }
             details {

@@ -436,6 +436,7 @@ fn Runs(
                     h2 { "{language.history().details}" }
                     code { "{entry.run}" }
                     small { "{language.workflow(entry.request.workflow)} · {language.run_status(entry.status)}" }
+                    for selected in [entry.run] { crate::agents::Recorded {key:"{selected}",run:selected, language,planning:plan.map(|g|g.model)} }
                     if let Some(brief) = &entry.request.brief { p { "{brief}" } }
                     for criterion in &entry.request.criteria { p { "{criterion}" } }
                     if let Some(g)=plan {

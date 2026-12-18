@@ -312,3 +312,7 @@ main {
   .crumbs strong { overflow-wrap:anywhere; }
   .workspace .run-inspector { padding:1rem; }
 }
+.agent-restrictions {margin:.75rem 0; font-size:.86rem; overflow-wrap:anywhere;}
+.agent-restrictions > div {display:grid; gap:.2rem; padding:.75rem 0; border-bottom:1px solid var(--line);}
+.agent-restrictions small {display:block; font-size:.81rem;}
+.agent-restrictions > small {padding-top:.6rem;}

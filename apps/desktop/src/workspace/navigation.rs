@@ -3,6 +3,10 @@ use WorkspaceView::*;
 
 fn item(view: WorkspaceView) -> (&'static str, &'static str) {
     match view {
+        Agents => (
+            "agents",
+            "M3 19v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2 M13 6.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0 M16 4a3 3 0 0 1 0 6 M18 13a4 4 0 0 1 3 4v2",
+        ),
         Overview => (
             "overview",
             "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
@@ -103,13 +107,13 @@ pub(crate) fn Frame(
         (copy.workspace, &[Overview, Projects, Request]),
         (copy.delivery, &[Runs, Pipeline, Inbox, Changes, History]),
         (copy.tools, &[Clarification, Implementation, Linked]),
-        ("", &[Settings]),
+        ("", &[Agents, Settings]),
     ];
     let disabled = |view| {
-        let needs_project = matches!(view, Request | Runs | Pipeline | Changes | History);
+        let needs_project = matches!(view, Agents | Request | Runs | Pipeline | Changes | History);
         locked
             || (needs_project && active.is_none())
-            || (view == Request && active.is_some_and(|p| p.archived))
+            || (matches!(view, Request | Agents) && active.is_some_and(|p| p.archived))
             || (view == Linked && discovery.read().is_none())
     };
     let actions = language.live().actions;

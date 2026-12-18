@@ -101,6 +101,10 @@ pub(super) fn NewRequest(
                             Some(Err(error)) => rsx! { p { class: "notice", "{language.history_error(*error)}" } },
                             None => rsx! { small { "{language.catalog().loading}" } },
                         }
+                        if let Some(Ok(settings)) = settings.read().as_ref() && let Some(pins) = settings.profiles.as_deref() {
+                            crate::agents::Restrictions { language, pins:pins.clone(), planning:None }
+                            button {class:"text-link", onclick:move |_|navigate.call(WorkspaceView::Agents), "{language.view(WorkspaceView::Agents)} →"}
+                        }
                         strong { "{copy.destinations} · {text.repositories.len()}" }
                         if project.repositories.is_empty() { p { "{copy.no_repos}" } }
                         for repo in &project.repositories {

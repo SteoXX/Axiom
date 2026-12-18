@@ -66,6 +66,7 @@ enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceView {
     Overview,
+    Agents,
     Request,
     Runs,
     Pipeline,
@@ -312,6 +313,7 @@ pub fn Canvas(
             LinkedPanel { language, targets }
         },
         WorkspaceView::Overview
+        | WorkspaceView::Agents
         | WorkspaceView::Request
         | WorkspaceView::Runs
         | WorkspaceView::Pipeline

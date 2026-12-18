@@ -179,6 +179,7 @@ pub(crate) fn ProjectScreen(
     let mut focus = session.focus;
     use WorkspaceView::*;
     match current {
+        Agents => rsx! { crate::agents::Agents {project:project.id, language, discovery} },
         History | Settings => rsx! {
             ProjectPage { language, project: project.id, archived: project.archived, name: project.name,
                 page: if current == History { Page::History } else { Page::Settings },
