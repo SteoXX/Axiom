@@ -18,7 +18,14 @@ elif args[:3] == ["thread", "list", "--project"]:
     if args[3].startswith("./"):
         sys.exit(f"No T3 Code project matches '{args[3]}'. Pass a project id or a path inside a project.")
     assert args[3] == thread["projectId"]
-    print("[]")
+    if (root / "starts").is_file():
+        original = dict(thread, title=(root / "starts").read_text().strip())
+        entries = [original]
+        if (root / "ambiguous-list").is_file():
+            entries.append(dict(original, threadId="d11ec2f3-987d-4ed8-b71a-ce6fa3f20cab"))
+        print(json.dumps(entries))
+    else:
+        print("[]")
 elif args[:2] == ["thread", "start"]:
     title = args[args.index("--title") + 1]
     assert sys.stdin.read().startswith(title + "\n")
@@ -34,6 +41,16 @@ elif args[:2] == ["thread", "start"]:
                           runId=thread["latestRunId"])))
 elif args[:2] == ["thread", "show"]:
     assert args[2] == thread["threadId"]
+    if (root / "hold-inspection").is_file():
+        (root / "inspecting").touch()
+        for _ in range(500):
+            if not (root / "hold-inspection").is_file():
+                break
+            time.sleep(0.02)
+        else:
+            sys.exit(1)
+    if (root / "fail-inspection").is_file():
+        sys.exit(1)
     thread["title"] = (root / "starts").read_text().strip()
     report["messages"][0]["text"] = thread["title"] + "\nfixture"
     print(json.dumps(report))

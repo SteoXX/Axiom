@@ -323,9 +323,34 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         result
     }
 
+    /// Read the original session independently of the checkout. Its worker
+    /// may still run even if a different process moved or removed the path.
+    pub async fn reconcile_session(&self, previous: &Run) -> Result<Run, Error> {
+        if !matches!(previous.phase, Phase::Launching | Phase::Bound) {
+            return Err(Error::Uncertain);
+        }
+        let mut run = previous.clone();
+        self.observe(&mut run).await?;
+        if &run != previous {
+            self.save(&mut run, Phase::Bound).await?;
+        }
+        Ok(run)
+    }
+
     /// Inspect only. A lost project receipt cannot be reconstructed by path.
     pub async fn reconcile(&self) -> Result<Run, Error> {
         let previous = self.journal.current().await?.ok_or(Error::Stale)?;
+        self.reconcile_run(&previous).await
+    }
+
+    pub async fn reconcile_exact(&self, previous: &Run) -> Result<Run, Error> {
+        if self.journal.current().await?.as_ref() != Some(previous) {
+            return Err(Error::Stale);
+        }
+        self.reconcile_run(previous).await
+    }
+
+    async fn reconcile_run(&self, previous: &Run) -> Result<Run, Error> {
         let mut run = previous.clone();
         match run.phase {
             Phase::Collision | Phase::Removed => return Ok(run),
@@ -354,7 +379,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
                 }
             }
         }
-        if previous != run {
+        if previous != &run {
             let phase = run.phase;
             self.save(&mut run, phase).await?;
         }

@@ -8,11 +8,16 @@ use axiom_background::{
 use axiom_engine::{
     catalog::Change,
     clarification::{Journal, Phase, ProjectId},
+    ids::RunId,
 };
-use axiom_infrastructure::SqliteJournal;
+use axiom_infrastructure::{
+    SqliteJournal,
+    recovery::{Cause, Target},
+};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
+    path::Path,
     process::{Child, Command as Process},
     time::Duration,
 };
@@ -25,8 +30,7 @@ impl Drop for Owner {
     }
 }
 
-#[tokio::test]
-async fn closing_the_only_client_during_dispatch_preserves_the_original_question() {
+fn fixture() -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
         .prefix("engine è ")
         .tempdir()
@@ -46,39 +50,59 @@ async fn closing_the_only_client_during_dispatch_preserves_the_original_question
         )
         .unwrap();
     }
-    let mut engine = Owner(
+    dir
+}
+
+fn launch_engine(path: &Path) -> Owner {
+    Owner(
         Process::new(env!("CARGO_BIN_EXE_axiom-background"))
             .arg("--axiom-engine")
             .arg(path)
-            .env("AXIOM_T3_PATH", &cli)
+            .env("AXIOM_T3_PATH", path.join("fixture"))
             .env("T3CODE_HOME", path.join("absent"))
             .spawn()
             .unwrap(),
-    );
-    let sleep = || tokio::time::sleep(Duration::from_millis(30));
-    let client = tokio::time::timeout(Duration::from_secs(10), async {
+    )
+}
+
+async fn ready(path: &Path) -> Client {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Ok(client) = Client::attach(path).await
                 && !client.status().await.unwrap().reconciling
             {
                 break client;
             }
-            sleep().await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
     .await
-    .unwrap();
-    let status = client.status().await.unwrap();
+    .unwrap()
+}
+
+async fn create_project(client: &Client) -> ProjectId {
     let project = ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap();
     assert!(matches!(
         client
             .workflow(Command::Catalog(
                 0,
-                Change::Create("Test".into(), Some(project))
+                Change::Create("Test".into(), Some(project)),
             ))
             .await,
         Ok(Reply::Catalog(Ok(())))
     ));
+    project
+}
+
+#[tokio::test]
+async fn closing_the_only_client_during_dispatch_preserves_the_original_question() {
+    let dir = fixture();
+    let path = dir.path();
+    let mut engine = launch_engine(path);
+    let sleep = || tokio::time::sleep(Duration::from_millis(30));
+    let client = ready(path).await;
+    let status = client.status().await.unwrap();
+    let project = create_project(&client).await;
     let db = SqliteJournal::open_read_only(path).await.unwrap();
     let launch = || Command::Clarify(0, Clarify::Start(project, "Choose a date".into()));
     let command = launch();
@@ -135,4 +159,87 @@ async fn closing_the_only_client_during_dispatch_preserves_the_original_question
     );
     other.quit(&paused).await.unwrap();
     assert!(engine.0.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn engine_crash_rechecks_the_original_receipt_before_admission() {
+    let dir = fixture();
+    let path = dir.path();
+    let mut engine = launch_engine(path);
+    let client = ready(path).await;
+    let instance = client.status().await.unwrap().instance;
+    let project = create_project(&client).await;
+    let db = SqliteJournal::open_read_only(path).await.unwrap();
+    let launch = move || Command::Clarify(0, Clarify::Start(project, "Choose a date".into()));
+    let command = launch();
+    let window = tokio::spawn(async move { client.workflow(command).await });
+    wait_for(path.join("starts")).await;
+    let original = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(original.phase, Phase::Launching);
+    assert!(original.thread.is_none());
+    engine.0.kill().unwrap();
+    engine.0.wait().unwrap();
+    assert!(window.await.unwrap().is_err());
+    // Let the synthetic child exit after the loss of its output channel.
+    fs::write(path.join("release"), "").unwrap();
+    fs::write(path.join("hold-inspection"), "").unwrap();
+    fs::write(path.join("fail-inspection"), "").unwrap();
+    let mut restarted = launch_engine(path);
+    wait_for(path.join("inspecting")).await;
+    let client = Client::attach(path).await.unwrap();
+    let boot = client.status().await.unwrap();
+    assert_ne!(boot.instance, instance);
+    assert!(boot.reconciling);
+    assert!(matches!(
+        client.workflow(launch()).await,
+        Err(Error::Reconciling)
+    ));
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(original.clone()));
+    fs::remove_file(path.join("hold-inspection")).unwrap();
+    let client = ready(path).await;
+    let notice = db.recovery_inbox(None).await.unwrap().pop().unwrap();
+    let target = Target::Clarification(RunId::try_from(original.id).unwrap());
+    assert_eq!(notice.target, target);
+    assert_eq!(notice.cause, Cause::ProviderUnavailable);
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(original.clone()));
+    fs::remove_file(path.join("fail-inspection")).unwrap();
+    fs::write(path.join("ambiguous-list"), "").unwrap();
+    assert!(matches!(
+        client.workflow(Command::Recover(target)).await,
+        Ok(Reply::Recovery(Ok(())))
+    ));
+    let uncertain = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(uncertain.len(), 1);
+    assert_eq!(uncertain[0].target, target);
+    assert_eq!(uncertain[0].cause, Cause::OriginalSession);
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(original.clone()));
+    fs::remove_file(path.join("ambiguous-list")).unwrap();
+    assert!(matches!(
+        client.workflow(Command::Recover(target)).await,
+        Ok(Reply::Recovery(Ok(())))
+    ));
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    let restored = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(restored.id, original.id);
+    assert_eq!(restored.phase, Phase::Waiting);
+    assert!(restored.thread.is_some());
+    assert_eq!(
+        fs::read_to_string(path.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    assert!(restarted.0.wait().unwrap().success());
+}
+
+async fn wait_for(path: std::path::PathBuf) {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("missing {}", path.display()));
 }

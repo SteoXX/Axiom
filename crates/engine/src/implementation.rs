@@ -164,9 +164,28 @@ pub async fn inspect_local(
     journal: &impl Journal,
     git: &impl CandidateOps,
 ) -> Result<Option<Run>, Error> {
-    let Some(mut run) = journal.current().await? else {
+    let Some(run) = journal.current().await? else {
         return Ok(None);
     };
+    inspect_candidate(journal, git, run).await.map(Some)
+}
+
+pub async fn inspect_local_exact(
+    journal: &impl Journal,
+    git: &impl CandidateOps,
+    expected: &Run,
+) -> Result<Run, Error> {
+    if journal.current().await?.as_ref() != Some(expected) {
+        return Err(Error::Stale);
+    }
+    inspect_candidate(journal, git, expected.clone()).await
+}
+
+async fn inspect_candidate(
+    journal: &impl Journal,
+    git: &impl CandidateOps,
+    mut run: Run,
+) -> Result<Run, Error> {
     if let Some(task) = &run.implementation {
         match task.stage {
             Stage::Committing if run.completed() => {
@@ -184,7 +203,7 @@ pub async fn inspect_local(
             _ => {}
         }
     }
-    Ok(Some(run))
+    Ok(run)
 }
 
 impl<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads> Feature<J, G, P> {

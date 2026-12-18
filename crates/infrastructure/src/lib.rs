@@ -13,6 +13,7 @@ mod planning;
 pub mod publication;
 mod quality;
 mod reader;
+pub mod recovery;
 mod repair;
 mod scheduler;
 mod settings;
@@ -99,7 +100,7 @@ pub struct SqliteJournal {
     start_profile: StartProfile,
 }
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 impl SqliteJournal {
     /// Read the live worker eligibility and the shared ceiling immediately
@@ -258,6 +259,12 @@ impl SqliteJournal {
         }
         if version < 17 {
             sqlx::raw_sql(include_str!("../migrations/0017_coordination.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 18 {
+            sqlx::raw_sql(include_str!("../migrations/0018_recovery.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;

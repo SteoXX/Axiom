@@ -524,6 +524,69 @@ async fn restart_inspects_the_original_turn_even_if_its_worktree_is_missing() {
 }
 
 #[tokio::test]
+async fn restart_confirms_the_original_commit_without_running_the_next_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    drive(&db, &launch, &threads, Step::Start(&root))
+        .await
+        .unwrap();
+    let op = launch.lease.operation;
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER lose_commit BEFORE INSERT ON worker_steps
+         WHEN json_extract(NEW.state,'$.implementation.stage')='Committed'
+         BEGIN SELECT RAISE(FAIL, 'lost commit receipt'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    threads.status.set(AgentStatus::Completed);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Err(feature::Error::Storage)
+    );
+    let pending = db.worker_run(op).await.unwrap().unwrap();
+    assert_eq!(
+        pending.implementation.as_ref().unwrap().stage,
+        Stage::Committing
+    );
+    let head = git(&pending.path, &["rev-parse", "HEAD"]);
+    assert_ne!(head, pending.base);
+    sqlx::query("DROP TRIGGER lose_commit")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let held = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(held.lease.operation, op);
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Recover).await,
+        Ok(Observation::Unknown)
+    );
+    let receipt = db.worker_run(op).await.unwrap().unwrap();
+    let work = receipt.implementation.as_ref().unwrap();
+    assert_eq!(work.stage, Stage::Committed);
+    assert_eq!(work.candidate.as_ref().unwrap().sha.as_str(), head);
+    assert_eq!(receipt.binding, pending.binding);
+    assert!(!receipt.check_path().exists());
+    assert_eq!(
+        git(
+            &receipt.path,
+            &["rev-list", "--count", &format!("{}..{head}", pending.base)]
+        ),
+        "1"
+    );
+    assert_eq!(threads.launches.get(), 1);
+}
+
+#[tokio::test]
 async fn inspection_cannot_start_a_grant_and_recovery_fences_the_original_owner() {
     let dir = tempfile::tempdir().unwrap();
     let (db, launch, root) = admitted(dir.path()).await;
@@ -738,6 +801,8 @@ async fn stale_and_unavailable_inspections_keep_the_lease_and_the_specific_error
     threads.wrong_turn.set(false);
     for error in [
         ProviderError::Unavailable,
+        ProviderError::Timeout,
+        ProviderError::Quota,
         ProviderError::ProjectAmbiguous,
         ProviderError::NativeRequest,
     ] {

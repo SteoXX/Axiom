@@ -38,6 +38,7 @@ pub(super) fn Icon(view: WorkspaceView) -> Element {
 
 #[component]
 fn Pending(project: Option<ProjectId>) -> Element {
+    let recoveries = crate::recovery::use_items(project);
     let count = use_resource(move || async move {
         let db = journal().await.ok()?;
         Some(
@@ -51,8 +52,18 @@ fn Pending(project: Option<ProjectId>) -> Element {
                     .sum::<usize>(),
         )
     });
+    let n = count
+        .read()
+        .as_ref()
+        .and_then(|count| *count)
+        .unwrap_or_default()
+        + recoveries
+            .read()
+            .as_ref()
+            .and_then(|rows| rows.as_ref().ok())
+            .map_or(0, Vec::len);
     rsx! {
-        if let Some(Some(n)) = count.read().as_ref() && *n > 0 {
+        if n > 0 {
             span { class: "badge", "{n}" }
         }
     }

@@ -16,7 +16,7 @@ use axiom_engine::{
     quality::{Exhaustion, ProblemId, Resolution},
     settings::{EffectiveSettings, Overrides, Scope, Settings},
 };
-use axiom_infrastructure::Github;
+use axiom_infrastructure::{Github, recovery::Target as RecoveryTarget};
 use axiom_providers::{LocalCli, T3};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -37,6 +37,7 @@ pub enum Command {
     Publish(Box<Release>, Target, Option<i64>),
     Refresh(RunId, RepositoryId, i64),
     Preview(RunId),
+    Recover(RecoveryTarget),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -84,6 +85,7 @@ pub enum Reply {
     Decision(Result<(), decisions::Error>),
     Effect(Result<(), feature::Error>),
     Preview(Result<Vec<Release>, feature::Error>),
+    Recovery(Result<(), axiom_engine::scheduler::Error>),
 }
 
 impl Command {
@@ -178,6 +180,7 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
                 .map(drop),
         ),
         Command::Preview(run) => Reply::Preview(db.delivery_candidates(run).await),
+        Command::Recover(target) => Reply::Recovery(crate::recovery::refresh(ctx, target).await),
     }
 }
 

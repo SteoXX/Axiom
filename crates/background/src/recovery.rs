@@ -1,4 +1,399 @@
-//! Startup barrier. The scheduler inspects outstanding leases on the first scan.
-pub async fn startup(_: &crate::Context) -> Result<(), axiom_engine::scheduler::Error> {
+//! Reconcile the original receipts before the scheduler grants new work.
+use crate::Context;
+use axiom_engine::{
+    clarification::{self, Clarification, Error as ProviderError, ProjectId},
+    delivery,
+    execution::WorkerThreads,
+    feature::{self, AgentStatus, Feature, FeatureThreads, LaunchError},
+    ids::RequestId,
+    implementation::{Stage, inspect_local_exact},
+    planning::{self, Planner},
+    provider::DiscoveryError,
+    scheduler::{Error, Launch, Observation},
+};
+use axiom_infrastructure::{
+    Git, Github, SqliteJournal, integration,
+    recovery::{Cause, Notice, Pending, Target},
+    worker::{self, Step},
+};
+use axiom_providers::{LocalCli, T3};
+
+pub async fn startup(ctx: &Context) -> Result<(), Error> {
+    let pending = ctx.db.pending_recovery().await?;
+    let old = ctx.db.recovery_inbox(None).await?;
+    let targets = pending
+        .iter()
+        .map(Pending::target)
+        .collect::<Result<Vec<_>, _>>()?;
+    if ctx.stopping() {
+        return Ok(());
+    }
+    for notice in old {
+        if notice.cause != Cause::CheckoutChanged && !targets.contains(&notice.target) {
+            ctx.db.clear_recovery_notice(notice.target).await?;
+        }
+    }
+    let provider = if pending.iter().any(needs_provider) {
+        local().await
+    } else {
+        Err(ProviderError::Unavailable)
+    };
+    for operation in pending {
+        if ctx.stopping() {
+            return Ok(());
+        }
+        observe(&ctx.db, operation, provider.clone()).await?;
+        ctx.changed();
+    }
+    for (run, operation) in ctx.db.recovery_evidence().await? {
+        if ctx.stopping() {
+            break;
+        }
+        // A changed predecessor revokes its dependents in the same journal
+        // transaction. A later check of that now-stale grant is harmless.
+        if ctx.db.revalidate_worker(run, operation).await == Err(feature::Error::Storage) {
+            return Err(Error::Storage);
+        }
+    }
     Ok(())
+}
+
+pub async fn refresh(ctx: &Context, target: Target) -> Result<(), Error> {
+    let mut selected = None;
+    for operation in ctx.db.pending_recovery().await? {
+        if operation.target()? == target {
+            selected = Some(operation);
+            break;
+        }
+    }
+    let Some(operation) = selected else {
+        return ctx.db.clear_recovery_notice(target).await;
+    };
+    let provider = if needs_provider(&operation) {
+        local().await
+    } else {
+        Err(ProviderError::Unavailable)
+    };
+    if ctx.stopping() {
+        return Err(Error::Offline);
+    }
+    observe(&ctx.db, operation, provider).await
+}
+
+fn needs_provider(operation: &Pending) -> bool {
+    match operation {
+        Pending::Draft(_) | Pending::Publication(_) => false,
+        Pending::Worker(launch) => {
+            launch.scopes_valid() && launch.task.target == axiom_engine::linked::Target::Local
+        }
+        Pending::Implementation(run) => {
+            run.phase == feature::Phase::Launching || agent_running(run)
+        }
+        _ => true,
+    }
+}
+
+async fn local() -> Result<LocalCli, ProviderError> {
+    let (_, cli) = T3.local().await.map_err(|error| match error {
+        DiscoveryError::Timeout => ProviderError::Timeout,
+        DiscoveryError::Denied => ProviderError::Denied,
+        _ => ProviderError::Unavailable,
+    })?;
+    cli.ok_or(ProviderError::Unavailable)
+}
+
+async fn observe(
+    db: &SqliteJournal,
+    operation: Pending,
+    provider: Result<LocalCli, ProviderError>,
+) -> Result<(), Error> {
+    let cause = match &operation {
+        Pending::Clarification(run) => {
+            let result = match provider {
+                Ok(threads) => {
+                    Clarification {
+                        journal: db.clone(),
+                        threads,
+                    }
+                    .inspect_exact(run)
+                    .await
+                }
+                Err(error) => {
+                    if matches!(
+                        run.phase,
+                        clarification::Phase::Asking | clarification::Phase::Finishing
+                    ) {
+                        clarification::Journal::record_inspection(db, run, false)
+                            .await
+                            .map_err(|_| Error::Storage)?;
+                    }
+                    Err(error)
+                }
+            };
+            provider_result(result)?
+        }
+        Pending::Planning(plan) => {
+            let result = match provider {
+                Ok(threads) => {
+                    Planner {
+                        journal: db.clone(),
+                        threads,
+                    }
+                    .inspect_exact(plan)
+                    .await
+                }
+                Err(error) => {
+                    if plan.state == planning::State::Running {
+                        planning::Journal::record_inspection(db, plan, false)
+                            .await
+                            .map_err(|_| Error::Storage)?;
+                    }
+                    Err(planning::Error::Provider(error))
+                }
+            };
+            match result {
+                Err(planning::Error::Storage) => return Err(Error::Storage),
+                Err(planning::Error::Provider(error)) => provider_result::<()>(Err(error))?,
+                Ok(_) => None,
+                Err(_) => Some(Cause::OriginalSession),
+            }
+        }
+        Pending::Implementation(run) => inspect_feature(db, run, provider).await?,
+        Pending::Draft(run) => match delivery::recover_receipt(db, &Github, run.revision).await {
+            Ok(restored) => restored
+                .delivery
+                .is_some_and(|d| d.pending())
+                .then_some(Cause::DeliveryReady),
+            Err(feature::Error::Storage) => return Err(Error::Storage),
+            Err(_) => Some(Cause::UnconfirmedDelivery),
+        },
+        Pending::Worker(launch) => {
+            return if launch.task.target != axiom_engine::linked::Target::Local {
+                save_worker(db, launch, Some(Cause::LinkedTarget)).await
+            } else if !launch.scopes_valid() {
+                save_worker(db, launch, Some(Cause::OriginalSession)).await
+            } else {
+                let result = match provider {
+                    Ok(cli) => worker::drive(db, launch, cli.worker(), Step::Recover).await,
+                    Err(error) => worker::drive(db, launch, Offline(error), Step::Recover).await,
+                };
+                worker_result(db, launch, result).await
+            };
+        }
+        Pending::Review(review) => {
+            let result = match provider {
+                Ok(cli) => {
+                    db.inspect_review_at(
+                        review.candidate().run,
+                        &cli,
+                        RequestId::new(),
+                        review.revision,
+                    )
+                    .await
+                }
+                Err(error) => Err(feature::Error::Provider(error)),
+            };
+            feature_result(result)?
+        }
+        Pending::Publication(record) => match db
+            .refresh_publication(
+                record.destination.run,
+                record.destination.repository,
+                RequestId::new(),
+                Some(record.revision),
+                &Github,
+            )
+            .await
+        {
+            Ok(restored) => restored.pending().then_some(Cause::UnconfirmedDelivery),
+            Err(feature::Error::Storage) => return Err(Error::Storage),
+            Err(_) => Some(Cause::UnconfirmedDelivery),
+        },
+    };
+    if let Some(cause) = cause {
+        db.save_recovery_notice(&operation.notice(db, cause).await?)
+            .await
+    } else {
+        db.clear_recovery_notice(operation.target()?).await
+    }
+}
+
+fn provider_result<T>(result: Result<T, ProviderError>) -> Result<Option<Cause>, Error> {
+    match result {
+        Ok(_) => Ok(None),
+        Err(ProviderError::Storage | ProviderError::NewerSchema) => Err(Error::Storage),
+        Err(error) => Ok(Some(error.into())),
+    }
+}
+
+fn feature_result<T>(result: Result<T, feature::Error>) -> Result<Option<Cause>, Error> {
+    match result {
+        Ok(_) => Ok(None),
+        Err(feature::Error::Storage) => Err(Error::Storage),
+        Err(feature::Error::Provider(error)) => provider_result::<()>(Err(error)),
+        Err(feature::Error::Unowned | feature::Error::Git | feature::Error::InvalidCandidate) => {
+            Ok(Some(Cause::CheckoutChanged))
+        }
+        Err(_) => Ok(Some(Cause::OriginalSession)),
+    }
+}
+
+fn agent_running(run: &feature::Run) -> bool {
+    run.binding
+        .as_ref()
+        .is_some_and(|binding| binding.status == AgentStatus::Running)
+}
+
+async fn inspect_feature(
+    db: &SqliteJournal,
+    run: &feature::Run,
+    provider: Result<LocalCli, ProviderError>,
+) -> Result<Option<Cause>, Error> {
+    use feature::Phase;
+    let (observed, cause) = match run.phase {
+        Phase::Launching | Phase::Bound if agent_running(run) || run.phase == Phase::Launching => {
+            let result = match provider {
+                Ok(threads) => {
+                    Feature {
+                        journal: db.clone(),
+                        git: Git,
+                        threads,
+                    }
+                    .reconcile_session(run)
+                    .await
+                }
+                Err(error) => {
+                    Feature {
+                        journal: db.clone(),
+                        git: Git,
+                        threads: Offline(error),
+                    }
+                    .reconcile_session(run)
+                    .await
+                }
+            };
+            let cause = feature_result(result.as_ref().map(drop).map_err(|error| *error))?;
+            (result.ok(), cause)
+        }
+        Phase::Preparing | Phase::Registering | Phase::Removing => {
+            let engine = Feature {
+                journal: db.clone(),
+                git: Git,
+                threads: Offline(ProviderError::Unavailable),
+            };
+            let result = engine.reconcile_exact(run).await;
+            let cause = feature_result(result.as_ref().map(drop).map_err(|error| *error))?;
+            (result.ok(), cause.map(|_| Cause::UnconfirmedPreparation))
+        }
+        _ => (None, None),
+    };
+    if cause.is_some() {
+        return Ok(cause);
+    }
+    let observed = observed.as_ref().unwrap_or(run);
+    if observed.cancelled && agent_running(observed) {
+        return Ok(Some(Cause::CancelRequested));
+    }
+    if agent_running(observed) || observed.implementation.is_none() {
+        return Ok(None);
+    }
+    let result = inspect_local_exact(db, &Git, observed).await;
+    if let Some(cause) = feature_result(result.as_ref().map(drop).map_err(|error| *error))? {
+        return Ok(Some(cause));
+    }
+    Ok(result.ok().and_then(|run| {
+        checkout_cause(&run).or_else(|| {
+            (run.completed()
+                && run
+                    .implementation
+                    .as_ref()
+                    .is_some_and(|work| matches!(work.stage, Stage::Worker | Stage::Committed)))
+            .then_some(Cause::VerificationReady)
+        })
+    }))
+}
+
+fn checkout_cause(run: &feature::Run) -> Option<Cause> {
+    match run.implementation.as_ref()?.stage {
+        Stage::Committing => Some(Cause::UnconfirmedCommit),
+        Stage::Testing => Some(Cause::InterruptedCheck),
+        Stage::Stale => Some(Cause::CheckoutChanged),
+        _ => None,
+    }
+}
+
+async fn save_worker(
+    db: &SqliteJournal,
+    launch: &Launch,
+    cause: Option<Cause>,
+) -> Result<(), Error> {
+    if let Some(cause) = cause {
+        db.save_recovery_notice(&Notice::worker(launch, cause))
+            .await
+    } else {
+        db.clear_recovery_notice(Target::Worker(
+            launch.generation.input.run,
+            launch.lease.operation,
+        ))
+        .await
+    }
+}
+
+pub(crate) async fn worker_result(
+    db: &SqliteJournal,
+    launch: &Launch,
+    result: Result<Observation, feature::Error>,
+) -> Result<(), Error> {
+    let cause = match result {
+        Ok(Observation::Running) if launch.lease.cancel_requested => Some(Cause::CancelRequested),
+        Ok(Observation::Failed) => db
+            .worker_run(launch.lease.operation)
+            .await
+            .map_err(|_| Error::Storage)?
+            .as_ref()
+            .and_then(checkout_cause),
+        Ok(Observation::Unknown) | Err(feature::Error::Uncertain) => {
+            let op = launch.lease.operation;
+            let worker = db.worker_run(op).await.map_err(|_| Error::Storage)?;
+            let record = db.integration(op).await.map_err(|_| Error::Storage)?;
+            match record.map(|r| r.phase) {
+                Some(integration::Phase::Checking) => Some(Cause::InterruptedCheck),
+                Some(integration::Phase::Composing | integration::Phase::Preparing) => {
+                    Some(Cause::UnconfirmedPreparation)
+                }
+                _ => match worker {
+                    Some(run) if run.completed() => checkout_cause(&run),
+                    Some(run) if run.phase == feature::Phase::Launching => {
+                        Some(Cause::OriginalSession)
+                    }
+                    Some(_) | None => Some(Cause::UnconfirmedPreparation),
+                },
+            }
+        }
+        _ => feature_result(result)?,
+    };
+    save_worker(db, launch, cause).await
+}
+
+// Reads of Git receipts still work when the original T3 route is unavailable.
+struct Offline(ProviderError);
+
+impl WorkerThreads for Offline {
+    fn for_grant(self, _: &Launch) -> Self {
+        self
+    }
+}
+
+impl FeatureThreads for Offline {
+    async fn register(&self, _: &feature::Run) -> Result<ProjectId, ProviderError> {
+        Err(self.0)
+    }
+
+    async fn launch(&self, _: &feature::Run, _: &str) -> Result<feature::Binding, LaunchError> {
+        Err(LaunchError::Unsent(self.0))
+    }
+
+    async fn find(&self, _: &feature::Run) -> Result<Option<feature::Binding>, ProviderError> {
+        Err(self.0)
+    }
 }

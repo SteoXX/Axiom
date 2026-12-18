@@ -232,18 +232,20 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
         .map_err(|_| Error::Storage)?;
     let driver = ctx.driver();
     let admissions = &driver.admissions;
-    let queue = |batch: &mut Batch, launch: Launch, fresh: bool| {
+    let queue = |batch: &mut Batch, launch: Launch, fresh: bool, inspect_only: bool| {
         let (db, cli, root) = (db.clone(), cli.clone(), root.clone());
         let owner = (launch.generation.input.run, launch.lease.operation);
         let handle = batch.jobs.spawn(async move {
             let step = if fresh {
                 Step::Start(&root)
+            } else if inspect_only {
+                Step::Recover
             } else {
                 Step::Inspect
             };
-            worker::drive(&db, &launch, cli, step)
-                .await
-                .map_err(worker_error)
+            let result = worker::drive(&db, &launch, cli, step).await;
+            recovery::worker_result(&db, &launch, result).await?;
+            result.map_err(worker_error)
         });
         batch.owners.insert(handle.id(), owner);
     };
@@ -263,7 +265,7 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
                 .unwrap()
                 .starting
                 .insert(launch.lease.operation);
-            queue(batch, launch, true);
+            queue(batch, launch, true, false);
             ctx.changed();
         }
         Ok::<_, Error>(pool)
@@ -271,9 +273,10 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
     let mut delay = 3;
     while !ctx.stopping() {
         let mut batch = Batch::default();
+        let paused = ctx.paused().await;
         for launch in db.active().await? {
             if launch.scopes_valid() {
-                queue(&mut batch, launch, false);
+                queue(&mut batch, launch, false, paused);
             }
         }
         let mut pool = admit(&mut batch).await;

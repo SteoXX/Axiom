@@ -59,6 +59,7 @@ fn Queue(
     open_run: EventHandler<RunTarget>,
 ) -> Element {
     let labels = language.inbox();
+    let mut recovery = crate::recovery::use_items(project);
     let mut items = use_resource(move || async move { journal().await?.inbox(project).await });
     let mut stops = use_resource(move || async move {
         journal()
@@ -86,6 +87,7 @@ fn Queue(
         items.clear();
         selected.set(None);
         items.restart();
+        recovery.restart();
     };
     let mut submit = move |(context, answer): (Context, Option<Answer>)| {
         // A late event from a previously selected editor must never apply
@@ -141,8 +143,11 @@ fn Queue(
     let disputed = disputes.read();
     let pending = stops.read();
     let source = items.read();
+    let recovering = recovery.read();
+    let recovery_rows = recovering.as_ref().and_then(|r| r.as_ref().ok());
     let entries = source.as_ref().and_then(|r| r.as_ref().ok());
     let count = entries.map_or(0, Vec::len)
+        + recovery_rows.map_or(0, Vec::len)
         + disputed
             .as_ref()
             .and_then(|r| r.as_ref().ok())
@@ -169,6 +174,13 @@ fn Queue(
                 Some(Ok(true)) => rsx! { p { role: "status", class: "inbox-saved", "{labels.saved}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(error)}" } },
                 _ => rsx! {},
+            }
+            match recovering.as_ref() {
+                Some(Ok(rows)) => rsx! {
+                    crate::recovery::Items { language, notices: rows.clone(), open_run }
+                },
+                Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
+                None => rsx! {},
             }
             match disputed.as_ref() {
                 Some(Ok(rows)) => rsx! {
@@ -267,7 +279,7 @@ fn Queue(
                 None => rsx! { p { role: "status", "{labels.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
                 Some(Ok(rows)) if rows.is_empty() => rsx! {
-                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) {
+                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) && recovery_rows.is_some() {
                         p { role: "status", "{labels.empty}" }
                     }
                 },

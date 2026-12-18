@@ -185,6 +185,7 @@ pub fn permitted_files(writes: &[String], files: &[String]) -> bool {
 pub async fn follow<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads>(
     worker: &Feature<J, G, P>,
     cancel_requested: bool,
+    allow_effects: bool,
 ) -> Result<Observation, Error> {
     let mut run = worker.journal.current().await?.ok_or(Error::Uncertain)?;
     if matches!(run.phase, Phase::Rejected | Phase::Collision) {
@@ -198,7 +199,11 @@ pub async fn follow<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads>(
         .as_ref()
         .is_none_or(|b| b.status == AgentStatus::Running)
     {
-        run = worker.reconcile().await?;
+        run = if allow_effects {
+            worker.reconcile().await?
+        } else {
+            worker.reconcile_session(&run).await?
+        };
     }
     let stage = run.implementation.as_ref().ok_or(Error::Stale)?.stage;
     let status = run.binding.as_ref().ok_or(Error::Uncertain)?.status;
@@ -223,7 +228,9 @@ pub async fn follow<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads>(
         if cancel_requested {
             return Ok(Observation::Cancelled);
         }
-        run = worker.verify_candidate(run.revision).await?;
+        if allow_effects {
+            run = worker.verify_candidate(run.revision).await?;
+        }
     }
     Ok(match run.implementation.as_ref().unwrap().stage {
         Stage::Passed => Observation::Succeeded,
