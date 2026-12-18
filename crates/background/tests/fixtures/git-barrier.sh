@@ -1,0 +1,24 @@
+#!/bin/sh
+# Hold the owner after a real Git effect, before it journals the receipt.
+# Other Git processes remain free to inspect the new checkout or commit.
+set -eu
+PATH="$AXIOM_FIXTURE_PATH"
+barrier() {
+  if mkdir "$T3CODE_HOME/held-$1" 2>/dev/null; then
+    for i in $(seq 1 800); do
+      if test -f "$T3CODE_HOME/release-$1"; then return 0; fi
+      sleep .01
+    done
+    exit 1
+  fi
+}
+case "$*" in
+  *"rev-parse --absolute-git-dir")
+    admin=$(git "$@")
+    if test -d "$admin/axiom-$(basename "$PWD")"; then barrier preparing; fi
+    echo "$admin";;
+  *"update-ref --no-deref refs/heads/axiom/"*)
+    git "$@"
+    barrier committing;;
+  *) exec git "$@";;
+esac

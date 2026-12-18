@@ -5,6 +5,7 @@ mod history;
 mod implementation;
 mod inbox;
 mod inspection;
+mod lifecycle;
 mod live;
 pub(crate) mod pipeline;
 mod planning;

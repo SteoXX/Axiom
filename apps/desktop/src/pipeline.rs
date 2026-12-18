@@ -237,7 +237,7 @@ async fn submit(command: ScheduleCommand) -> Result<(), Error> {
         Ipc::Storage => Error::Storage,
         Ipc::Stale => Error::Stale,
         Ipc::Paused | Ipc::Reconciling => Error::Limit,
-        Ipc::Uncertain => Error::Worker,
+        Ipc::Uncertain | Ipc::Protocol => Error::Unconfirmed,
         _ => Error::Offline,
     })
 }

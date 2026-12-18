@@ -1,13 +1,10 @@
 //! Exercise the real child process, profile lock, OS transport and journal.
 use axiom_background::{Client, Error};
-use std::{
-    path::Path,
-    process::{Child, Command},
-    time::Duration,
-};
+use std::{path::Path, process::Command, time::Duration};
 use tokio::time::{sleep, timeout};
 
-struct Host(Child);
+mod common;
+use common::{Host, connect};
 
 impl Host {
     fn start(dir: &Path) -> Self {
@@ -37,28 +34,6 @@ impl Host {
     }
 }
 
-impl Drop for Host {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-async fn connect(dir: &Path) -> Client {
-    timeout(Duration::from_secs(15), async {
-        loop {
-            if let Ok(client) = Client::attach(dir).await
-                && client.status().await.is_ok_and(|s| !s.reconciling)
-            {
-                break client;
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("engine failed to accept connections")
-}
-
 #[tokio::test]
 async fn racing_hosts_stale_clients_crash_and_explicit_quit() {
     let dir = tempfile::tempdir().unwrap();
@@ -68,6 +43,7 @@ async fn racing_hosts_stale_clients_crash_and_explicit_quit() {
     let first = connect(&profile).await;
     let second = connect(&profile).await;
     let initial = first.status().await.unwrap();
+    assert_eq!(first.instance(), Some(initial.instance));
     assert_eq!(second.status().await.unwrap().instance, initial.instance);
     let (winner, loser) = if initial.pid == a.0.id() {
         (&mut a, &mut b)
@@ -92,6 +68,11 @@ async fn racing_hosts_stale_clients_crash_and_explicit_quit() {
     assert_eq!(recovered.pid, replacement.0.id());
     assert!(recovered.paused);
     assert_eq!(second.status().await, Err(Error::Stale));
+    // The replacement owns the lock already. The original owner is gone.
+    timeout(Duration::from_secs(2), second.wait_for_shutdown())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(reopened.pause(&paused, false).await, Err(Error::Stale));
     let resumed = reopened.pause(&recovered, false).await.unwrap();
     assert!(!resumed.paused);

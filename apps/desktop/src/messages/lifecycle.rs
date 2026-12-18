@@ -1,0 +1,62 @@
+use super::Language;
+
+pub(crate) struct Lifecycle {
+    pub connecting: &'static str,
+    pub disconnected: &'static str,
+    pub inspecting: &'static str,
+    pub paused: &'static str,
+    pub running: &'static str,
+    pub ready: &'static str,
+    pub hint: &'static str,
+    pub desktop: &'static str,
+    pub title: &'static str,
+    pub close_help: &'static str,
+    pub pause_help: &'static str,
+    pub resume: &'static str,
+    pub pause: &'static str,
+    pub stop: &'static str,
+    pub quit: &'static str,
+    pub warning: &'static str,
+    pub confirm_quit: &'static str,
+    pub confirm_stop: &'static str,
+    pub keep: &'static str,
+    pub reconnect_start: &'static str,
+    pub version: &'static str,
+    pub permissions: &'static str,
+    pub uncertain: &'static str,
+    pub unavailable: &'static str,
+    pub reconnect: &'static str,
+}
+
+impl Language {
+    pub(crate) fn lifecycle(self) -> Lifecycle {
+        Lifecycle {
+            connecting: self.translated("Connecting…", "Connessione…"),
+            disconnected: self.translated("Engine disconnected", "Motore disconnesso"),
+            inspecting: self.translated("Checking prior work", "Verifica in corso"),
+            paused: self.translated("All starts paused", "Nuovi avvii sospesi"),
+            running: self.translated("Running in background", "Attivo in background"),
+            ready: self.translated("Engine ready", "Motore pronto"),
+            hint: self.translated("Closing this window keeps the local engine running. Open Settings for controls.",
+        "Chiudendo la finestra il motore locale resta attivo. I controlli sono in Impostazioni."),
+            desktop: self.translated("Desktop","Desktop"),
+            title: self.translated("Desktop and background work","Desktop e attività in background"),
+            close_help: self.translated("Minimize to keep the window open. Close it to leave approved work running. Reopen Axiom to reconnect. After a full quit, resume starts explicitly. Login does not start Axiom.","Riduci a icona per tenere aperta la finestra. Chiudila per lasciar proseguire il lavoro autorizzato. Riapri Axiom per riconnetterti. Dopo un’uscita completa, riattiva gli avvii. Axiom non si avvia all’accesso."),
+            pause_help: self.translated("Pause blocks new starts. Active work can finish. Cancel a run from its pipeline. A provider may continue until it confirms a stop.","La pausa blocca i nuovi avvii. Il lavoro attivo può terminare. Annulla una singola esecuzione dalla pipeline. Il provider potrebbe proseguire fino alla conferma di arresto."),
+            resume: self.translated("Resume all starts","Riprendi gli avvii"),
+            pause: self.translated("Pause all starts","Sospendi gli avvii"),
+            stop: self.translated("Stop engine","Arresta motore"),
+            quit: self.translated("Quit Axiom","Esci da Axiom"),
+            warning: self.translated("This stops local coordination for all windows. Unconfirmed actions must be checked on restart. External turns may still run.","Il coordinamento locale si arresterà per tutte le finestre. Al riavvio occorre verificare le azioni senza conferma. I turni esterni potrebbero proseguire."),
+            confirm_quit: self.translated("Stop and close this window","Arresta e chiudi questa finestra"),
+            confirm_stop: self.translated("Confirm stop","Conferma arresto"),
+            keep: self.translated("Keep running","Mantieni attivo"),
+            reconnect_start: self.translated("Start or reconnect","Avvia o riconnetti"),
+            version: self.translated("Engine version mismatch. Quit the previous version before continuing.","Versione del motore incompatibile. Chiudi la versione precedente per continuare."),
+            permissions: self.translated("Check the permissions on this local profile.","Verifica i permessi del profilo locale."),
+            uncertain: self.translated("No confirmation. Check the original operation before continuing.","Conferma assente. Verifica l’operazione originale prima di continuare."),
+            unavailable: self.translated("Check the engine status and reconnect if needed.","Verifica lo stato del motore e riconnettiti se necessario."),
+            reconnect: self.translated("Reconnect", "Riconnetti"),
+        }
+    }
+}

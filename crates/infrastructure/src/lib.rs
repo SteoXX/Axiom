@@ -386,12 +386,27 @@ impl feature::Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &feature::Run) -> Result<(), feature::Error> {
-        let profile = self
-            .starting(matches!(
-                next.phase,
-                feature::Phase::Preparing | feature::Phase::Launching
-            ))
-            .await;
+        let starts = matches!(
+            next.phase,
+            feature::Phase::Preparing | feature::Phase::Launching
+        );
+        if starts && next.cancelled {
+            // Cancellation leaves the unresolved phase intact. Only the exact
+            // cancellation of the prior intent may bypass admission. The
+            // conditional append below fences any intervening revision.
+            let mut prior = feature::Journal::current(self)
+                .await?
+                .ok_or(feature::Error::Stale)?;
+            if prior.cancelled || prior.revision.checked_add(1) != Some(next.revision) {
+                return Err(feature::Error::Stale);
+            }
+            prior.cancelled = true;
+            prior.revision = next.revision;
+            if prior != *next {
+                return Err(feature::Error::Stale);
+            }
+        }
+        let profile = self.starting(starts && !next.cancelled).await;
         let event =
             axiom_engine::history::Event::feature(next).map_err(|_| feature::Error::Storage)?;
         let snapshot = next.clone();

@@ -138,7 +138,8 @@ if ((await waitFor("#history-status:enabled")).value !== "1") {
 (await waitFor('#pause-engine[aria-pressed="false"]:enabled')).click();
 (await waitFor('#pause-engine[aria-pressed="true"]:enabled')).click();
 await waitFor('#pause-engine[aria-pressed="false"]:enabled');
-const agents = await waitFor("#settings-ProjectAgents:enabled");
+await waitFor("#settings-ProjectAgents:enabled");
+const agents = () => shell.querySelector("#settings-ProjectAgents");
 const defaults = {
     GlobalAgents: 5, ProjectAgents: 3, RepairCycles: 3, Attempts: 2, Depth: 2,
     IndependentReview: true, CosmeticFixes: false, AutomaticMerge: false,
@@ -156,8 +157,10 @@ async function checkDefaults() {
     }
 }
 async function saveLayer() {
+    const revision = (await waitFor("#settings-revision")).textContent;
     (await waitFor("#settings-save:enabled")).click();
-    await waitFor("#scope-User:enabled");
+    await until(() => shell.querySelector("#settings-revision")?.textContent !== revision
+        && shell.querySelector("#scope-User:enabled"), () => "No new saved settings revision");
 }
 async function chooseFlag(name, value) {
     const input = await waitFor(`#settings-${name}:enabled`);
@@ -211,7 +214,7 @@ for (const scope of ["Project", "User", "NextRun", "Ceilings"]) {
     reset.click();
     await checkDefaults();
     await saveLayer();
-    if (agents.value || Array.from(shell.querySelectorAll(".settings-editor select")).some(item => item.value)) {
+    if (agents().value || Array.from(shell.querySelectorAll(".settings-editor select")).some(item => item.value)) {
         throw new Error(`Reset left a stale override in ${scope}`);
     }
 }
@@ -238,7 +241,7 @@ for (const language of [nextLanguage, initialLanguage]) {
     await verifyMetadata(language);
     const inherited = await waitFor('[data-inherited-limit="ProjectAgents"]');
     const expected = language === "it" ? "Ereditato · 2 (Utente)" : "Inherited · 2 (User)";
-    if (!inherited.textContent.includes(expected) || agents.value !== "3") {
+    if (!inherited.textContent.includes(expected) || agents().value !== "3") {
         throw new Error("A project override hid the inherited user limit");
     }
     await effectiveSetting("ProjectAgents", 1);

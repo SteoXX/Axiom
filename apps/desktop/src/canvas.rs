@@ -227,7 +227,9 @@ pub fn Canvas(
     let locked = catalog.read().busy;
     let mut select = move |next: WorkspaceView| {
         if *selected.peek() == next
-            || catalog.peek().busy
+            // A linked decision may be ready while the catalog is still
+            // refreshing. Only a mutation can change the selected project.
+            || (catalog.peek().busy && !catalog.peek().refreshing)
             || (next == WorkspaceView::Linked && discovery.peek().is_none())
         {
             return;
