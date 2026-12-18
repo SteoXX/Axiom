@@ -39,6 +39,7 @@ pub(super) fn Icon(view: WorkspaceView) -> Element {
 #[component]
 fn Pending(project: Option<ProjectId>) -> Element {
     let count = use_resource(move || async move {
+        crate::lifecycle::epoch();
         let db = journal().await.ok()?;
         Some(
             db.inbox(project).await.ok()?.len()

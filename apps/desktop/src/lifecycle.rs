@@ -212,7 +212,9 @@ pub(crate) fn Settings(language: Language) -> Element {
     let current = state.snapshot.read();
     let pending = (state.pending)();
     let copy = language.lifecycle();
-    let mut confirming = use_signal(|| None::<bool>);
+    let observed = current.as_ref().map(|s| (s.instance, s.control_revision));
+    let mut confirming =
+        use_signal(|| None::<(Action, Option<(axiom_engine::ids::RequestId, i64)>)>);
     rsx! {
         section {class:"workspace-block engine-settings",aria_label:copy.desktop,
             h2 { {copy.title} }
@@ -224,16 +226,17 @@ pub(crate) fn Settings(language: Language) -> Element {
                     button{id:"pause-engine",aria_pressed:s.paused,disabled:pending||s.reconciling,onclick:move |_|control(state,Action::Pause),
                         if s.paused {{copy.resume}}else{{copy.pause}}
                     }
-                    button{id:"stop-engine",disabled:pending,onclick:move |_|confirming.set(Some(false)),{copy.stop}}
-                    button{id:"quit-axiom",disabled:pending,onclick:move |_|confirming.set(Some(true)),{copy.quit}}
+                    button{id:"stop-engine",disabled:pending,onclick:move |_|confirming.set(Some((Action::Stop,observed))),{copy.stop}}
+                    button{id:"quit-axiom",disabled:pending,onclick:move |_|confirming.set(Some((Action::Quit,observed))),{copy.quit}}
                 }
-                if let Some(quit)=confirming(){
+                if let Some((action,expected))=confirming() && observed==expected {
                     div {class:"notice",role:"alert",
                         p{{copy.warning}}
                         button{id:"confirm-quit",disabled:pending,onclick:move |_|{
                             confirming.set(None);
-                            control(state,if quit {Action::Quit}else{Action::Stop});
-                        },if quit {{copy.confirm_quit}}else{{copy.confirm_stop}}}
+                            let live=state.snapshot.peek().as_ref().map(|s|(s.instance,s.control_revision));
+                            if live==expected {control(state,action);}
+                        },if matches!(action,Action::Quit) {{copy.confirm_quit}}else{{copy.confirm_stop}}}
                         button{onclick:move |_|confirming.set(None),{copy.keep}}
                     }
                 }
