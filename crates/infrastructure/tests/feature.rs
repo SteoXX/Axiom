@@ -648,9 +648,19 @@ fn request(script: &str) -> Request {
 #[tokio::test]
 async fn only_current_independent_test_evidence_survives_restart_as_passed() {
     for (script, stage, exit) in [
-        ("print('verified')", Stage::Passed, 0),
-        ("print('failed'); exit(3)", Stage::Failed, 3),
-        ("open('feature.txt','w').write('edited')", Stage::Stale, 0),
+        ("print('verified')", Stage::Passed, Some(0)),
+        ("print('failed'); exit(3)", Stage::Failed, Some(3)),
+        (
+            "open('feature.txt','w').write('edited')",
+            Stage::Stale,
+            Some(0),
+        ),
+        #[cfg(unix)]
+        (
+            "import os, signal; os.kill(os.getpid(), signal.SIGTERM)",
+            Stage::Failed,
+            None,
+        ),
     ] {
         let repo = Repo::new();
         let fake = Fake::default();
@@ -686,7 +696,7 @@ async fn only_current_independent_test_evidence_survives_restart_as_passed() {
         let done = engine.verify_candidate(worker.revision).await.unwrap();
         let result = done.implementation.as_ref().unwrap();
         assert_eq!(result.stage, stage);
-        assert_eq!(result.evidence.as_ref().unwrap().exit, Some(exit));
+        assert_eq!(result.evidence.as_ref().unwrap().exit, exit);
         let candidate = result.candidate.as_ref().unwrap();
         assert_eq!(
             candidate.sha.as_str(),

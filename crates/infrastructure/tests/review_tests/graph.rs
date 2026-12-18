@@ -786,7 +786,14 @@ async fn failed_project_does_not_cancel_another_projects_original_worker_after_r
 }
 
 #[tokio::test]
-async fn verification_counts_only_the_completion_verdict_for_each_exit() {
+async fn verification_counts_only_the_completion_verdict_for_each_receipt() {
+    // An invalidated dependency and a timeout both produce a failed receipt.
+    for exit in [Some(0), None] {
+        replay_failed_check(exit).await;
+    }
+}
+
+async fn replay_failed_check(exit: Option<i32>) {
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     let dir = tempfile::tempdir().unwrap();
     let (planner, project, request) = setup(dir.path()).await;
@@ -812,9 +819,10 @@ async fn verification_counts_only_the_completion_verdict_for_each_exit() {
     )
     .await
     .unwrap();
-    // Replay the suite journal: command one passed, then a dependency was
-    // revoked while command two was running. Both processes exited zero.
-    let receipt = serde_json::json!({"exit":0,"checkout_changed":false});
+    let receipts = [
+        serde_json::json!({"exit":0,"checkout_changed":false}),
+        serde_json::json!({"exit":exit,"checkout_changed":false}),
+    ];
     for (revision, (phase, n)) in [
         ("Checking", 0),
         ("Preparing", 1),
@@ -826,7 +834,7 @@ async fn verification_counts_only_the_completion_verdict_for_each_exit() {
     {
         let state = serde_json::json!({
             "operation":op,"phase":phase,"suite":{
-                "stale":phase=="Failed","evidence":vec![receipt.clone();n]
+                "stale":phase=="Failed" && exit.is_some(),"evidence":&receipts[..n]
             }
         });
         sqlx::query("INSERT INTO integration_steps(operation,revision,state) VALUES(?,?,?)")
@@ -836,8 +844,15 @@ async fn verification_counts_only_the_completion_verdict_for_each_exit() {
             .execute(&mut conn)
             .await
             .unwrap();
+        if phase == "Checking" {
+            let totals = db.analytics(project.id).await.unwrap().totals();
+            assert_eq!(totals.checks_failed, 0);
+        }
     }
-    let totals = db.analytics(project.id).await.unwrap().totals();
+    let report = db.analytics(project.id).await.unwrap();
+    let exported: serde_json::Value = serde_json::from_str(&report.export_json().unwrap()).unwrap();
+    assert_eq!(exported["runs"][0]["checks_failed"], 1);
+    let totals = report.totals();
     assert_eq!((totals.checks_passed, totals.checks_failed), (1, 1));
     // Only the planner used a model. A verifier grant has no model reservation.
     assert_eq!(totals.providers.len(), 1);

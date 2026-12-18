@@ -49,7 +49,7 @@ Select **Analytics** in a project. Filter by provider, then inspect one run, exp
 | Interventions | Recorded answers, task edits or declines, budget responses, dispute decisions and manual retry requests. Required plan approvals have a separate count. |
 | Retries and fixes | Additional granted attempts or repeated review starts on the same schedule revision. A first grant for a correction counts as a fix. A queued retry alone is not an attempt. |
 | Provider usage | Reservations and confirmed turns are different counts. A binding can confirm a turn before the result arrives. Local check-only tasks do not spend a turn. |
-| Delivery quality | Check receipts with recorded exit status, counting each result once. An independent acceptance verdict remains unknown without separate evidence. |
+| Delivery quality | Count each completed check receipt once. A timeout or signal without a numeric exit code counts as a failure. A pending command without a receipt contributes no result. An independent acceptance verdict remains unknown without separate evidence. |
 | Tokens and billing | Current local T3 receipts omit token counts and measured charges. An available route estimate remains separate. Only complete coverage permits a total for a group. |
 
 **Export local JSON** saves the selected runs to a new file under the local Axiom data directory. The receipt shows the file location. Version 1 uses seconds, tokens, events and millionths of a US dollar. JSON null represents an unavailable quantity. The [export contract](adr/022-analytics.md) omits free text, identifiers, paths and conversations. It includes the provider, model and reasoning level when recorded. It contains no prompts, responses or changes to configuration.
