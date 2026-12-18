@@ -2,7 +2,7 @@
 mod publication;
 pub(crate) mod review;
 use crate::{
-    canvas::{launcher, spawn_for_tool},
+    canvas::{eligible, spawn_for_tool},
     discovery::Report,
     messages::Language,
     profile_path,
@@ -109,11 +109,15 @@ pub(crate) fn use_snapshot(
     // T3 eligibility changes on discovery. Telemetry updates must not
     // repeatedly invoke the provider CLI while a check is running.
     let pool = use_resource(move || {
-        let cli = launcher(discovery);
+        let available = eligible(discovery);
         async move {
-            match cli {
-                Some(cli) => cli.worker().pool().await,
-                None => Err(Error::Offline),
+            use axiom_background::workflows::{Command, Reply};
+            if !available {
+                return Err(Error::Offline);
+            }
+            match crate::lifecycle::submit(Command::Eligibility).await {
+                Ok(Reply::Eligibility(result)) => result,
+                _ => Err(Error::Offline),
             }
         }
     });
@@ -236,7 +240,8 @@ async fn submit(command: ScheduleCommand) -> Result<(), Error> {
         Ipc::Schedule(problem) => problem,
         Ipc::Storage => Error::Storage,
         Ipc::Stale => Error::Stale,
-        Ipc::Paused | Ipc::Reconciling => Error::Limit,
+        Ipc::Paused => Error::Paused,
+        Ipc::Reconciling => Error::Stale,
         Ipc::Uncertain | Ipc::Protocol => Error::Unconfirmed,
         _ => Error::Offline,
     })

@@ -113,7 +113,12 @@ async fn freeze_settings_once_and_keep_requests_and_filters_project_scoped() {
         status: Some(Status::Failed),
         workflow: Some(Workflow::Planning),
     };
-    db.save_filter(a, filter).await.unwrap();
+    db.save_filter(a, Filter::default(), filter).await.unwrap();
+    assert_eq!(
+        db.save_filter(a, Filter::default(), Filter::default())
+            .await,
+        Err(axiom_engine::history::Error::Stale)
+    );
     db.close().await;
     let db = SqliteJournal::open(temp.path()).await.unwrap();
     let history = db.history(a).await.unwrap();

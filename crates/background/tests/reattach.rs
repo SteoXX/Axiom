@@ -181,7 +181,7 @@ fn start_request(path: &Path) -> Implementation {
         Request {
             brief: "Make a change".into(),
             criteria: "One file".into(),
-            command: "git status".into(),
+            command: "git status --short --branch".into(),
         },
     )
 }
@@ -233,12 +233,20 @@ async fn second_window_cannot_steal_preparation_or_commit_receipts() {
             implement(&other, run.revision, Implementation::Verify).await,
             Err(feature::Error::Busy)
         );
+        if matches!(stage, Stage::Committing | Stage::Testing) {
+            assert_eq!(
+                implement(&other, run.revision, Implementation::Cancel).await,
+                Err(feature::Error::Busy)
+            );
+            assert_eq!(feature::Journal::current(&db).await.unwrap(), Some(run));
+        }
         fs::write(path.join(format!("release-{gate}")), "").unwrap();
     };
     inspect("preparing", feature::Phase::Preparing, Stage::Worker).await;
     let run = launch.await.unwrap().unwrap().unwrap();
     assert_eq!(run.phase, feature::Phase::Bound);
     inspect("committing", feature::Phase::Bound, Stage::Committing).await;
+    inspect("testing", feature::Phase::Bound, Stage::Testing).await;
     tokio::time::timeout(Duration::from_secs(10), async {
         while other.status().await.unwrap().busy {
             pause().await;

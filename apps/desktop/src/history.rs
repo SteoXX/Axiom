@@ -102,6 +102,7 @@ const STATUSES: [Status; 4] = [
 #[component]
 fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Element {
     let copy = language.history();
+    let mut original = use_signal(|| initial.filter);
     let mut history = use_signal(|| initial);
     let mut selected = use_signal(|| None::<RunId>);
     let mut save = use_signal(Save::default);
@@ -144,13 +145,14 @@ fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Ele
                 let filter = history.peek().filter;
                 save.write().busy = true;
                 spawn(async move {
-                    let result = match crate::lifecycle::submit(Command::Filter(project,filter)).await {
+                    let result = match crate::lifecycle::submit(Command::Filter(project,original(),filter)).await {
                         Ok(Reply::Filter(result))=>result,
                         _=>match journal().await {
                             Ok(db) if db.history(project).await.is_ok_and(|saved|saved.filter==filter)=>Ok(()),
                             _=>Err(Error::Unconfirmed),
                         },
                     };
+                    if result.is_ok() { original.set(filter); }
                     save.set(Save { error: result.err(), busy: false, saved: result.is_ok() });
                 });
             }, "{copy.filter}" }

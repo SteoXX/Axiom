@@ -74,6 +74,7 @@ impl Language {
                 "T3 is unavailable or did not respond. Reconnect to the original profile before reconciling.",
                 "T3 non è disponibile o non ha risposto. Riconnetti il profilo originale prima di riconciliare.",
             ),
+            Paused => self.lifecycle().resume_hint,
             Unconfirmed => self.lifecycle().uncertain,
             Profile => self.pipeline().profile,
             Worker => self.translated(

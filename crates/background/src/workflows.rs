@@ -12,8 +12,11 @@ use axiom_engine::{
     feature, history,
     ids::{RepositoryId, RequestId, RunId},
     implementation::{CommitId, Request},
+    linked::{Inventory, LinkError, LinkedEnvironments},
     planning::{self, Generation, Model, Planner, review as plan},
+    provider::{Discovery, DiscoveryError},
     quality::{Exhaustion, ProblemId, Resolution},
+    scheduler,
     settings::{EffectiveSettings, Overrides, Scope, Settings},
 };
 use axiom_infrastructure::Github;
@@ -23,8 +26,12 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize)]
 pub enum Command {
+    Discover,
+    Links,
+    Eligibility,
+    PlanningLink(Box<decisions::Context>),
     Catalog(i64, Change),
-    Filter(ProjectId, history::Filter),
+    Filter(ProjectId, history::Filter, history::Filter),
     Preferences(ProjectId, i64, Scope, Overrides),
     Clarify(i64, Clarify),
     Implement(i64, Implementation),
@@ -75,6 +82,10 @@ type Clarification = Option<(clarification::Run, Option<String>)>;
 
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    Discovery(Result<(Discovery, bool), DiscoveryError>),
+    Links(Result<Inventory, LinkError>),
+    Eligibility(Result<scheduler::Provider, scheduler::Error>),
+    PlanningLink(Option<String>),
     Catalog(Result<(), catalog::Error>),
     Filter(Result<(), history::Error>),
     Preferences(Box<Result<Settings, history::Error>>),
@@ -89,7 +100,10 @@ pub enum Reply {
 impl Command {
     pub fn changes_state(&self) -> bool {
         // Even a reconciliation or preview can invalidate a stale candidate.
-        true
+        !matches!(
+            self,
+            Self::Discover | Self::Links | Self::Eligibility | Self::PlanningLink(_)
+        )
     }
 
     pub fn requires_admission(&self) -> bool {
@@ -128,10 +142,32 @@ async fn provider() -> Result<LocalCli, clarification::Error> {
 pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
     let db = &ctx.db;
     match command {
+        Command::Discover => Reply::Discovery(
+            T3.local()
+                .await
+                .map(|(discovery, cli)| (discovery, cli.is_some())),
+        ),
+        Command::Links => Reply::Links(T3.links().await),
+        Command::Eligibility => Reply::Eligibility(match crate::scheduler::worker().await {
+            Ok(cli) => cli.pool().await,
+            Err(error) => Err(error),
+        }),
+        Command::PlanningLink(context) => {
+            use axiom_engine::planning::Journal;
+            let link = async {
+                let plan = db.generation(context.run).await.ok()??;
+                context.current(&plan).ok()?;
+                provider().await.ok()?.planning_link(&plan).await.ok()?
+            }
+            .await;
+            Reply::PlanningLink(link)
+        }
         Command::Catalog(expected, change) => {
             Reply::Catalog(db.change_catalog(expected, change).await.map(drop))
         }
-        Command::Filter(project, filter) => Reply::Filter(db.save_filter(project, filter).await),
+        Command::Filter(project, expected, filter) => {
+            Reply::Filter(db.save_filter(project, expected, filter).await)
+        }
         Command::Preferences(project, expected, scope, patch) => Reply::Preferences(Box::new(
             db.save_settings(project, expected, scope, patch).await,
         )),

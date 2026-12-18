@@ -20,5 +20,8 @@ case "$*" in
   *"update-ref --no-deref refs/heads/axiom/"*)
     git "$@"
     barrier committing;;
+  "status --short --branch")
+    barrier testing
+    exec git "$@";;
   *) exec git "$@";;
 esac

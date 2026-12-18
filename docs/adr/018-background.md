@@ -27,7 +27,7 @@ The [versioned protocol](../../crates/background/src/protocol.rs) uses one lengt
 | Cancel a run | Withdraw queued tasks and mark active leases for cancellation until their outcomes are known. Keep evidence and checkouts. The qualified T3 CLI cannot stop a submitted turn. |
 | Quit the engine | Persist a profile pause, stop accepting requests and drain owned work before releasing the profile lock. A quit acknowledgement alone cannot prove the process has exited. A new launch starts paused until explicit resume. |
 
-The engine inherits its launcher environment. Quit and restart to apply changes to the provider installation or profile. No engine is installed on a linked target. No network listener, remote scheduling route or automatic login service is added. A powered-off controller cannot advance local steps.
+The engine inherits its launcher environment. Windows request discovery, link inventory, planning links and worker eligibility over IPC. The desktop receives availability without a launcher, credential or pool identity. Saving a history filter compares the previously displayed value inside the same write transaction. Quit and restart to apply changes to the provider installation or profile. No engine is installed on a linked target. No network listener, remote scheduling route or automatic login service is added. A powered-off controller cannot advance local steps.
 
 ## Verification
 

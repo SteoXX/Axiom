@@ -133,6 +133,7 @@ pub struct Run {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Error {
+    Paused,
     Limit,
     Storage,
     NewerSchema,

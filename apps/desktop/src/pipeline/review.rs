@@ -1,7 +1,7 @@
 //! Canvas submits one explicit action. The background owner follows its receipt.
 use super::Driver;
 use crate::{
-    canvas::{launcher, spawn_for_tool},
+    canvas::{eligible, spawn_for_tool},
     discovery::Report,
     messages::Language,
 };
@@ -42,7 +42,7 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, request: Request, act
         return;
     }
     driver.write().review_failures.remove(&run);
-    let available = launcher(discovery).is_some();
+    let available = eligible(discovery);
     spawn_for_tool(driver, async move {
         let result = if available {
             crate::lifecycle::effect(Command::Review(request, action)).await

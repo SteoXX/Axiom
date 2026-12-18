@@ -176,7 +176,17 @@ pub(super) fn Panel(
             .unwrap_or_default()
     });
     let mut preview = use_signal(|| 0usize);
-    let snapshot = use_resource(move || load(run, sequence, (preview(), version())));
+    // Only invalidate a preview when the publication journal actually
+    // changes. The engine's own Preview command also advances its cursor.
+    let rows = use_resource(move || async move {
+        crate::lifecycle::epoch();
+        open().await.ok()?.publications(run).await.ok()
+    });
+    let recorded = use_memo(move || rows.read().clone());
+    let snapshot = use_resource(move || {
+        let _ = recorded.read();
+        load(run, sequence, (preview(), version()))
+    });
     let data = snapshot.read();
     let busy = activity.read().busy.iter().any(|(id, _)| *id == run);
     let loading = data.as_ref().is_some_and(|result| {

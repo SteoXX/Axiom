@@ -369,3 +369,89 @@ async fn admission_waits_for_the_first_outstanding_lease_scan() {
     assert!(!dir.join("checks").exists());
     assert!(!dir.join("unexpected").exists());
 }
+
+#[tokio::test]
+async fn inspection_cannot_take_over_an_automatic_review_from_another_window() {
+    use axiom_background::workflows::{
+        Command, Reply,
+        review::{Action, Request},
+    };
+    use axiom_engine::feature::Error;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    cli(dir);
+    let (db, generation) = approved(dir).await;
+    let run = generation.input.run;
+    let mut host = Host::start(dir);
+    let owner = connect(dir).await;
+    let viewer = connect(dir).await;
+    fs::write(dir.join("release"), "").unwrap();
+    owner
+        .schedule(ScheduleCommand::Enqueue(
+            Box::new(generation),
+            Default::default(),
+        ))
+        .await
+        .unwrap();
+    let done = timeout(Duration::from_secs(10), async {
+        loop {
+            let schedule = db
+                .schedule(run, &Provider::local(1))
+                .await
+                .unwrap()
+                .unwrap();
+            if schedule.tasks[0].state == TaskState::Succeeded
+                && !owner.status().await.unwrap().working
+            {
+                break schedule;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let request = Request {
+        run,
+        sequence: done.sequence,
+        revision: None,
+        limits: db.review_limits(run).await.unwrap(),
+    };
+    // Stop the real IPC action in provider discovery. A second window must
+    // never reach the provider or advance this run's review revision.
+    fs::write(dir.join("hold-discovery"), "").unwrap();
+    let automatic = tokio::spawn(async move {
+        owner
+            .workflow(Command::Review(request, Action::Automatic))
+            .await
+    });
+    timeout(Duration::from_secs(10), async {
+        while !dir.join("discovering").exists() {
+            assert!(!automatic.is_finished());
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let inspect = || viewer.workflow(Command::Review(request, Action::Inspect));
+    assert!(matches!(
+        timeout(Duration::from_secs(2), inspect()).await.unwrap(),
+        Ok(Reply::Effect(Err(Error::Busy)))
+    ));
+    fs::remove_file(dir.join("hold-discovery")).unwrap();
+    // The local check did not edit the checkout. This releases the permit
+    // through the normal NoChanges failure, without launching a reviewer.
+    assert!(matches!(
+        automatic.await.unwrap(),
+        Ok(Reply::Effect(Err(Error::NoChanges)))
+    ));
+    assert!(matches!(
+        inspect().await,
+        Ok(Reply::Effect(Err(Error::Stale)))
+    ));
+    assert!(db.review(run).await.unwrap().is_none());
+    assert!(!dir.join("unexpected").exists());
+    viewer.quit(&viewer.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
+}
