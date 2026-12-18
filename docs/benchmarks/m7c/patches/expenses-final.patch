@@ -1,0 +1,18 @@
+diff --git a/report.py b/report.py
+index a65779d74c80cb2f19e2a3bc91a35082c08230c5..d70e3ecc85f8e4e54bf37106551466b7117021e2 100644
+--- a/report.py
++++ b/report.py
+@@ -2,0 +3,3 @@
++import csv
++import io
++
+@@ -5 +8,8 @@ def export_csv(rows, category=None):
+-    raise NotImplementedError
++    fields = ('date', 'category', 'note', 'cents')
++    output = io.StringIO(newline='')
++    writer = csv.writer(output, dialect='excel')
++    writer.writerow(fields)
++    for row in rows:
++        if category is None or row['category'] == category:
++            writer.writerow([row[field] for field in fields])
++    return output.getvalue()
