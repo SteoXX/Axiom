@@ -190,6 +190,7 @@ impl Context {
                                 | Workflow::Catalog(..)
                                 | Workflow::Filter(..)
                                 | Workflow::Preferences(..)
+                                | Workflow::ActiveTime(..)
                                 | Workflow::Routing(..)
                                 | Workflow::Profiles(..)
                         )

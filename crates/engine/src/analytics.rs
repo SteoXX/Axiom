@@ -1,0 +1,211 @@
+//! Run analytics are observations. Neither a reservation nor a verified turn
+//! establishes a token count, a charge, or independent acceptance.
+use crate::{
+    history::{Status, Workflow},
+    ids::RunId,
+    planning::Model,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Error {
+    Missing,
+    Stale,
+    Invalid,
+    Storage,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Method {
+    Measured,
+    Estimated,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveTime {
+    pub seconds: u64,
+    pub method: Method,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Work {
+    pub revision: i64,
+    pub active: Option<ActiveTime>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub enum Provider {
+    T3Codex,
+    Unknown,
+}
+
+/// Amounts are sums across the entire group, never partial totals. Money is
+/// expressed in millionths of a US dollar. Unknown is separate from zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct Usage {
+    pub provider: Provider,
+    pub model: Option<Model>,
+    pub reservations: u64,
+    pub confirmed_turns: u64,
+    pub tokens: Option<u64>,
+    pub charged_micros: Option<u64>,
+    pub estimated_micros: Option<u64>,
+}
+
+impl Usage {
+    pub fn include(self, groups: &mut Vec<Self>) {
+        let Some(total) = groups
+            .iter_mut()
+            .find(|t| t.provider == self.provider && t.model == self.model)
+        else {
+            groups.push(self);
+            return;
+        };
+        fn sum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+            a?.checked_add(b?)
+        }
+        total.reservations += self.reservations;
+        total.confirmed_turns += self.confirmed_turns;
+        total.tokens = sum(total.tokens, self.tokens);
+        total.charged_micros = sum(total.charged_micros, self.charged_micros);
+        total.estimated_micros = sum(total.estimated_micros, self.estimated_micros);
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Run {
+    pub run: RunId,
+    pub workflow: Workflow,
+    pub status: Status,
+    pub elapsed_secs: Option<u64>,
+    pub work: Work,
+    pub interventions: u64,
+    pub approvals: u64,
+    pub retries: u64,
+    pub fixes: u64,
+    pub checks_passed: u64,
+    pub checks_failed: u64,
+    /// Only an independent acceptance verdict can populate this field.
+    /// A check, model review, or published branch is not such a verdict.
+    pub accepted: Option<bool>,
+    pub providers: Vec<Usage>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Report {
+    pub runs: Vec<Run>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Totals {
+    pub runs: u64,
+    /// Subtotals for the two reported groups, with missing runs counted apart.
+    pub measured_secs: Option<u64>,
+    pub estimated_secs: Option<u64>,
+    pub active_missing: u64,
+    pub interventions: u64,
+    pub approvals: u64,
+    pub retries: u64,
+    pub fixes: u64,
+    pub checks_passed: u64,
+    pub checks_failed: u64,
+    pub providers: Vec<Usage>,
+}
+
+impl Report {
+    pub fn totals(&self) -> Totals {
+        let subtotal = |method| {
+            let mut observed = self
+                .runs
+                .iter()
+                .filter_map(|run| run.work.active)
+                .filter(|t| t.method == method)
+                .map(|t| t.seconds);
+            let first = observed.next()?;
+            observed.try_fold(first, u64::checked_add)
+        };
+        let mut totals = Totals {
+            runs: self.runs.len() as u64,
+            measured_secs: subtotal(Method::Measured),
+            estimated_secs: subtotal(Method::Estimated),
+            ..Totals::default()
+        };
+        for r in &self.runs {
+            totals.active_missing += u64::from(r.work.active.is_none());
+            totals.interventions += r.interventions;
+            totals.approvals += r.approvals;
+            totals.retries += r.retries;
+            totals.fixes += r.fixes;
+            totals.checks_passed += r.checks_passed;
+            totals.checks_failed += r.checks_failed;
+            for usage in &r.providers {
+                usage.include(&mut totals.providers);
+            }
+        }
+        totals
+    }
+
+    /// The export deliberately has no generic serialization path from Run.
+    /// Do not add journal snapshots, identifiers, labels or arbitrary strings.
+    pub fn export_json(&self) -> Result<String, Error> {
+        #[derive(Serialize)]
+        struct Export<'a> {
+            schema_version: u8,
+            units: Units,
+            runs: Vec<Row<'a>>,
+        }
+        #[derive(Serialize)]
+        struct Units {
+            time: &'static str,
+            money: &'static str,
+            tokens: &'static str,
+            counts: &'static str,
+        }
+        #[derive(Serialize)]
+        struct Row<'a> {
+            workflow: Workflow,
+            status: Status,
+            elapsed_secs: Option<u64>,
+            active: Option<ActiveTime>,
+            interventions: u64,
+            approvals: u64,
+            retries: u64,
+            fixes: u64,
+            checks_passed: u64,
+            checks_failed: u64,
+            independent_acceptance: Option<bool>,
+            providers: &'a [Usage],
+        }
+        let runs = self
+            .runs
+            .iter()
+            .map(|r| Row {
+                workflow: r.workflow,
+                status: r.status,
+                elapsed_secs: r.elapsed_secs,
+                active: r.work.active,
+                interventions: r.interventions,
+                approvals: r.approvals,
+                retries: r.retries,
+                fixes: r.fixes,
+                checks_passed: r.checks_passed,
+                checks_failed: r.checks_failed,
+                independent_acceptance: r.accepted,
+                providers: &r.providers,
+            })
+            .collect();
+        serde_json::to_string_pretty(&Export {
+            schema_version: 1,
+            units: Units {
+                time: "seconds",
+                money: "millionths of USD",
+                tokens: "tokens",
+                counts: "events",
+            },
+            runs,
+        })
+        .map_err(|_| Error::Storage)
+    }
+}

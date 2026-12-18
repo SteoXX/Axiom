@@ -5,6 +5,7 @@ pub mod review;
 mod standalone;
 use crate::{Context, recovery};
 use axiom_engine::{
+    analytics,
     catalog::{self, Change, Project},
     clarification::{self, ProjectId},
     decisions::{self, Answer},
@@ -64,6 +65,7 @@ pub enum Command {
     Catalog(i64, Change),
     Filter(ProjectId, history::Filter, history::Filter),
     Preferences(ProjectId, i64, Scope, Overrides),
+    ActiveTime(ProjectId, RunId, analytics::Work),
     Routing(ProjectId, Box<routing::Policy>),
     Profiles(ProjectId, i64, Box<profiles::Change>),
     Clarify(i64, Clarify),
@@ -124,6 +126,7 @@ pub enum Reply {
     Catalog(Result<(), catalog::Error>),
     Filter(Result<(), history::Error>),
     Preferences(Box<Result<Settings, history::Error>>),
+    ActiveTime(Result<analytics::Work, analytics::Error>),
     Routing(Box<Result<routing::Policy, routing::Error>>),
     Profiles(Box<Result<profiles::Catalog, profiles::Error>>),
     Clarification(Box<Result<Clarification, clarification::Error>>),
@@ -201,6 +204,9 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
         }
         Command::Filter(project, expected, filter) => {
             Reply::Filter(db.save_filter(project, expected, filter).await)
+        }
+        Command::ActiveTime(project, run, work) => {
+            Reply::ActiveTime(db.save_active_time(project, run, work).await)
         }
         Command::Routing(project, policy) => {
             Reply::Routing(Box::new(db.save_routing(project, *policy).await))
