@@ -5,7 +5,7 @@ The Linux acceptance fixture builds a real SQLite journal and creates temporary 
 
 ## Screenshots
 
-Axiom `bfeb322bc564a1951abfea7449c1f64066e93a7c` running on Ubuntu 26.04 x64 with GTK 3.24.52 and WebKitGTK 2.52.6. Images show the native window's client area under Xvfb.
+Axiom `31c6aba8c1ccc34001300dd1e416515c872a7d5c` running on Ubuntu 26.04 x64 with GTK 3.24.52 and WebKitGTK 2.52.6. Images show the native window's client area under Xvfb.
 
 ![Pipeline with a vertical fork and join and the selected task inspector on the right](pipeline-en-1920x1080.png)
 
@@ -26,7 +26,7 @@ Axiom `bfeb322bc564a1951abfea7449c1f64066e93a7c` running on Ubuntu 26.04 x64 wit
 | --- | --- |
 | Fork and join | Pass. Native keyboard navigation reached all four tasks. The graph placed both branches on one row, and the compact list named both dependencies. |
 | Task selection | Pass. The selected task showed its local target, model or requested profile, unknown observed cost and available controls. The scheduled fixture retained its passing check and disabled reconciliation while T3 was absent. |
-| Reconnect and reopen | Pass. The test stopped the engine and verified a different process acquired the profile lock after keyboard reconnect. The selected task was retained and Inbox contained one matching question after refresh and reconnect. Reopening the window preserved the task selection. |
+| Reconnect and reopen | Pass. The test stopped the engine and verified a different process acquired the profile lock after keyboard reconnect. The selected task was retained and Inbox contained one matching question after refresh and reconnect. The selected answer survived the outage, with Save disabled until reconnection. Reopening the window preserved the task selection. |
 | Locale and scale | Pass. English, Italian, compact widths and GTK 200% scale ran with reduced motion requested. WebKitGTK reported that preference in a separate probe. |
 
 The run covers Linux and simulated provider observations. Windows, macOS, live T3 and screen-reader speech remain untested here.
