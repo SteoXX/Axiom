@@ -84,7 +84,7 @@ async fn record_stop(
 pub(super) async fn promote_stop(
     db: &mut SqliteConnection,
     run: RunId,
-    key: ProblemId,
+    problems: BTreeSet<ProblemId>,
     maximum: u16,
     used: u16,
 ) -> Result<(), Error> {
@@ -98,7 +98,7 @@ pub(super) async fn promote_stop(
             limit: Limit::Attempts,
             maximum,
             used,
-            problems: [key].into(),
+            problems,
             task: None,
         },
     )

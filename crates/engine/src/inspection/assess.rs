@@ -375,7 +375,7 @@ enum Group {
 
 impl Finding {
     fn group(&self) -> Group {
-        if self.disposition == Disposition::Informational && self.severity == Severity::Cosmetic {
+        if self.cosmetic_note() {
             Group::Cosmetic
         } else {
             Group::ByDisposition(self.disposition)

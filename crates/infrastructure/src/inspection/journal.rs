@@ -199,6 +199,7 @@ pub(super) async fn exhausted(
     let cycles_spent = over(spent.cycles, limits.cycles);
     let previously_stopped = review.stopped.len();
     let mut denied = BTreeSet::new();
+    let mut promotions = BTreeMap::<(u16, u16), BTreeSet<ProblemId>>::new();
     for key in keys {
         let used = spent.attempts.get(&key).copied().unwrap_or_default();
         let held = quality::prior_stop(tx, run, None, &BTreeSet::from([key.clone()]))
@@ -209,9 +210,12 @@ pub(super) async fn exhausted(
             if !held {
                 // Older snapshots only recorded the number already spent.
                 let maximum = review.optional_limits.get(&key).copied().unwrap_or(used);
-                quality::promote_stop(tx, run, key, maximum, used)
-                    .await
-                    .map_err(storage)?;
+                if maximum == limits.attempts && !cycles_spent && used >= maximum {
+                    // Share a receipt with matching new denials in this batch.
+                    denied.insert(key);
+                } else {
+                    promotions.entry((maximum, used)).or_default().insert(key);
+                }
             }
             continue;
         }
@@ -225,6 +229,11 @@ pub(super) async fn exhausted(
                 review.optional_limits.insert(key, limits.attempts);
             }
         }
+    }
+    for ((maximum, used), problems) in promotions {
+        quality::promote_stop(tx, run, problems, maximum, used)
+            .await
+            .map_err(storage)?;
     }
     if !denied.is_empty() {
         deny(tx, run, denied).await?

@@ -200,11 +200,12 @@ impl Finding {
                     && self.disposition != Disposition::Dismissed))
     }
 
+    fn cosmetic_note(&self) -> bool {
+        self.disposition == Disposition::Informational && self.severity == Severity::Cosmetic
+    }
+
     pub fn actionable(&self, cosmetics: bool) -> bool {
         (self.blocking() && self.disposition == Disposition::Confirmed)
-            || (cosmetics
-                && self.severity == Severity::Cosmetic
-                && self.disposition == Disposition::Informational
-                && !self.unmet)
+            || (cosmetics && self.cosmetic_note() && !self.unmet)
     }
 }

@@ -22,6 +22,7 @@ struct Reviewer {
     extra: bool,
     contested_extra: bool,
     notes: Vec<Severity>,
+    style_note: bool,
     path: &'static str,
     backend: bool,
     starts: Cell<usize>,
@@ -39,6 +40,7 @@ impl Reviewer {
             extra: false,
             contested_extra: false,
             notes: vec![],
+            style_note: false,
             path: CONTRACT,
             backend: false,
             starts: Cell::new(0),
@@ -124,6 +126,13 @@ impl ReviewThreads for Reviewer {
                 evidence: "+spacing".into(),
                 disputed: false,
                 ..defect.clone()
+            });
+        }
+        if self.style_note {
+            report.findings.push(Item {
+                kind: Kind::Style,
+                description: "Align spacing in the label".into(),
+                ..report.findings.last().unwrap().clone()
             });
         }
         if self.extra {
@@ -548,7 +557,8 @@ async fn optional_note_survives_a_verified_repair_without_another_attempt() {
 #[tokio::test]
 async fn relaxing_a_temporary_cap_cannot_revive_optional_work_after_an_independent_fix() {
     let dir = tempfile::tempdir().unwrap();
-    let (db, run, key, result) = after_independent_fix(dir.path(), Severity::Cosmetic, true).await;
+    let (db, run, key, result) =
+        after_independent_fix(dir.path(), Severity::Cosmetic, true, false).await;
     assert!(result.clear());
     assert_eq!(result.stage, Stage::Reviewed);
     assert!(result.stopped.contains(&key));
@@ -561,6 +571,7 @@ async fn after_independent_fix(
     dir: &Path,
     severity: Severity,
     relax: bool,
+    pair: bool,
 ) -> (
     SqliteJournal,
     RunId,
@@ -574,6 +585,7 @@ async fn after_independent_fix(
     let (db, run, _) = ready_with(dir, "filter-v1\nspacing", settings).await;
     let mut reviewer = Reviewer::reporting(VERSION);
     reviewer.notes.push(Severity::Cosmetic);
+    reviewer.style_note = pair;
     db.start_review(run, &reviewer).await.unwrap();
     let first = db.inspect_review(run, &reviewer).await.unwrap();
     let project = first.candidate().input.project;
@@ -607,18 +619,24 @@ async fn after_independent_fix(
 
 #[tokio::test]
 async fn stopped_cosmetic_becoming_blocking_creates_one_decision() {
-    check_promoted_stop(false).await;
+    check_promoted_stop(false, false).await;
 }
 
 #[tokio::test]
 async fn stopped_cosmetic_becoming_blocking_after_relaxation_keeps_original_stop() {
-    check_promoted_stop(true).await;
+    check_promoted_stop(true, false).await;
 }
 
-async fn check_promoted_stop(relax: bool) {
+#[tokio::test]
+async fn equally_spent_promotions_share_one_decision_after_relaxation() {
+    check_promoted_stop(true, true).await;
+}
+
+async fn check_promoted_stop(relax: bool, pair: bool) {
     use axiom_engine::{quality::Resolution as Answer, settings::Limit};
     let dir = tempfile::tempdir().unwrap();
-    let (db, run, key, result) = after_independent_fix(dir.path(), Severity::High, relax).await;
+    let (db, run, key, result) =
+        after_independent_fix(dir.path(), Severity::High, relax, pair).await;
     assert!(!result.clear());
     assert_eq!(result.stage, Stage::Exhausted);
     assert!(!result.repairable());
@@ -627,7 +645,10 @@ async fn check_promoted_stop(relax: bool) {
     let inbox = db.budget_inbox(None).await.unwrap();
     assert_eq!(inbox.len(), 1);
     let stop = &inbox[0].stop;
-    assert_eq!(stop.problems, [key].into());
+    assert_eq!(stop.problems.len(), if pair { 2 } else { 1 });
+    assert!(stop.problems.contains(&key));
+    assert_eq!(stop.problems, result.stopped);
+    assert!(stop.problems.iter().all(|k| budget.attempts[k] == 1));
     assert_eq!(
         (stop.limit, stop.maximum, stop.used),
         (Limit::Attempts, 1, 1)
