@@ -106,12 +106,19 @@ pub(super) async fn command(
 pub(super) async fn verified(tx: &mut Transaction<'_, Sqlite>, r: &Review) -> Result<(), Error> {
     let c = r.candidate();
     let budget = quality::budget(tx, c.run).await.map_err(storage)?;
-    let keys: BTreeSet<_> = r
+    let mut keys: BTreeSet<_> = r
         .findings
         .iter()
         .filter(|f| f.disposition == Disposition::Resolved && budget.attempts.contains_key(&f.key))
         .map(|f| f.key.clone())
         .collect();
+    // A verified blocker can share its key with an opted-in cosmetic
+    // repair. Preserve that streak until the entire authorized unit clears.
+    for finding in &r.findings {
+        if finding.actionable(r.cosmetics) {
+            keys.remove(&finding.key);
+        }
+    }
     if !keys.is_empty() {
         quality::record_verification(tx, c.run, r.job.id, c.sequence, &c.vector, &keys)
             .await

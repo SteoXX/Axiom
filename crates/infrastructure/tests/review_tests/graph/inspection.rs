@@ -87,18 +87,19 @@ impl ReviewThreads for Reviewer {
             findings: vec![],
             resolutions: vec![],
         };
+        let defect = Item {
+            severity: Severity::High,
+            description: "Missing the date boundary in the filter".into(),
+            impact: "The first day of the selected period is omitted".into(),
+            evidence: format!("+{}", self.value),
+            repository: c.input.repositories[0].id,
+            path: self.path.into(),
+            criterion: Some(1),
+            kind: Kind::Behavior,
+            disputed: self.dispute,
+        };
         if self.value != "clean" {
-            report.findings.push(Item {
-                severity: Severity::High,
-                description: "Missing the date boundary in the filter".into(),
-                impact: "The first day of the selected period is omitted".into(),
-                evidence: format!("+{}", self.value),
-                repository: c.input.repositories[0].id,
-                path: self.path.into(),
-                criterion: Some(1),
-                kind: Kind::Behavior,
-                disputed: self.dispute,
-            });
+            report.findings.push(defect.clone());
         } else if let Some(first) = job.packet.prior.first() {
             report.resolutions.push(Resolution {
                 key: first.key.clone(),
@@ -110,19 +111,9 @@ impl ReviewThreads for Reviewer {
                 severity: Severity::Cosmetic,
                 description: "Align spacing".into(),
                 impact: "Inconsistent layout".into(),
-                evidence: format!(
-                    "+{}",
-                    if self.value == "clean" {
-                        "filter-v1 fixed"
-                    } else {
-                        self.value
-                    }
-                ),
-                repository: c.input.repositories[0].id,
-                path: self.path.into(),
-                criterion: Some(1),
-                kind: Kind::Behavior,
+                evidence: "+spacing".into(),
                 disputed: false,
+                ..defect
             });
         }
         if self.extra {
@@ -166,6 +157,14 @@ async fn writer(dir: &Path, db: &SqliteJournal, value: &'static str, success: bo
 }
 
 async fn ready(dir: &Path) -> (SqliteJournal, RunId, Run) {
+    ready_with(dir, VERSION, Overrides::default()).await
+}
+
+async fn ready_with(
+    dir: &Path,
+    initial: &'static str,
+    settings: Overrides,
+) -> (SqliteJournal, RunId, Run) {
     let (planner, project, request) = setup(dir).await;
     let db = &planner.journal;
     let repo = &project.repositories[0];
@@ -181,6 +180,12 @@ async fn ready(dir: &Path) -> (SqliteJournal, RunId, Run) {
         .unwrap()
         .projects
         .remove(0);
+    if settings != Overrides::default() {
+        let current = db.settings(project.id).await.unwrap();
+        db.save_settings(project.id, current.revision, Layer::Project, settings)
+            .await
+            .unwrap();
+    }
     let settings = db.settings(project.id).await.unwrap().effective().unwrap();
     let g = planner
         .request(&project, request, Model::SolHigh, settings)
@@ -192,7 +197,7 @@ async fn ready(dir: &Path) -> (SqliteJournal, RunId, Run) {
     db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
         .await
         .unwrap();
-    let original = writer(dir, db, VERSION, true).await;
+    let original = writer(dir, db, initial, true).await;
     (planner.journal, approved.input.run, original)
 }
 
@@ -439,29 +444,46 @@ async fn a_dispute_does_not_defer_or_reopen_a_confirmed_stop() {
 
 #[tokio::test]
 async fn optional_note_survives_a_verified_repair_without_another_attempt() {
-    let dir = tempfile::tempdir().unwrap();
-    let (db, run, _) = ready(dir.path()).await;
-    let mut reviewer = Reviewer::reporting(VERSION);
-    reviewer.cosmetic = true;
-    db.start_review(run, &reviewer).await.unwrap();
-    let review = db.inspect_review(run, &reviewer).await.unwrap();
-    assert_eq!(review.findings.len(), 2);
-    assert_eq!(review.findings[0].key, review.findings[1].key);
-    db.repair_review(run, review.revision).await.unwrap();
-    let spent = db.repair_budget(run).await.unwrap();
-    assert_eq!(spent.cycles, 1);
-    assert_eq!(spent.attempts[&review.findings[0].key], 1);
-    writer(dir.path(), &db, "filter-v1 fixed", true).await;
-    db.close().await;
+    for opted_in in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Overrides::default();
+        if opted_in {
+            settings.flags.insert(Flag::CosmeticFixes, true);
+        }
+        let (db, run, _) = ready_with(dir.path(), "filter-v1\nspacing", settings).await;
+        let mut reviewer = Reviewer::reporting(VERSION);
+        reviewer.cosmetic = true;
+        for (index, next) in ["filter-v1 first\nspacing", "filter-v1 fixed\nspacing"]
+            .into_iter()
+            .enumerate()
+        {
+            db.start_review(run, &reviewer).await.unwrap();
+            let review = db.inspect_review(run, &reviewer).await.unwrap();
+            assert_eq!(review.findings.len(), 2);
+            assert_eq!(review.findings[0].key, review.findings[1].key);
+            db.repair_review(run, review.revision).await.unwrap();
+            let spent = db.repair_budget(run).await.unwrap();
+            assert_eq!(spent.cycles, index as u16 + 1);
+            assert_eq!(spent.attempts[&review.findings[0].key], spent.cycles);
+            writer(dir.path(), &db, next, true).await;
+            reviewer.value = "filter-v1 first";
+        }
+        db.close().await;
 
-    let db = SqliteJournal::open(dir.path()).await.unwrap();
-    reviewer.value = "clean";
-    db.start_review(run, &reviewer).await.unwrap();
-    let result = db.inspect_review(run, &reviewer).await.unwrap();
-    assert!(result.clear());
-    assert!(!result.repairable());
-    assert_eq!(result.findings.len(), 2);
-    assert!(db.repair_budget(run).await.unwrap().attempts.is_empty());
-    assert_eq!(db.repair_budget(run).await.unwrap().cycles, 1);
-    assert_eq!(reviewer.starts.get(), 2);
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        reviewer.value = "clean";
+        db.start_review(run, &reviewer).await.unwrap();
+        let result = db.inspect_review(run, &reviewer).await.unwrap();
+        assert!(result.clear());
+        assert!(!result.repairable());
+        assert_eq!(result.findings.len(), 2);
+        let budget = db.repair_budget(run).await.unwrap();
+        assert_eq!(
+            budget.attempts.get(&result.findings[0].key).copied(),
+            opted_in.then_some(2)
+        );
+        assert_eq!(budget.cycles, 2);
+        assert!(db.budget_inbox(None).await.unwrap().is_empty());
+        assert_eq!(reviewer.starts.get(), 3);
+    }
 }
