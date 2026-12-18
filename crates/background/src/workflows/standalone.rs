@@ -55,11 +55,15 @@ async fn planner(ctx: &Context) -> Result<Planner<SqliteJournal, LocalCli>, plan
 }
 
 pub async fn plan(ctx: &Context, input: NewPlan) -> Result<(), planning::Error> {
+    let permit = ctx
+        .runs
+        .claim(input.request.run)
+        .map_err(|_| planning::Error::Stale)?;
     let planner = planner(ctx).await?;
     let generation = planner
         .request(&input.project, input.request, input.model, input.settings)
         .await?;
-    observe(ctx, planner, generation);
+    observe(ctx, planner, generation, permit);
     Ok(())
 }
 
@@ -68,25 +72,37 @@ pub async fn revise(
     expected: Generation,
     action: Revision,
 ) -> Result<(), planning::Error> {
+    let permit = ctx
+        .runs
+        .claim(expected.input.run)
+        .map_err(|_| planning::Error::Stale)?;
     match action {
         Revision::Edit(change) => {
             review::edit(&ctx.db, &expected, *change).await?;
         }
         Revision::Inspect => {
-            planner(ctx).await?.inspect_exact(&expected).await?;
+            let planner = planner(ctx).await?;
+            let next = planner.inspect_exact(&expected).await?;
+            observe(ctx, planner, next, permit);
         }
         Revision::Resume => {
             let planner = planner(ctx).await?;
             let next = planner.continue_after_answer(&expected).await?;
-            observe(ctx, planner, next);
+            observe(ctx, planner, next, permit);
         }
     }
     Ok(())
 }
 
-fn observe(ctx: &Context, planner: Planner<SqliteJournal, LocalCli>, mut current: Generation) {
+fn observe(
+    ctx: &Context,
+    planner: Planner<SqliteJournal, LocalCli>,
+    mut current: Generation,
+    permit: super::Permit,
+) {
     let owner = ctx.clone();
     ctx.spawn(async move {
+        let _permit = permit;
         while matches!(current.state, State::Running) && !owner.stopping() {
             tokio::time::sleep(INTERVAL).await;
             let Ok(next) = planner.inspect_exact(&current).await else {
@@ -229,4 +245,23 @@ async fn follow(ctx: &Context, engine: Local, mut run: Run) {
         // The workflow checks the expected revision again before each effect.
         let _ = engine.verify_candidate(run.revision).await;
     }
+}
+
+#[tokio::test]
+async fn launch_hands_the_same_plan_to_its_observer_without_an_inspection_gap() {
+    use axiom_engine::ids::RunId;
+    use tokio::sync::oneshot;
+    let owners = super::Owners::default();
+    let run = RunId::new();
+    let permit = owners.claim(run).unwrap();
+    let (release, held) = oneshot::channel();
+    let observer = tokio::spawn(async move {
+        let _permit = permit;
+        held.await.unwrap();
+    });
+    assert!(matches!(owners.claim(run), Err(feature::Error::Busy)));
+    let _other = owners.claim(RunId::new()).unwrap();
+    release.send(()).unwrap();
+    observer.await.unwrap();
+    assert!(owners.claim(run).is_ok());
 }

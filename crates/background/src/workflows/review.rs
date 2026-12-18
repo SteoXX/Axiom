@@ -12,31 +12,7 @@ use axiom_infrastructure::{
     inspection::{Consent, Limits, Stage},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Mutex, time::Duration};
-
-/// Inspection can persist a review receipt. Only the current action for this
-/// run may advance that revision until any authorized repairs finish.
-#[derive(Default)]
-pub(crate) struct Owners {
-    runs: Mutex<BTreeSet<RunId>>,
-}
-
-pub(crate) struct Permit<'a>(&'a Owners, RunId);
-
-impl Owners {
-    pub(crate) fn claim(&self, run: RunId) -> Result<Permit<'_>, Error> {
-        if !self.runs.lock().unwrap().insert(run) {
-            return Err(Error::Busy);
-        }
-        Ok(Permit(self, run))
-    }
-}
-
-impl Drop for Permit<'_> {
-    fn drop(&mut self) {
-        self.0.runs.lock().unwrap().remove(&self.1);
-    }
-}
+use std::time::Duration;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum Action {
@@ -134,7 +110,7 @@ impl Request {
 
 pub(super) async fn run(ctx: &Context, mut request: Request, action: Action) -> Result<(), Error> {
     let Request { run, limits, .. } = request;
-    let _permit = ctx.reviews.claim(run)?;
+    let _permit = ctx.runs.claim(run)?;
     let cli = super::provider().await?;
     let db = &ctx.db;
     if db.review(run).await?.map(|r| r.revision) != request.revision {
@@ -256,7 +232,7 @@ fn re_review_requires_a_new_completed_schedule() {
 
 #[test]
 fn active_review_excludes_only_its_own_run_until_the_owner_exits() {
-    let owners = Owners::default();
+    let owners = super::Owners::default();
     let run = RunId::new();
     let owner = owners.claim(run).unwrap();
     assert!(matches!(owners.claim(run), Err(Error::Busy)));

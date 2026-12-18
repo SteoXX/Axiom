@@ -36,6 +36,9 @@ pub(crate) fn ProjectPage(
     back: EventHandler<()>,
 ) -> Element {
     let loaded = use_resource(move || async move {
+        if page == Page::History {
+            crate::lifecycle::epoch();
+        }
         let db = journal().await?;
         Ok::<_, Error>((db.history(project).await?, db.settings(project).await?))
     });
@@ -103,10 +106,13 @@ const STATUSES: [Status; 4] = [
 fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Element {
     let copy = language.history();
     let mut original = use_signal(|| initial.filter);
-    let mut history = use_signal(|| initial);
+    let mut draft = use_signal(|| initial.filter);
     let mut selected = use_signal(|| None::<RunId>);
     let mut save = use_signal(Save::default);
-    let data = history.read();
+    let data = History {
+        filter: draft(),
+        ..initial
+    };
     let current = data
         .visible()
         .find(|e| Some(e.run) == selected())
@@ -118,7 +124,7 @@ fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Ele
                 label { "{copy.workflow}"
                     select { id: "history-workflow", disabled: busy,
                         onchange: move |e| {
-                            history.write().filter.workflow = option(&WORKFLOWS, &e.value());
+                            draft.write().workflow = option(&WORKFLOWS, &e.value());
                             save.set(Save::default());
                         },
                         option { value: "", selected: data.filter.workflow.is_none(), "{copy.all}" }
@@ -130,7 +136,7 @@ fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Ele
                 label { "{copy.status}"
                     select { id: "history-status", disabled: busy,
                         onchange: move |e| {
-                            history.write().filter.status = option(&STATUSES, &e.value());
+                            draft.write().status = option(&STATUSES, &e.value());
                             save.set(Save::default());
                         },
                         option { value: "", selected: data.filter.status.is_none(), "{copy.all}" }
@@ -142,7 +148,7 @@ fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Ele
             }
             button { id: "history-save", disabled: busy, onclick: move |_| {
                 if save.peek().busy { return; }
-                let filter = history.peek().filter;
+                let filter = *draft.peek();
                 save.write().busy = true;
                 spawn(async move {
                     let result = match crate::lifecycle::submit(Command::Filter(project,original(),filter)).await {
