@@ -1,0 +1,323 @@
+//! One approved local check, with an offline T3 policy fixture. The command
+//! waits on a file so the test can close every client while the check runs.
+use super::*;
+use axiom_background::ScheduleCommand;
+use axiom_engine::{
+    catalog::{Change, Registration, Target},
+    clarification::{Error as ProviderError, ProjectId, ThreadId, TurnId},
+    ids::{RequestId, RunId},
+    linked,
+    planning::{self, *},
+    scheduler::{Control, Provider, State as ScheduleState, TaskState},
+};
+use axiom_infrastructure::SqliteJournal;
+use std::{fs, os::unix::fs::PermissionsExt};
+
+fn cli(dir: &Path) {
+    fs::create_dir(dir.join("userdata")).unwrap();
+    let cli = dir.join("fixture-cli");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+case "$*" in
+  --version) echo 't3 v0.1.16';;
+  --help) printf 'SUBCOMMANDS\n  thread\n';;
+  'thread --help') printf 'SUBCOMMANDS\n  start\n  list\n  send\n  show\n';;
+  'thread '*" --help") printf 't3 thread %s [flags]\nFLAGS\n  --json\n  --project\n' "$2";;
+  'thread list --project 00000000-0000-0000-0000-000000000000 --json') echo '[]';;
+  'policy show') tail -n 1 "$T3CODE_HOME/axiom-worker-policy";;
+  *) echo unexpected >> "$T3CODE_HOME/unexpected"; exit 1;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(dir.join("axiom-worker-policy"),
+        "axiom-single-worker-v2\n1\nNo managed policy on this machine. Every setting belongs to the user. The running server (pid 1, started now) runs without a policy, as installed.\n").unwrap();
+}
+
+struct Plan;
+
+impl PlanningThreads for Plan {
+    async fn preflight(&self, _: &Generation) -> Result<(), ProviderError> {
+        Ok(())
+    }
+    async fn launch(&self, _: &Generation) -> Result<Binding, ProviderError> {
+        Ok(Binding {
+            thread: ThreadId::try_from("mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28".to_owned())
+                .unwrap(),
+            turn: TurnId("turn-1".into()),
+        })
+    }
+    async fn launch_absent(&self, _: &Generation) -> Result<bool, ProviderError> {
+        unreachable!()
+    }
+    async fn inspect(&self, g: &Generation) -> Result<(Binding, Response), ProviderError> {
+        let repo = &g.input.repositories[0];
+        let task = Task {
+            id: "check".to_owned().try_into().unwrap(),
+            title: "Check".into(),
+            objective: "Run the approved check".into(),
+            outputs: vec!["Receipt".into()],
+            dependencies: vec![],
+            project: g.input.project,
+            target: linked::Target::Local,
+            role: Role::Verifier,
+            capabilities: vec![Capability::Read, Capability::Check],
+            scopes: vec![Scope {
+                repository: repo.id,
+                read: vec![".".into()],
+                write: vec![],
+            }],
+            checks: vec![Check {
+                criterion: 1.try_into().unwrap(),
+                repository: repo.id,
+                command: repo.commands[0].clone(),
+            }],
+        };
+        Ok((
+            self.launch(g).await?,
+            Response::Proposed(Proposal::Assessed {
+                rationale: "Single independent check".into(),
+                tasks: vec![task],
+                impacts: Default::default(),
+            }),
+        ))
+    }
+}
+
+async fn approved(dir: &Path) -> (SqliteJournal, Generation) {
+    let repo = dir.join("original checkout");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Axiom",
+                    "-c",
+                    "user.email=axiom@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false"
+                ])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(
+        repo.join("verify.sh"),
+        r#"set -eu
+echo start >> "$T3CODE_HOME/checks"
+for i in $(seq 1 400); do
+  if test -f "$T3CODE_HOME/release"; then exit 0; fi
+  sleep .05
+done
+exit 1
+"#,
+    )
+    .unwrap();
+    git(&["add", "verify.sh"]);
+    git(&["commit", "-qm", "fixture"]);
+    let db = SqliteJournal::open(dir).await.unwrap();
+    let t3 = ProjectId::parse(&RunId::new().to_string()).unwrap();
+    let owner = db
+        .change_catalog(0, Change::Create("Fixture".into(), Some(t3)))
+        .await
+        .unwrap()
+        .projects[0]
+        .id;
+    let project = db
+        .change_catalog(
+            1,
+            Change::Attach(
+                owner,
+                Registration {
+                    target: Target::Local(repo),
+                    base: "main".into(),
+                    checks: vec!["sh verify.sh".into()],
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .projects
+        .remove(0);
+    let settings = db.settings(owner).await.unwrap().effective().unwrap();
+    let planner = Planner {
+        journal: db,
+        threads: Plan,
+    };
+    let request = planning::review::Request {
+        request: RequestId::new(),
+        run: RunId::new(),
+        brief: "Check the repository".into(),
+        criteria: vec!["One check passes".into()],
+        conventions: "Shell".into(),
+        repositories: vec![Scope {
+            repository: project.repositories[0].id,
+            read: vec![".".into()],
+            write: vec![],
+        }],
+        impacts: Default::default(),
+    };
+    let running = planner
+        .request(&project, request, Model::SolHigh, settings)
+        .await
+        .unwrap();
+    let generation = planner.inspect(running.input.run).await.unwrap();
+    assert!(generation.plan().is_some(), "{:?}", generation.state);
+    (planner.journal, generation)
+}
+
+#[tokio::test]
+async fn active_check_survives_all_windows_and_new_clients_cannot_duplicate_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    cli(dir);
+    let (db, g) = approved(dir).await;
+    let run = g.input.run;
+    let mut host = Host::start(dir);
+    let first = connect(dir).await;
+    let initial = first.status().await.unwrap();
+    first
+        .schedule(ScheduleCommand::Enqueue(
+            Box::new(g.clone()),
+            Default::default(),
+        ))
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(10), async {
+        while !dir.join("checks").exists() {
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("check did not start");
+    drop(first);
+    let lease = db.active().await.unwrap().remove(0).lease;
+    let mut contender = Host::start(dir);
+    let reopened = connect(dir).await;
+    contender.stopped().await;
+    assert_eq!(reopened.status().await.unwrap().instance, initial.instance);
+    assert_eq!(
+        db.active().await.unwrap()[0].lease.operation,
+        lease.operation
+    );
+    assert!(
+        reopened
+            .schedule(ScheduleCommand::Enqueue(Box::new(g), Default::default()))
+            .await
+            .is_err()
+    );
+    let pool = Provider::local(1);
+    let current = db.schedule(run, &pool).await.unwrap().unwrap();
+    reopened
+        .schedule(ScheduleCommand::Control(current.clone(), Control::Pause))
+        .await
+        .unwrap();
+    let paused = db.schedule(run, &pool).await.unwrap().unwrap();
+    assert_eq!(paused.state, ScheduleState::Paused);
+    assert!(
+        reopened
+            .schedule(ScheduleCommand::Control(current, Control::Cancel))
+            .await
+            .is_err()
+    );
+    reopened
+        .schedule(ScheduleCommand::Control(paused, Control::Resume))
+        .await
+        .unwrap();
+    drop(reopened);
+    fs::write(dir.join("release"), "").unwrap();
+    timeout(Duration::from_secs(10), async {
+        while !db.active().await.unwrap().is_empty() {
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("check did not finish in background");
+    let last = connect(dir).await;
+    let done = db.schedule(run, &pool).await.unwrap().unwrap();
+    assert_eq!(done.tasks[0].state, TaskState::Succeeded);
+    assert_eq!(done.tasks[0].attempts, 1);
+    assert_eq!(fs::read_to_string(dir.join("checks")).unwrap(), "start\n");
+    assert!(!dir.join("unexpected").exists());
+    last.quit(&last.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
+}
+
+#[tokio::test]
+async fn cancel_preserves_the_active_lease_and_quit_drains_the_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    cli(dir);
+    let (db, g) = approved(dir).await;
+    let run = g.input.run;
+    let mut host = Host::start(dir);
+    let client = connect(dir).await;
+    let paused = client
+        .pause(&client.status().await.unwrap(), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .schedule(ScheduleCommand::Enqueue(
+                Box::new(g.clone()),
+                Default::default()
+            ))
+            .await,
+        Err(axiom_background::Error::Paused)
+    );
+    assert!(
+        db.schedule(run, &Provider::local(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let resumed = client.pause(&paused, false).await.unwrap();
+    client
+        .schedule(ScheduleCommand::Enqueue(Box::new(g), Default::default()))
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(10), async {
+        while !dir.join("checks").exists() {
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("check did not start");
+    let pool = Provider::local(1);
+    let current = db.schedule(run, &pool).await.unwrap().unwrap();
+    client
+        .schedule(ScheduleCommand::Control(current, Control::Cancel))
+        .await
+        .unwrap();
+    let lease = db.active().await.unwrap().remove(0).lease;
+    assert!(lease.cancel_requested);
+    client.quit(&resumed).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(150), client.wait_for_shutdown())
+            .await
+            .is_err()
+    );
+    assert!(host.0.try_wait().unwrap().is_none());
+    fs::write(dir.join("release"), "").unwrap();
+    client.wait_for_shutdown().await.unwrap();
+    host.stopped().await;
+    let cancelled = db.schedule(run, &pool).await.unwrap().unwrap();
+    assert_eq!(cancelled.state, ScheduleState::Cancelled);
+    // Cancelling the run superseded this in-flight check. Its successful
+    // process exit is retained as evidence but cannot grant a task pass.
+    assert_eq!(cancelled.tasks[0].state, TaskState::Failed);
+    assert!(db.active().await.unwrap().is_empty());
+    let record = db.integration(lease.operation).await.unwrap().unwrap();
+    assert_eq!(record.suite.unwrap().evidence[0].exit, Some(0));
+    assert_eq!(fs::read_to_string(dir.join("checks")).unwrap(), "start\n");
+    assert!(!dir.join("unexpected").exists());
+}
