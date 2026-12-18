@@ -328,3 +328,16 @@ The journal fixtures reopen earlier schemas, interrupt a commit or integrated ch
 Use the [native walkthrough and gallery](design/alpha/README.md) to check GTK accessibility, keyboard focus, fork and join layout, 200% scale, reduced motion, language switching, engine reconnection and window reopening with an offline profile. The ignored seed only writes into an explicitly supplied empty fixture directory.
 
 Run `cargo test --locked -p axiom-infrastructure --test decisions` for concurrent answers, expiration, archive and historical elapsed time. Run `cargo test --locked -p axiom-infrastructure --test planning parallel_writers_share_the_committed_contract` to verify that two sibling worktrees and a subsequent retry show only their own operation, files and evidence. The smoke check also switches from graph to list and back, follows a task into Changes and verifies that a read-only proposal cannot acquire execution permissions.
+
+## Agent profiles
+
+Run the following offline checks. The [engine suite](../crates/engine/tests/profiles.rs) tests immutable roles, bindings and nested grant intersections. The [journal cases](../crates/infrastructure/tests/review_tests/profiles.rs) cover races, restart, migration from v18, retained definitions and limits. Provider fixtures exercise exact configuration and receipt matching without login.
+
+```sh
+cargo test --locked -p axiom-engine --test profiles
+cargo test --locked -p axiom-infrastructure --test planning review_tests::profiles
+cargo test --locked -p axiom-providers
+python3 -B scripts/m8/test_qualify_t3.py
+```
+
+The [native smoke](../apps/desktop/src/smoke.js) opens Agents on a synthetic project with no T3 executable. Check all twelve immutable roles, duplicate Developer, reject a zero start timeout, change the network permission and switch languages. Save, assign and confirm the warning before launch. Reset and compare the copy and original. For a keyboard walkthrough use the [alpha fixture](design/alpha/README.md#reproduce) and open Agents with the command menu. Tab to Developer, press Enter, duplicate and inspect the file scope and tool checkboxes. Compare the [English catalog](design/m8/agents-en.png) and [Italian editor](design/m8/tools-it.png). Verify Runs still shows the recorded revision after resetting a copy. Imported runs must report that a snapshot is unavailable.

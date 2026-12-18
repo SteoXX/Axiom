@@ -25,6 +25,14 @@ Display name, icon, purpose, instructions, preferred and fallback models, reason
 
 Project conventions may suggest tools and profiles. They cannot expand user permissions. A delegated child inherits the intersection of parent and project permissions, the same hard ceilings and its remaining budget. Session scopes should include only the relevant artifacts.
 
+### Using project profiles
+
+Open **Agents** in a selected, active project. Choose one of the twelve templates and **Duplicate**, or choose **New** for a custom developer profile. Edit its purpose, instructions and model pairs. Each model choice includes a reasoning level. Use one relative file prefix, skill ID or MCP server ID per line. Keep secrets out of these fields. **Save revision** updates the copy for future runs. **Reset to built-in** restores the original role definition as a new revision. Both preserve the original template and every recorded run.
+
+Assign the saved profile to planning, implementation and fixes, or independent review. The three cards show current assignments. **New request → Agents** previews the selected revisions and restrictions. The planner's explicit model must match a configured preference. **Runs** and **Pipeline** read the original [frozen profiles](adr/020-agent-profiles.md) even after a project edit. The separate local tools retain their original routes. An older run without a snapshot says so.
+
+The timeout bounds receipt of a launch acknowledgement (1–30 seconds). The launch budget covers a role's reservations across a run. Zero forbids a start. Depth is limited by the project and run policy. Scheduled corrections consume the same worker allowance. A custom planning profile requires the dedicated T3 worker policy. Local T3 can store but cannot enforce narrower file and tool permissions, arbitrary skill or MCP bindings, paid routes or linked dispatch. Affected launches are blocked. The provider has no per-file sandbox. The engine still checks the approved task scope before accepting work.
+
 ## Routing
 
 1. Filter by target, available adapters, tool support, context, access, billing consent, capacity and observable quota. A remote assignment must retain the selected linked T3 target.
