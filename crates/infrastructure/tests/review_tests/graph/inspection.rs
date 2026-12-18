@@ -740,3 +740,35 @@ async fn check_promoted_stop(relax: bool, pair: bool) {
     assert_eq!(db.review(run).await.unwrap().unwrap(), result);
     assert_eq!(db.repair_budget(run).await.unwrap(), budget);
 }
+
+#[tokio::test]
+async fn timeline_and_analytics_end_at_the_latest_completed_review() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    let reviewer = Reviewer::reporting("clean");
+    let started = db.start_review(run, &reviewer).await.unwrap().unwrap();
+    let project = started.candidate().input.project;
+    assert!(db.inspect_review(run, &reviewer).await.unwrap().clear());
+
+    // Move only the last review receipt, independently of the scheduler clock.
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE review_events SET recorded_at=datetime(
+        (SELECT created FROM runs WHERE run_id=review_events.run_id), '+1 day')
+        WHERE id IN (SELECT id FROM current_reviews WHERE run_id=?)",
+    )
+    .bind(run.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let report = db.analytics(project).await.unwrap();
+    assert_eq!(report.runs[0].elapsed_secs, Some(86400));
+    assert_eq!(db.durations(project).await.unwrap().get(&run), Some(&86400));
+}

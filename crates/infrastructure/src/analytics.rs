@@ -4,8 +4,7 @@ use crate::SqliteJournal;
 use axiom_engine::{
     analytics::{ActiveTime, Error, Method, Provider, Report, Run, Usage, Work},
     clarification::ProjectId,
-    history::Status,
-    ids::RunId,
+    ids::{RequestId, RunId},
 };
 
 fn storage<T>(_: T) -> Error {
@@ -15,6 +14,7 @@ fn storage<T>(_: T) -> Error {
 impl SqliteJournal {
     pub async fn save_active_time(
         &self,
+        command: RequestId,
         project: ProjectId,
         run: RunId,
         work: Work,
@@ -53,10 +53,20 @@ impl SqliteJournal {
         let [key] = keys.as_slice() else {
             return Err(Error::Missing);
         };
-        let result=sqlx::query(
-            "INSERT INTO active_time(run_id,revision,seconds,method)
-             SELECT ?1,?2,?3,?4 WHERE ?2=1+(SELECT coalesce(max(revision),0) FROM active_time WHERE run_id=?1)"
-        ).bind(key).bind(revision).bind(seconds).bind(method).execute(&mut *tx).await.map_err(storage)?;
+        let result = sqlx::query(
+            "INSERT INTO active_time(run_id,revision,seconds,method,command_id)
+             SELECT ?1,?2,?3,?4,?5 WHERE ?2=1+(
+                 SELECT coalesce(max(revision),0) FROM active_time WHERE run_id=?1)
+             ON CONFLICT(command_id) DO NOTHING",
+        )
+        .bind(key)
+        .bind(revision)
+        .bind(seconds)
+        .bind(method)
+        .bind(command.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
         }
@@ -80,30 +90,18 @@ impl SqliteJournal {
             Option<String>,
         );
         let mut tx = self.pool.begin().await.map_err(storage)?;
-        let rows:Vec<Row>=sqlx::query_as(
-            "SELECT substr(r.run_id,-36),json_quote(json_extract(q.intent,'$.workflow')),
-                CASE WHEN EXISTS(SELECT 1 FROM active_reviews WHERE run_id=r.run_id)
-                        OR EXISTS(SELECT 1 FROM active_publications WHERE run_id=r.run_id)
-                     THEN json_quote('Active') ELSE coalesce(s.status,p.status) END,
-                unixepoch('now')-unixepoch(r.created),
-                unixepoch(CASE json_extract(q.intent,'$.workflow')
-                    WHEN 'Planning' THEN (SELECT max(recorded_at) FROM (
-                        SELECT recorded_at FROM planning WHERE run_id=substr(r.run_id,-36) AND sequence=p.revision
-                        UNION ALL SELECT s.recorded_at
-                        UNION ALL SELECT recorded_at FROM current_reviews WHERE run_id=r.run_id
-                        UNION ALL SELECT recorded_at FROM current_publications WHERE run_id=r.run_id
-                        UNION ALL SELECT a.recorded_at FROM budget_answers a JOIN budget_decisions d ON d.id=a.decision WHERE d.run_id=r.run_id
-                    ))
-                    WHEN 'Implementation' THEN (SELECT recorded_at FROM features WHERE revision=p.revision AND json_extract(state,'$.id')=substr(r.run_id,-36))
-                    WHEN 'Clarification' THEN (SELECT recorded_at FROM clarifications WHERE revision=p.revision AND json_extract(state,'$.id')=substr(r.run_id,-36))
-                END)-unixepoch(r.created),
-                coalesce(t.revision,0), t.seconds, t.method
-             FROM runs r JOIN requests q USING(request_id) JOIN progress p USING(run_id)
-             LEFT JOIN current_schedules s USING(run_id)
-             LEFT JOIN active_time t ON t.run_id=r.run_id AND t.revision=(SELECT max(revision) FROM active_time WHERE run_id=r.run_id)
-             WHERE q.project_id=? AND p.revision=(SELECT max(revision) FROM progress WHERE run_id=r.run_id)
-             ORDER BY r.created DESC,r.rowid DESC"
-        ).bind(project.to_string()).fetch_all(&mut *tx).await.map_err(storage)?;
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT substr(r.run_id,-36), r.workflow, r.status, r.live_seconds, r.last_seconds,
+                    coalesce(t.revision,0), t.seconds, t.method
+             FROM run_durations r
+             LEFT JOIN active_time t ON t.run_id=r.run_id AND t.revision=(
+                 SELECT max(revision) FROM active_time WHERE run_id=r.run_id)
+             WHERE r.project_id=? ORDER BY r.created DESC,r.ordinal DESC",
+        )
+        .bind(project.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(storage)?;
         let rows_count = rows.len();
         let mut report = Report::default();
         for (id, workflow, status, now, last, revision, seconds, method) in rows {
@@ -120,8 +118,7 @@ impl SqliteJournal {
                 (None, None) => None,
                 _ => return Err(Error::Storage),
             };
-            let elapsed_secs = if status == Status::Active { now } else { last }
-                .and_then(|n| u64::try_from(n).ok());
+            let elapsed_secs = crate::timeline::elapsed_secs(status, now, last);
             let run = Run {
                 run: RunId::parse(&id).map_err(storage)?,
                 workflow: serde_json::from_str(&workflow).map_err(storage)?,

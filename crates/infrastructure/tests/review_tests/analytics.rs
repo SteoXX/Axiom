@@ -24,12 +24,18 @@ async fn stale_time_edits_cannot_cross_projects_or_overwrite_missing_and_zero() 
     let measured = work(0, Method::Measured);
     let estimated = work(135, Method::Estimated);
     assert_eq!(
-        db.save_active_time(other.id, run, measured).await,
+        db.save_active_time(RequestId::new(), other.id, run, measured)
+            .await,
         Err(AnalyticsError::Missing)
     );
     assert_eq!(
-        db.save_active_time(a.id, run, work(u64::MAX, Method::Estimated))
-            .await,
+        db.save_active_time(
+            RequestId::new(),
+            a.id,
+            run,
+            work(u64::MAX, Method::Estimated)
+        )
+        .await,
         Err(AnalyticsError::Invalid)
     );
     assert!(reader.analytics(other.id).await.unwrap().runs.is_empty());
@@ -42,18 +48,24 @@ async fn stale_time_edits_cannot_cross_projects_or_overwrite_missing_and_zero() 
             .active_missing,
         1
     );
-    let saved = db.save_active_time(a.id, run, measured).await.unwrap();
+    let original = RequestId::new();
+    let saved = db
+        .save_active_time(original, a.id, run, measured)
+        .await
+        .unwrap();
     assert_eq!(saved.revision, 1);
     assert_eq!(
         reader.analytics(a.id).await.unwrap().totals().measured_secs,
         Some(0)
     );
     assert_eq!(
-        db.save_active_time(a.id, run, estimated).await,
+        db.save_active_time(RequestId::new(), a.id, run, estimated)
+            .await,
         Err(AnalyticsError::Stale)
     );
     let saved = db
         .save_active_time(
+            RequestId::new(),
             a.id,
             run,
             Work {
@@ -64,12 +76,36 @@ async fn stale_time_edits_cannot_cross_projects_or_overwrite_missing_and_zero() 
         .await
         .unwrap();
     assert_eq!(saved.revision, 2);
-    assert!(reader.save_active_time(a.id, run, saved).await.is_err());
+    // Retrying the first command with a fresh revision cannot append it again.
+    assert_eq!(
+        db.save_active_time(original, a.id, run, saved).await,
+        Err(AnalyticsError::Stale)
+    );
+    let mut audit = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(dir.path().join("clarifications.sqlite3"))
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let row: (i64, i64, i64) = sqlx::query_as(
+        "SELECT revision, format_version, unixepoch(recorded_at) FROM active_time WHERE command_id=?"
+    ).bind(original.to_string()).fetch_one(&mut audit).await.unwrap();
+    assert_eq!((row.0, row.1), (1, 1));
+    assert!(row.2 > 0);
+    audit.close().await.unwrap();
+    assert!(
+        reader
+            .save_active_time(RequestId::new(), a.id, run, saved)
+            .await
+            .is_err()
+    );
     let totals = reader.analytics(a.id).await.unwrap().totals();
     assert_eq!(totals.measured_secs, None);
     assert_eq!(totals.estimated_secs, Some(135));
     assert_eq!(totals.active_missing, 0);
     db.save_active_time(
+        RequestId::new(),
         a.id,
         run,
         Work {
@@ -168,7 +204,7 @@ async fn v20_upgrade_preserves_run_and_does_not_infer_human_time_from_wall_time(
     )
     .await
     .unwrap();
-    sqlx::raw_sql("DROP TABLE active_time; PRAGMA user_version=20;")
+    sqlx::raw_sql("DROP VIEW run_durations; DROP TABLE active_time; PRAGMA user_version=20;")
         .execute(&mut conn)
         .await
         .unwrap();

@@ -176,7 +176,7 @@ async fn provider() -> Result<LocalCli, clarification::Error> {
     recovery::local().await
 }
 
-pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
+pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Reply {
     let db = &ctx.db;
     match command {
         Command::Discover => Reply::Discovery(
@@ -206,7 +206,7 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
             Reply::Filter(db.save_filter(project, expected, filter).await)
         }
         Command::ActiveTime(project, run, work) => {
-            Reply::ActiveTime(db.save_active_time(project, run, work).await)
+            Reply::ActiveTime(db.save_active_time(request, project, run, work).await)
         }
         Command::Routing(project, policy) => {
             Reply::Routing(Box::new(db.save_routing(project, *policy).await))
