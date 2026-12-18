@@ -111,6 +111,7 @@ fn Item(language: Language, notice: Notice, open_run: EventHandler<RunTarget>) -
     let mut feedback = use_signal(|| None);
     let target = notice.target;
     let run = target.run();
+    let task = notice.task.clone();
     let open = match target {
         Target::Worker(..)
         | Target::Review(..)
@@ -140,6 +141,9 @@ fn Item(language: Language, notice: Notice, open_run: EventHandler<RunTarget>) -
             div { class: "inbox-heading",
                 strong { "{title}" }
                 code { "{run}" }
+            }
+            if let Some(task) = task {
+                code { "{language.inbox().task} · {task}" }
             }
             if notice.cancel_requested {
                 p { "{cancel}" }

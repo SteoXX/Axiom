@@ -13,25 +13,15 @@ use axiom_engine::{
 };
 use axiom_infrastructure::{
     Git, Github, SqliteJournal, integration,
-    recovery::{Cause, Notice, Pending, Target},
+    recovery::{Cause, Notice, Pending, Target, verify_candidate_base},
     worker::{self, Step},
 };
 use axiom_providers::{LocalCli, T3};
 
 pub async fn startup(ctx: &Context) -> Result<(), Error> {
     let pending = ctx.db.pending_recovery().await?;
-    let old = ctx.db.recovery_inbox(None).await?;
-    let targets = pending
-        .iter()
-        .map(Pending::target)
-        .collect::<Result<Vec<_>, _>>()?;
     if ctx.stopping() {
         return Ok(());
-    }
-    for notice in old {
-        if notice.cause != Cause::CheckoutChanged && !targets.contains(&notice.target) {
-            ctx.db.clear_recovery_notice(notice.target).await?;
-        }
     }
     let provider = if pending.iter().any(needs_provider) {
         local().await
@@ -159,14 +149,7 @@ async fn observe(
             }
         }
         Pending::Implementation(run) => inspect_feature(db, run, provider).await?,
-        Pending::Draft(run) => match delivery::recover_receipt(db, &Github, run.revision).await {
-            Ok(restored) => restored
-                .delivery
-                .is_some_and(|d| d.pending())
-                .then_some(Cause::DeliveryReady),
-            Err(feature::Error::Storage) => return Err(Error::Storage),
-            Err(_) => Some(Cause::UnconfirmedDelivery),
-        },
+        Pending::Draft(run) => inspect_draft(db, run).await?,
         Pending::Worker(launch) => {
             return if launch.task.target != axiom_engine::linked::Target::Local {
                 save_worker(db, launch, Some(Cause::LinkedTarget)).await
@@ -215,6 +198,29 @@ async fn observe(
             .await
     } else {
         db.clear_recovery_notice(operation.target()?).await
+    }
+}
+
+async fn inspect_draft(
+    db: &SqliteJournal,
+    original: &feature::Run,
+) -> Result<Option<Cause>, Error> {
+    // Local candidate revalidation may advance the same feature revision.
+    // Read back only if the saved delivery itself is still identical.
+    let current = feature::Journal::current(db)
+        .await
+        .map_err(|_| Error::Storage)?;
+    let Some(run) = current.filter(|r| r.id == original.id && r.delivery == original.delivery)
+    else {
+        return Ok(None);
+    };
+    match delivery::recover_receipt(db, &Github, run.revision).await {
+        Ok(restored) => Ok(restored
+            .delivery
+            .is_some_and(|d| d.pending())
+            .then_some(Cause::DeliveryReady)),
+        Err(feature::Error::Storage) => Err(Error::Storage),
+        Err(_) => Ok(Some(Cause::UnconfirmedDelivery)),
     }
 }
 
@@ -296,6 +302,15 @@ async fn inspect_feature(
     }
     if agent_running(observed) || observed.implementation.is_none() {
         return Ok(None);
+    }
+    if observed.completed()
+        && observed
+            .implementation
+            .as_ref()
+            .is_some_and(|work| work.stage == Stage::Worker)
+        && let Some(problem) = feature_result(verify_candidate_base(observed).await)?
+    {
+        return Ok(Some(problem));
     }
     let result = inspect_local_exact(db, &Git, observed).await;
     if let Some(cause) = feature_result(result.as_ref().map(drop).map_err(|error| *error))? {

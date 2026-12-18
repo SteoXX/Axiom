@@ -1,10 +1,10 @@
 //! Receipt recovery reads existing workflow owners. The Inbox persists only
 //! typed diagnostics, independent of the journals that authorize effects.
-use crate::{SqliteJournal, history, inspection::Review};
+use crate::{Git, SqliteJournal, git, history, inspection::Review};
 use axiom_engine::{
     clarification::{self, ProjectId},
     delivery::publication::Publication,
-    feature::{self, AgentStatus},
+    feature::{self, AgentStatus, Worktrees},
     ids::{OperationId, PlanId, RepositoryId, RunId},
     implementation::Stage,
     planning::{Generation, TaskId},
@@ -161,6 +161,14 @@ fn feature_pending(run: &feature::Run) -> bool {
         })
 }
 
+pub async fn verify_candidate_base(run: &feature::Run) -> Result<(), feature::Error> {
+    Git.verify(run).await?;
+    if git::head(&run.path).await? != run.base {
+        return Err(feature::Error::InvalidCandidate);
+    }
+    Ok(())
+}
+
 impl SqliteJournal {
     pub async fn pending_recovery(&self) -> Result<Vec<Pending>, Error> {
         let mut pending = Vec::new();
@@ -259,7 +267,7 @@ impl SqliteJournal {
 
     pub async fn recovery_inbox(&self, project: Option<ProjectId>) -> Result<Vec<Notice>, Error> {
         let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT state FROM recovery_notices
+            "SELECT state FROM visible_recovery_notices
              WHERE ?1 IS NULL OR project_id=?1 ORDER BY target",
         )
         .bind(project.map(|id| id.to_string()))

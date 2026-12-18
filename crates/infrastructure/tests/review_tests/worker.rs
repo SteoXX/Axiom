@@ -76,6 +76,7 @@ struct Threads {
     status: Cell<AgentStatus>,
     lose_receipt: bool,
     launches: Cell<usize>,
+    lookups: Cell<usize>,
     qualification_error: Option<ProviderError>,
     preflight_error: Option<ProviderError>,
     lookup_error: Cell<Option<ProviderError>>,
@@ -90,6 +91,7 @@ impl Default for Threads {
             status: Cell::new(AgentStatus::Running),
             lose_receipt: false,
             launches: Cell::new(0),
+            lookups: Cell::new(0),
             qualification_error: None,
             preflight_error: None,
             lookup_error: Cell::new(None),
@@ -147,6 +149,7 @@ impl FeatureThreads for &Threads {
     }
 
     async fn find(&self, run: &Run) -> Result<Option<feature::Binding>, ProviderError> {
+        self.lookups.set(self.lookups.get() + 1);
         assert_eq!(self.path.borrow().as_ref(), Some(&run.path));
         if let Some(error) = self.lookup_error.get() {
             return Err(error);
@@ -346,9 +349,11 @@ async fn check_restored_scopes(change: ScopeChange) {
         panic!("lost active lease")
     };
     assert_eq!(lease.invalid_scope, !matches!(change, ScopeChange::Legacy));
-    let inspected = drive(&db, &held, &threads, Step::Inspect).await;
+    let lookups = threads.lookups.get();
+    let inspected = drive(&db, &held, &threads, Step::Recover).await;
     if !matches!(change, ScopeChange::Legacy) {
         assert_eq!(inspected, Err(feature::Error::Stale));
+        assert_eq!(threads.lookups.get(), lookups);
         assert!(db.reserve(&provider()).await.unwrap().is_none());
     } else {
         assert_eq!(inspected, Ok(Observation::Running));
@@ -525,6 +530,8 @@ async fn restart_inspects_the_original_turn_even_if_its_worktree_is_missing() {
 
 #[tokio::test]
 async fn restart_confirms_the_original_commit_without_running_the_next_check() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
     let dir = tempfile::tempdir().unwrap();
     let (db, launch, root) = admitted(dir.path()).await;
     let threads = Threads::default();

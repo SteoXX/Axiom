@@ -1,6 +1,6 @@
 use axiom_engine::{
     catalog::Change,
-    clarification::{Journal, Phase, Profile, ProjectId, Run, ThreadId, TurnId},
+    clarification::{Error, Journal, Phase, Profile, ProjectId, Run, ThreadId, TurnId},
     ids::RunId,
 };
 use axiom_infrastructure::{
@@ -8,6 +8,19 @@ use axiom_infrastructure::{
     recovery::{Cause, Pending, Target},
 };
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+#[test]
+fn provider_failures_keep_distinct_recovery_guidance() {
+    for (error, cause) in [
+        (Error::Unavailable, Cause::ProviderUnavailable),
+        (Error::Timeout, Cause::Timeout),
+        (Error::Quota, Cause::Quota),
+        (Error::Limit, Cause::Capacity),
+        (Error::Uncertain, Cause::OriginalSession),
+    ] {
+        assert_eq!(Cause::from(error), cause);
+    }
+}
 
 #[tokio::test]
 async fn v17_profile_keeps_original_turn_and_engine_pause_with_stable_notices() {
@@ -43,10 +56,12 @@ async fn v17_profile_keeps_original_turn_and_engine_pause_with_stable_notices() 
     )
     .await
     .unwrap();
-    sqlx::raw_sql("DROP TABLE recovery_notices; PRAGMA user_version=17")
-        .execute(&mut previous)
-        .await
-        .unwrap();
+    sqlx::raw_sql(
+        "DROP VIEW visible_recovery_notices; DROP TABLE recovery_notices; PRAGMA user_version=17",
+    )
+    .execute(&mut previous)
+    .await
+    .unwrap();
     let before: String = sqlx::query_scalar("SELECT state FROM clarifications")
         .fetch_one(&mut previous)
         .await
@@ -84,5 +99,16 @@ async fn v17_profile_keeps_original_turn_and_engine_pause_with_stable_notices() 
     assert_eq!(reader.recovery_inbox(None).await.unwrap(), [notice.clone()]);
     assert_eq!(reader.recovery_inbox(Some(owner)).await.unwrap(), [notice]);
     assert!(reader.recovery_inbox(Some(t3)).await.unwrap().is_empty());
-    assert_eq!(reader.current().await.unwrap(), Some(run));
+    assert_eq!(reader.current().await.unwrap(), Some(run.clone()));
+    let writer = SqliteJournal::open(dir.path()).await.unwrap();
+    writer
+        .append(&Run {
+            revision: run.revision + 1,
+            second: Some(TurnId("original-answer".into())),
+            phase: Phase::Completed,
+            ..run
+        })
+        .await
+        .unwrap();
+    assert!(reader.recovery_inbox(None).await.unwrap().is_empty());
 }

@@ -526,7 +526,7 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[tokio::test]
@@ -556,7 +556,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 18")
+        sqlx::query("PRAGMA user_version = 2147483647")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -568,6 +568,6 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, i64::from(i32::MAX));
     }
 }

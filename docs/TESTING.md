@@ -300,3 +300,18 @@ Run `cargo test --locked -p axiom-background` and `cargo test --locked -p axiom-
 For manual checks, use an absolute private `AXIOM_DATA_DIR` and an absolute, absent `AXIOM_T3_PATH`. Open the desktop twice. Change **Pause all starts** in one window and check the other reflects it. Minimize to keep the UI connected. Close a window to detach while coordination continues. Neither action cancels a run. Reopen the same profile to reconnect. An individual pause blocks future grants for that run. Cancel withdraws queued work and records the request against active leases. Only a confirmed terminal observation can settle a potentially active provider session.
 
 **Stop engine** persists a global pause, stops admission and drains accepted work. The window stays available for inspection. **Quit Axiom** also closes the initiating window after shutdown. Other windows show a disconnected engine. An interrupted or unconfirmed stop needs inspection. Restart with **Start or reconnect** or open the application again, then resume explicitly. To stop the selected profile without a window, invoke `axiom-desktop --quit-engine` with that profile's environment. No startup service or tray is required. Power loss interrupts local steps and cannot stop a turn already owned by an external provider.
+
+## Interruption recovery
+
+Run the engine and journal tests on an isolated profile. All provider replies and GitHub actions in these tests are synthetic.
+
+```sh
+cargo test --locked -p axiom-background --test reattach --test process
+cargo test --locked -p axiom-infrastructure --test recovery --test clarification --test feature
+cargo test --locked -p axiom-infrastructure --test planning restart_
+cargo test --locked -p axiom-infrastructure --test planning publication
+```
+
+The Unix process fixture kills the background engine after T3 records a start and before Axiom receives its receipt. It delays the original lookup and checks that new admission waits. After reconnect, temporary outage and duplicate matching threads keep the same operation in the Inbox. A matching original reply settles it. The fixture verifies a single start.
+
+The journal fixtures reopen earlier schemas, interrupt a commit or integrated check between writes, move a worker checkout, cancel a task through an outage and drop replies to push, pull request creation and merge. They compare the original operation, exact candidate and review budget. A foreign branch or PR head cannot settle an intent. The standalone draft fixture confirms a push without starting a PR from recovery. Live T3, live GitHub and an operating system reboot require separate qualification.

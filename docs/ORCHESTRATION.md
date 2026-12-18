@@ -95,6 +95,8 @@ Pause stops new work. Cancel requests termination of active sessions where suppo
 
 Closing the UI does not stop the M7 local engine. A powered-off coordinating computer cannot advance Axiom steps. See [linked execution](adr/002-t3-only-remote.md).
 
+On engine startup, [reconciliation](adr/019-interruption-recovery.md) first reads the saved sessions, owned Git refs, candidates and pending deliveries. Previously authorized scheduling resumes after that pass. The Inbox shows the operation that needs attention and offers **Check original status**. This action reads the original receipt and cannot submit the effect again. A linked session remains a T3-only target. Timeouts, unavailable routes, explicit quota reports and requested cancellations retain their separate meaning while the engine waits for proof of the outcome.
+
 ## Approved plan admission
 
 [Issue #16](https://github.com/SteoXX/Axiom/issues/16) uses [ADR 013](adr/013-schedule.md). Enqueue accepts only a current catalog-bound M4 plan with automatic or explicit approval. Confirmation of execution is separate. A model cannot supply provider controls, slots or resource grants. A task may declare exclusive resource names through the trusted requirements map. Use the same name for users of the same port, database, output directory or verification environment, including across projects.
