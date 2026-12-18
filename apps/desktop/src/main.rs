@@ -13,6 +13,7 @@ mod pipeline;
 mod plan_graph;
 mod planning;
 mod projection;
+mod recovery;
 mod workspace;
 
 use std::env::{self, consts};

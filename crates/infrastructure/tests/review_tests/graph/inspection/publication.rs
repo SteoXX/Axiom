@@ -294,7 +294,22 @@ async fn lost_receipts_reconcile_once_per_effect_and_preserve_partial_delivery()
             .unwrap();
         assert_eq!(unknown.state, State::Pending(effect));
         assert_eq!(unknown.operation, pending.operation);
-        delayed.remote.replace(delayed.delayed.take().unwrap());
+        let expected = delayed.delayed.take().unwrap();
+        let mut changed = expected.clone();
+        let unexpected_head = second.head.clone();
+        if let Some(pull) = &mut changed.pull {
+            pull.head = unexpected_head;
+        } else {
+            changed.branch = Some(unexpected_head);
+        }
+        delayed.remote.replace(changed);
+        let ambiguous = db
+            .refresh_publication(run, first.repository, RequestId::new(), revision, &delayed)
+            .await
+            .unwrap();
+        assert_eq!(ambiguous, pending);
+        assert_eq!(delayed.effects.borrow().len(), index + 1);
+        delayed.remote.replace(expected);
         let observed = db
             .refresh_publication(run, first.repository, RequestId::new(), revision, &delayed)
             .await

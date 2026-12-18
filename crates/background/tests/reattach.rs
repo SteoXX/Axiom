@@ -3,15 +3,19 @@
 #![cfg(unix)]
 use axiom_background::{
     Client, Error,
-    workflows::{Clarify, Command, Implementation, Reply},
+    workflows::{Clarify, Command, Implementation, Reply, Revision},
 };
 use axiom_engine::{
     catalog::Change,
-    clarification::{Journal, Phase, ProjectId},
+    clarification::{self, Journal, Phase, ProjectId, ThreadId, TurnId},
     feature,
+    ids::RunId,
     implementation::{Request, Stage},
 };
-use axiom_infrastructure::SqliteJournal;
+use axiom_infrastructure::{
+    SqliteJournal,
+    recovery::{Cause, Target},
+};
 use std::{
     fs, os::unix::fs::PermissionsExt, path::Path, process::Command as Process, time::Duration,
 };
@@ -299,7 +303,16 @@ async fn pause_and_cancel_reach_the_owner_while_a_launch_is_unresolved() {
     assert!(cancelled.cancelled);
     assert_eq!(cancelled.id, run.id);
     assert_eq!(cancelled.phase, run.phase);
+    assert!(cancelled.binding.is_none());
     assert!(!cancelled.permits_replacement());
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].target,
+        Target::Implementation(run.id.try_into().unwrap())
+    );
+    assert_eq!(notices[0].cause, Cause::CancelRequested);
+    assert!(notices[0].cancel_requested);
     fs::write(path.join("release"), "").unwrap();
     assert_eq!(launch.await.unwrap(), Err(feature::Error::Stale));
     assert_eq!(
@@ -307,5 +320,432 @@ async fn pause_and_cancel_reach_the_owner_while_a_launch_is_unresolved() {
         Some(cancelled)
     );
     other.quit(&paused).await.unwrap();
+    assert!(engine.0.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn late_running_receipt_cannot_erase_a_newer_cancellation() {
+    let dir = profile();
+    let path = dir.path();
+    let start = start_request(path);
+    fs::write(path.join("release"), "").unwrap();
+    fs::write(path.join("running-inspection"), "").unwrap();
+    let mut first = Host(server(path).spawn().unwrap());
+    let client = connect(path).await;
+    let original = implement(&client, 0, start).await.unwrap().unwrap();
+    assert_eq!(
+        original.binding.as_ref().unwrap().status,
+        feature::AgentStatus::Running
+    );
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+
+    // Hold the original Running receipt while a second window cancels it.
+    fs::write(path.join("hold-inspection"), "").unwrap();
+    let mut second = Host(server(path).spawn().unwrap());
+    wait_for(path.join("inspecting")).await;
+    let other = Client::attach(path).await.unwrap();
+    assert!(other.status().await.unwrap().reconciling);
+    let cancelled = implement(&other, original.revision, Implementation::Cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(cancelled.cancelled);
+    let db = SqliteJournal::open_read_only(path).await.unwrap();
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].cause, Cause::CancelRequested);
+    fs::remove_file(path.join("hold-inspection")).unwrap();
+    let ready = connect(path).await;
+    assert_eq!(db.recovery_inbox(None).await.unwrap(), notices);
+    assert_eq!(
+        feature::Journal::current(&db).await.unwrap(),
+        Some(cancelled.clone())
+    );
+
+    // Only the original terminal observation can retire this guidance.
+    fs::remove_file(path.join("running-inspection")).unwrap();
+    let done = implement(&ready, cancelled.revision, Implementation::Inspect)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(done.cancelled);
+    assert_eq!(
+        done.binding.unwrap().status,
+        feature::AgentStatus::Completed
+    );
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(path.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    ready.quit(&ready.status().await.unwrap()).await.unwrap();
+    assert!(second.0.wait().unwrap().success());
+}
+
+fn launch_engine(path: &Path) -> Host {
+    Host(
+        server(path)
+            .env("T3CODE_HOME", path.join("absent"))
+            .spawn()
+            .unwrap(),
+    )
+}
+
+fn confidence(path: &Path, run: RunId) -> Option<bool> {
+    let output = Process::new(path.join("fixture"))
+        .args(["fixture-confidence", &run.to_string()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    match String::from_utf8(output.stdout).unwrap().trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        "unknown" => None,
+        other => panic!("unexpected observation: {other}"),
+    }
+}
+
+#[tokio::test]
+async fn discovery_failure_invalidates_only_confirmed_original_turns() {
+    use axiom_engine::{planning, planning::Generation};
+
+    let dir = profile();
+    let path = dir.path();
+    let mut engine = launch_engine(path);
+    let client = connect(path).await;
+    let project = create_project(&client).await;
+    let db = SqliteJournal::open(path).await.unwrap();
+    let observed: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("clarification-0.1.16.json")).unwrap()).unwrap();
+    let thread: ThreadId = serde_json::from_value(observed["thread"]["threadId"].clone()).unwrap();
+    let turn: TurnId = serde_json::from_value(observed["thread"]["latestRunId"].clone()).unwrap();
+    let id = RunId::new();
+    let run = clarification::Run {
+        id: id.to_string().parse().unwrap(),
+        profile: clarification::Profile::LocalCodex,
+        revision: 1,
+        project,
+        thread: Some(thread),
+        first: Some(turn.clone()),
+        answer_key: None,
+        second: None,
+        phase: Phase::Asking,
+    };
+    db.append(&run).await.unwrap();
+    fs::write(path.join("starts"), format!("Axiom {id}\n")).unwrap();
+    fs::write(path.join("deny-discovery"), "").unwrap();
+    let inspect = || Command::Clarify(run.revision, Clarify::Inspect);
+    assert!(matches!(
+        client.workflow(inspect()).await,
+        Ok(Reply::Clarification(result)) if *result == Err(clarification::Error::Denied)
+    ));
+    assert_eq!(confidence(path, id), Some(false));
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(run.clone()));
+    assert!(
+        db.catalog()
+            .await
+            .unwrap()
+            .active
+            .iter()
+            .any(|entry| entry.run == id)
+    );
+
+    fs::remove_file(path.join("deny-discovery")).unwrap();
+    fs::write(path.join("hold-inspection"), "").unwrap();
+    fs::write(path.join("running-inspection"), "").unwrap();
+    let command = inspect();
+    let inspector = client.clone();
+    let observation = tokio::spawn(async move { inspector.workflow(command).await });
+    wait_for(path.join("inspecting")).await;
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), client.workflow(inspect())).await.unwrap(),
+        Ok(Reply::Clarification(result)) if *result == Err(clarification::Error::Stale)
+    ));
+    fs::remove_file(path.join("hold-inspection")).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while confidence(path, id) != Some(true) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(run));
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    fs::remove_file(path.join("running-inspection")).unwrap();
+    assert!(matches!(
+        observation.await.unwrap(),
+        Ok(Reply::Clarification(result)) if result.as_ref().as_ref().is_ok_and(
+            |state| state.as_ref().is_some_and(|(run, _)| run.phase == Phase::Waiting)
+        )
+    ));
+
+    let plan = Generation {
+        id: planning::PlanId::new(),
+        revision: planning::Revision::FIRST,
+        sequence: 1,
+        input: serde_json::from_str(include_str!(
+            "../../infrastructure/examples/planning/simple.json"
+        ))
+        .unwrap(),
+        t3_project: project,
+        model: planning::Model::SolMedium,
+        protocol: planning::Protocol::V2,
+        workspace: None,
+        binding: Some(planning::Binding {
+            thread,
+            turn: turn.clone(),
+        }),
+        state: planning::State::Running,
+    };
+    planning::Journal::append(&db, &plan).await.unwrap();
+    let worker_id = RunId::new();
+    let worker = feature::Run {
+        id: worker_id.to_string().parse().unwrap(),
+        profile: clarification::Profile::LocalCodex,
+        revision: 1,
+        repository: path.to_owned(),
+        base: "a".repeat(40),
+        branch: format!("axiom/{worker_id}"),
+        path: path.join("original-worktree"),
+        phase: feature::Phase::Bound,
+        cancelled: false,
+        project: Some(project),
+        binding: Some(feature::Binding {
+            project,
+            thread,
+            turn,
+            status: feature::AgentStatus::Running,
+        }),
+        implementation: None,
+        delivery: None,
+    };
+    feature::Journal::append(&db, &worker).await.unwrap();
+    fs::write(path.join("deny-discovery"), "").unwrap();
+    assert!(matches!(
+        client
+            .workflow(Command::Revise(Box::new(plan.clone()), Revision::Inspect))
+            .await,
+        Ok(Reply::Plan(Err(planning::Error::Provider(
+            clarification::Error::Denied
+        ))))
+    ));
+    assert_eq!(
+        implement(&client, worker.revision, Implementation::Inspect).await,
+        Ok(Some(worker.clone()))
+    );
+    assert_eq!(confidence(path, plan.input.run), Some(false));
+    assert_eq!(confidence(path, worker_id), Some(false));
+    assert_eq!(
+        planning::Journal::generation(&db, plan.input.run)
+            .await
+            .unwrap(),
+        Some(plan)
+    );
+    assert_eq!(feature::Journal::current(&db).await.unwrap(), Some(worker));
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    assert!(engine.0.wait().unwrap().success());
+}
+
+async fn create_project(client: &Client) -> ProjectId {
+    let project = ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap();
+    assert!(matches!(
+        client
+            .workflow(Command::Catalog(
+                0,
+                Change::Create("Test".into(), Some(project)),
+            ))
+            .await,
+        Ok(Reply::Catalog(Ok(())))
+    ));
+    project
+}
+
+#[tokio::test]
+async fn engine_crash_rechecks_the_original_receipt_before_admission() {
+    let dir = profile();
+    let path = dir.path();
+    let mut engine = launch_engine(path);
+    let client = connect(path).await;
+    let instance = client.status().await.unwrap().instance;
+    let project = create_project(&client).await;
+    let db = SqliteJournal::open_read_only(path).await.unwrap();
+    let launch = move || Command::Clarify(0, Clarify::Start(project, "Choose a date".into()));
+    let command = launch();
+    let window = tokio::spawn(async move { client.workflow(command).await });
+    wait_for(path.join("starts")).await;
+    let original = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(original.phase, Phase::Launching);
+    assert!(original.thread.is_none());
+    engine.0.kill().unwrap();
+    engine.0.wait().unwrap();
+    assert!(window.await.unwrap().is_err());
+    // Let the synthetic child exit after the loss of its output channel.
+    fs::write(path.join("release"), "").unwrap();
+    fs::write(path.join("hold-inspection"), "").unwrap();
+    fs::write(path.join("fail-inspection"), "").unwrap();
+    let mut restarted = launch_engine(path);
+    wait_for(path.join("inspecting")).await;
+    let client = Client::attach(path).await.unwrap();
+    let boot = client.status().await.unwrap();
+    assert_ne!(boot.instance, instance);
+    assert!(boot.reconciling);
+    assert!(matches!(
+        client.workflow(launch()).await,
+        Err(Error::Reconciling)
+    ));
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(original.clone()));
+    fs::remove_file(path.join("hold-inspection")).unwrap();
+    let client = connect(path).await;
+    let notice = db.recovery_inbox(None).await.unwrap().pop().unwrap();
+    let target = Target::Clarification(
+        original.id.try_into().unwrap(),
+        original.id.try_into().unwrap(),
+    );
+    assert_eq!(notice.target, target);
+    assert_eq!(notice.cause, Cause::ProviderUnavailable);
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(original.clone()));
+    fs::remove_file(path.join("fail-inspection")).unwrap();
+    fs::write(path.join("ambiguous-list"), "").unwrap();
+    assert!(matches!(
+        client.workflow(Command::Recover(target)).await,
+        Ok(Reply::Recovery(Ok(())))
+    ));
+    let uncertain = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(uncertain.len(), 1);
+    assert_eq!(uncertain[0].target, target);
+    assert_eq!(uncertain[0].cause, Cause::OriginalSession);
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(original.clone()));
+    fs::remove_file(path.join("ambiguous-list")).unwrap();
+    assert!(matches!(
+        client.workflow(Command::Recover(target)).await,
+        Ok(Reply::Recovery(Ok(())))
+    ));
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    let restored = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(restored.id, original.id);
+    assert_eq!(restored.phase, Phase::Waiting);
+    assert!(restored.thread.is_some());
+    assert_eq!(
+        fs::read_to_string(path.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    assert!(restarted.0.wait().unwrap().success());
+}
+
+async fn wait_for(path: std::path::PathBuf) {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("missing {}", path.display()));
+}
+
+#[tokio::test]
+async fn a_live_engine_reports_a_lost_start_receipt_without_dispatching_again() {
+    let dir = profile();
+    let path = dir.path();
+    fs::write(path.join("lose-start-receipt"), "").unwrap();
+    let mut engine = launch_engine(path);
+    let client = connect(path).await;
+    let project = create_project(&client).await;
+    let launch = Command::Clarify(0, Clarify::Start(project, "Choose a date".into()));
+    assert!(matches!(
+        client.workflow(launch).await,
+        Ok(Reply::Clarification(result)) if result.is_err()
+    ));
+    let db = SqliteJournal::open_read_only(path).await.unwrap();
+    let original = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(original.phase, Phase::Launching);
+    let run_id = RunId::try_from(original.id).unwrap();
+    let target = Target::Clarification(run_id, original.id.try_into().unwrap());
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].target, target);
+    assert_eq!(notices[0].cause, Cause::ProviderUnavailable);
+
+    fs::write(path.join("timeout-discovery"), "").unwrap();
+    let timed_out = tokio::time::timeout(
+        Duration::from_secs(25),
+        client.workflow(Command::Clarify(original.revision, Clarify::Inspect)),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(timed_out,
+        Ok(Reply::Clarification(result)) if *result == Err(axiom_engine::clarification::Error::Timeout)
+    ));
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(original.clone()));
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].target, target);
+    assert_eq!(notices[0].cause, Cause::Timeout);
+    fs::remove_file(path.join("timeout-discovery")).unwrap();
+
+    let Reply::Clarification(result) = client
+        .workflow(Command::Clarify(original.revision, Clarify::Inspect))
+        .await
+        .unwrap()
+    else {
+        panic!("wrong reply");
+    };
+    let (waiting, question) = result.unwrap().unwrap();
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    assert_eq!(waiting.id, original.id);
+    assert_eq!(waiting.phase, Phase::Waiting);
+    assert!(matches!(
+        client.workflow(Command::Clarify(
+            waiting.revision,
+            Clarify::Answer(question.unwrap(), "Thursday".into()),
+        )).await,
+        Ok(Reply::Clarification(result)) if result.is_err()
+    ));
+    let answer = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(answer.phase, Phase::Sending);
+    let answer_target =
+        Target::Clarification(run_id, answer.answer_key.unwrap().try_into().unwrap());
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].target, answer_target);
+    assert!(matches!(
+        client.workflow(Command::Recover(target)).await,
+        Ok(Reply::Recovery(Err(axiom_engine::scheduler::Error::Stale)))
+    ));
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(answer));
+    assert!(!path.join("answer-inspected").exists());
+    assert_eq!(db.recovery_inbox(None).await.unwrap(), notices);
+    assert!(matches!(
+        client.workflow(Command::Recover(answer_target)).await,
+        Ok(Reply::Recovery(Ok(())))
+    ));
+    assert!(path.join("answer-inspected").exists());
+    assert_eq!(
+        Journal::current(&db).await.unwrap().unwrap().phase,
+        Phase::Completed
+    );
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(path.join("sends"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    client.quit(&client.status().await.unwrap()).await.unwrap();
     assert!(engine.0.wait().unwrap().success());
 }

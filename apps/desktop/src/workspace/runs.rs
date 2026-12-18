@@ -132,6 +132,12 @@ fn Overview(
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
     let copy = language.workspace();
+    let recovering = crate::recovery::use_items(Some(project.id));
+    let rows = recovering.read();
+    let recovery = rows
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map_or(&[][..], Vec::as_slice);
     let open: Vec<_> = data
         .history
         .entries
@@ -150,6 +156,7 @@ fn Overview(
         .collect();
     let pending = data.decisions.len()
         + data.stops.len()
+        + recovery.len()
         + data
             .disputes
             .iter()
@@ -160,6 +167,20 @@ fn Overview(
         if pending > 0 {
             h2 { "{copy.waiting}" small { class: "badge", "{pending}" } }
             div { class: "decision-cards",
+                for notice in recovery {
+                    button { key: "{notice.target:?}", class: "decision-card", "data-recovery-overview": "{notice.target.run()}",
+                        onclick: move |_| {
+                            focus.write().decision = None;
+                            navigate.call(WorkspaceView::Inbox);
+                        },
+                        Icon { view: WorkspaceView::Inbox }
+                        span {
+                            code { "{short(notice.target.run())} · {inbox.title}" }
+                            strong { "{language.recovery_title(notice.target)}" }
+                        }
+                        span { aria_hidden: "true", "→" }
+                    }
+                }
                 for review in &data.disputes {
                     {{
                         let run=review.candidate().run;

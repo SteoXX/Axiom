@@ -847,12 +847,15 @@ async fn cancelled_worker_completion_does_not_authorize_a_commit_or_check() {
 
 mod publication {
     use super::*;
-    use axiom_engine::delivery::{Delivery, Forge, Remote, State, Target, publish, reconcile};
+    use axiom_engine::delivery::{
+        Delivery, Forge, Remote, State, Target, publish, reconcile, recover_receipt,
+    };
 
     struct Host {
         remote: Cell<Remote>,
         pushes: Cell<usize>,
         creates: Cell<usize>,
+        push_visible: Cell<bool>,
         visible: Cell<bool>,
         conflict: Cell<bool>,
         alter_after_push: bool,
@@ -864,6 +867,7 @@ mod publication {
                 remote: Cell::new(Remote::Missing),
                 pushes: Cell::default(),
                 creates: Cell::default(),
+                push_visible: Cell::new(true),
                 visible: Cell::new(true),
                 conflict: Cell::new(false),
                 alter_after_push: false,
@@ -878,6 +882,9 @@ mod publication {
         async fn inspect(&self, _: &Run, _: &Delivery) -> Result<Remote, Error> {
             if self.conflict.get() && self.creates.get() != 0 {
                 return Err(Error::Destination);
+            }
+            if !self.push_visible.get() {
+                return Ok(Remote::Missing);
             }
             if !self.visible.get()
                 && self.remote.get() == Remote::Open(std::num::NonZeroU64::new(42).unwrap())
@@ -912,6 +919,53 @@ mod publication {
                 .set(Remote::Open(std::num::NonZeroU64::new(42).unwrap()));
             Err(Error::Uncertain)
         }
+    }
+
+    #[tokio::test]
+    async fn startup_can_confirm_a_push_without_creating_the_follow_on_draft() {
+        let repo = Repo::new();
+        let (journal, run) = verified(&repo).await;
+        let host = Host::new();
+        host.push_visible.set(false);
+        assert_eq!(
+            publish(
+                &journal,
+                &Git,
+                &host,
+                run.revision,
+                target(),
+                run.verified_head().unwrap(),
+            )
+            .await,
+            Err(Error::Uncertain)
+        );
+        assert_eq!(host.counts(), (1, 0));
+        let intent = journal.current().await.unwrap().unwrap();
+        assert_eq!(intent.delivery.as_ref().unwrap().state, State::Pushing);
+        journal.close().await;
+        let journal = SqliteJournal::open(repo.dir.path()).await.unwrap();
+        assert_eq!(
+            recover_receipt(&journal, &host, intent.revision).await,
+            Err(Error::Uncertain)
+        );
+        host.push_visible.set(true);
+        for _ in 0..2 {
+            assert_eq!(
+                recover_receipt(&journal, &host, intent.revision).await,
+                Ok(intent.clone())
+            );
+            assert_eq!(host.counts(), (1, 0));
+        }
+        assert!(
+            reconcile(&journal, &Git, &host, intent.revision)
+                .await
+                .unwrap()
+                .delivery
+                .unwrap()
+                .url()
+                .is_some()
+        );
+        assert_eq!(host.counts(), (1, 1));
     }
 
     fn target() -> Target {
@@ -960,7 +1014,7 @@ mod publication {
                 );
                 host.visible.set(true);
             }
-            let done = reconcile(&journal, &Git, &host, rev).await.unwrap();
+            let done = recover_receipt(&journal, &host, rev).await.unwrap();
             assert_eq!(
                 done.delivery.as_ref().unwrap().url().unwrap(),
                 "https://github.com/org/repo/pull/42"

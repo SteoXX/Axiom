@@ -3,7 +3,7 @@
 //! intent, expected revisions, authorization, leases and effect receipts.
 pub mod review;
 mod standalone;
-use crate::Context;
+use crate::{Context, recovery};
 use axiom_engine::{
     catalog::{self, Change, Project},
     clarification::{self, ProjectId},
@@ -19,7 +19,10 @@ use axiom_engine::{
     scheduler,
     settings::{EffectiveSettings, Overrides, Scope, Settings},
 };
-use axiom_infrastructure::Github;
+use axiom_infrastructure::{
+    Github,
+    recovery::{Cause, Pending, Target as RecoveryTarget},
+};
 use axiom_providers::{LocalCli, T3};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -71,6 +74,8 @@ pub enum Command {
     Publish(Box<Release>, Target, Option<i64>),
     Refresh(RunId, RepositoryId, i64),
     Preview(RunId),
+    Recover(RecoveryTarget),
+    DismissRecovery(RecoveryTarget),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -122,6 +127,7 @@ pub enum Reply {
     Decision(Result<(), decisions::Error>),
     Effect(Result<(), feature::Error>),
     Preview(Result<Vec<Release>, feature::Error>),
+    Recovery(Result<(), axiom_engine::scheduler::Error>),
 }
 
 impl Command {
@@ -159,11 +165,7 @@ impl Command {
 }
 
 async fn provider() -> Result<LocalCli, clarification::Error> {
-    T3.local()
-        .await
-        .ok()
-        .and_then(|(_, cli)| cli)
-        .ok_or(clarification::Error::Unavailable)
+    recovery::local().await
 }
 
 pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
@@ -204,9 +206,23 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
         Command::Implement(rev, action) => {
             Reply::Implementation(Box::new(standalone::implement(ctx, rev, action).await))
         }
-        Command::Plan(input) => Reply::Plan(standalone::plan(ctx, *input).await),
+        Command::Plan(input) => {
+            let run = input.request.run;
+            let result = standalone::plan(ctx, *input).await;
+            note_plan(ctx, run, planning::Revision::FIRST, &result).await;
+            Reply::Plan(result)
+        }
         Command::Revise(expected, action) => {
-            Reply::Plan(standalone::revise(ctx, *expected, action).await)
+            let run = expected.input.run;
+            let revision = match &action {
+                Revision::Resume => expected.revision.0.checked_add(1).map(planning::Revision),
+                Revision::Edit(_) | Revision::Inspect => None,
+            };
+            let result = standalone::revise(ctx, *expected, action).await;
+            if let Some(revision) = revision {
+                note_plan(ctx, run, revision, &result).await;
+            }
+            Reply::Plan(result)
         }
         Command::Decide(context, answer) => Reply::Decision(match answer {
             Some(answer) => decisions::answer(db, &context, answer).await.map(drop),
@@ -229,19 +245,86 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
                     _ => decisions::Error::Storage,
                 }),
         ),
-        Command::Review(request, action) => Reply::Effect(review::run(ctx, request, action).await),
-        Command::Publish(release, target, revision) => Reply::Effect(
-            db.publish(&release, target, RequestId::new(), revision, &Github)
-                .await
-                .map(drop),
-        ),
-        Command::Refresh(run, repo, revision) => Reply::Effect(
-            db.refresh_publication(run, repo, RequestId::new(), Some(revision), &Github)
-                .await
-                .map(drop),
-        ),
+        Command::Review(request, action) => {
+            let result = review::run(ctx, request, action).await;
+            if let Err(error) = result
+                && let Some(cause) = recovery::feature_problem(error)
+            {
+                recovery::note(
+                    ctx,
+                    |item| {
+                        matches!(item, Pending::Review(review)
+                    if review.candidate().run == request.run)
+                    },
+                    cause,
+                )
+                .await;
+            }
+            Reply::Effect(result)
+        }
+        Command::Publish(release, target, revision) => {
+            let result = db
+                .publish(&release, target, RequestId::new(), revision, &Github)
+                .await;
+            if matches!(
+                result,
+                Err(feature::Error::Storage | feature::Error::Uncertain)
+            ) || result.as_ref().is_ok_and(|record| record.pending())
+            {
+                note_publication(ctx, release.run, release.repository).await;
+            }
+            Reply::Effect(result.map(drop))
+        }
+        Command::Refresh(run, repo, revision) => {
+            let result = db
+                .refresh_publication(run, repo, RequestId::new(), Some(revision), &Github)
+                .await;
+            if result.as_ref().is_err_and(|e| *e != feature::Error::Stale)
+                || result.as_ref().is_ok_and(|record| record.pending())
+            {
+                note_publication(ctx, run, repo).await;
+            }
+            Reply::Effect(result.map(drop))
+        }
         Command::Preview(run) => Reply::Preview(db.delivery_candidates(run).await),
+        Command::Recover(target) => Reply::Recovery(crate::recovery::refresh(ctx, target).await),
+        Command::DismissRecovery(target) => {
+            Reply::Recovery(db.dismiss_terminal_notice(target).await)
+        }
     }
+}
+
+async fn note_plan(
+    ctx: &Context,
+    run: RunId,
+    revision: planning::Revision,
+    result: &Result<(), planning::Error>,
+) {
+    if let Err(error) = result
+        && let Some(cause) = recovery::planning_problem(error)
+    {
+        recovery::note(
+            ctx,
+            |item| {
+                matches!(item, Pending::Planning(plan)
+            if plan.input.run == run && plan.revision == revision)
+            },
+            cause,
+        )
+        .await;
+    }
+}
+
+async fn note_publication(ctx: &Context, run: RunId, repo: RepositoryId) {
+    recovery::note(
+        ctx,
+        |item| {
+            matches!(item, Pending::Publication(record)
+        if record.destination.run == run && record.destination.repository == repo)
+        },
+        Cause::UnconfirmedDelivery,
+    )
+    .await;
 }
 
 async fn recheck(ctx: &Context, expected: &decisions::Context) -> Result<(), decisions::Error> {

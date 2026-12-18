@@ -37,6 +37,22 @@ pub(crate) async fn build(
     db: &SqliteJournal,
     run: RunId,
 ) -> Result<(Candidate, BTreeSet<TaskId>), Error> {
+    collect(db, run, None).await
+}
+
+/// A pending review already has an immutable candidate. Inspect its actual
+/// commits and worker receipts without manufacturing missing Git objects.
+pub(super) async fn matches_recorded(db: &SqliteJournal, saved: &Candidate) -> bool {
+    collect(db, saved.run, Some(&saved.vector))
+        .await
+        .is_ok_and(|(current, missing)| missing.is_empty() && &current == saved)
+}
+
+async fn collect(
+    db: &SqliteJournal,
+    run: RunId,
+    recorded: Option<&Vector>,
+) -> Result<(Candidate, BTreeSet<TaskId>), Error> {
     let (schedule, generation) = snapshot(db, run).await?;
     let approved = db
         .generation(run)
@@ -99,9 +115,18 @@ pub(crate) async fn build(
         }
     }
 
-    // compose verifies each source ref, worker branch and exact committed
-    // patch before and after the deterministic merge.
-    let vector = match parallel::compose(&pins, &writers).await {
+    let result = if let Some(vector) = recorded {
+        if vector.keys().ne(pins.keys()) {
+            return Err(Error::InvalidCandidate);
+        }
+        parallel::inspect(&pins, &writers)
+            .await
+            .map(|()| vector.clone())
+            .map_err(Failure::Invalid)
+    } else {
+        parallel::compose(&pins, &writers).await
+    };
+    let vector = match result {
         Ok(vector) => vector,
         Err(Failure::Conflict { .. }) => return Err(Error::InvalidCandidate),
         Err(Failure::Invalid(error)) => {
@@ -121,6 +146,18 @@ pub(crate) async fn build(
                 change(pin, &vector[id], &writers, &schedule.derived).await?,
             );
         }
+    }
+    if recorded.is_some() {
+        // change() read the complete base..tip history and patch from Git.
+        // Every contributing commit must still be in the recorded history.
+        if writers.iter().any(|w| {
+            !changes
+                .get(&w.repository)
+                .is_some_and(|c| c.commits.contains(&w.candidate.sha))
+        }) {
+            return Err(Error::InvalidCandidate);
+        }
+        parallel::inspect(&pins, &writers).await?;
     }
     if changes.values().all(|change| change.diff.is_empty()) {
         return Err(Error::NoChanges);

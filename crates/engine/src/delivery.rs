@@ -271,6 +271,38 @@ pub async fn reconcile(
         let _receipt = forge.create(&run, &delivery).await;
         remote = forge.inspect(&run, &delivery).await?;
     }
+    record_receipt(journal, run, delivery, remote).await
+}
+
+/// Read only the original delivery. A confirmed push leaves the follow-on
+/// draft creation for an explicit reconciliation command.
+pub async fn recover_receipt(
+    journal: &impl Journal,
+    forge: &impl Forge,
+    expected: i64,
+) -> Result<Run, Error> {
+    let run = journal
+        .current()
+        .await?
+        .filter(|r| r.revision == expected)
+        .ok_or(Error::Stale)?;
+    let delivery = run.delivery.clone().ok_or(Error::InvalidInput)?;
+    if !delivery.pending() {
+        return Ok(run);
+    }
+    let remote = forge.inspect(&run, &delivery).await?;
+    if delivery.state == State::Pushing && remote == Remote::Pushed {
+        return Ok(run);
+    }
+    record_receipt(journal, run, delivery, remote).await
+}
+
+async fn record_receipt(
+    journal: &impl Journal,
+    mut run: Run,
+    mut delivery: Delivery,
+    remote: Remote,
+) -> Result<Run, Error> {
     match (delivery.state, remote) {
         (State::Creating, Remote::Open(number)) => {
             delivery.state = State::Open(number);

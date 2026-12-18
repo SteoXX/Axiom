@@ -76,6 +76,7 @@ struct Threads {
     status: Cell<AgentStatus>,
     lose_receipt: bool,
     launches: Cell<usize>,
+    lookups: Cell<usize>,
     qualification_error: Option<ProviderError>,
     preflight_error: Option<ProviderError>,
     lookup_error: Cell<Option<ProviderError>>,
@@ -90,6 +91,7 @@ impl Default for Threads {
             status: Cell::new(AgentStatus::Running),
             lose_receipt: false,
             launches: Cell::new(0),
+            lookups: Cell::new(0),
             qualification_error: None,
             preflight_error: None,
             lookup_error: Cell::new(None),
@@ -147,6 +149,7 @@ impl FeatureThreads for &Threads {
     }
 
     async fn find(&self, run: &Run) -> Result<Option<feature::Binding>, ProviderError> {
+        self.lookups.set(self.lookups.get() + 1);
         assert_eq!(self.path.borrow().as_ref(), Some(&run.path));
         if let Some(error) = self.lookup_error.get() {
             return Err(error);
@@ -346,9 +349,11 @@ async fn check_restored_scopes(change: ScopeChange) {
         panic!("lost active lease")
     };
     assert_eq!(lease.invalid_scope, !matches!(change, ScopeChange::Legacy));
-    let inspected = drive(&db, &held, &threads, Step::Inspect).await;
+    let lookups = threads.lookups.get();
+    let inspected = drive(&db, &held, &threads, Step::Recover).await;
     if !matches!(change, ScopeChange::Legacy) {
         assert_eq!(inspected, Err(feature::Error::Stale));
+        assert_eq!(threads.lookups.get(), lookups);
         assert!(db.reserve(&provider()).await.unwrap().is_none());
     } else {
         assert_eq!(inspected, Ok(Observation::Running));
@@ -399,6 +404,23 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
         Err(feature::Error::Stale)
     );
     threads.status.set(AgentStatus::Completed);
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Recover).await,
+        Ok(Observation::Unknown)
+    );
+    let restored = db.worker_run(operation).await.unwrap().unwrap();
+    assert_eq!(restored.id, pending.id);
+    assert_eq!(
+        restored.binding.as_ref().unwrap().status,
+        AgentStatus::Completed
+    );
+    assert_eq!(
+        restored.implementation.as_ref().unwrap().stage,
+        Stage::Worker
+    );
+    assert_eq!(git(&restored.path, &["rev-parse", "HEAD"]), pending.base);
+    assert!(!restored.check_path().exists());
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
     assert_eq!(
         drive(&db, &held, &threads, Step::Inspect).await,
         Ok(Observation::Succeeded)
@@ -454,6 +476,134 @@ async fn lost_launch_is_inspected_once_and_checked_on_the_exact_disposable_commi
         TaskState::Failed
     );
     assert_eq!(db.worker_run(operation).await.unwrap().unwrap(), saved);
+}
+
+#[tokio::test]
+async fn restart_inspects_the_original_turn_even_if_its_worktree_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Ok(Observation::Running)
+    );
+    let operation = launch.lease.operation;
+    let before = db.worker_run(operation).await.unwrap().unwrap();
+    let relocated = root.join("moved by another application");
+    fs::rename(&before.path, &relocated).unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let held = db.active().await.unwrap().pop().unwrap();
+
+    threads.lookup_error.set(Some(ProviderError::Timeout));
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Recover).await,
+        Err(feature::Error::Provider(ProviderError::Timeout))
+    );
+    use axiom_infrastructure::recovery::{Cause, Notice};
+    let notice = Notice::worker(&held, Cause::CheckoutChanged);
+    db.save_recovery_notice(&notice).await.unwrap();
+    assert!(db.dismiss_terminal_notice(notice.target).await.is_err());
+    assert_eq!(
+        db.recovery_inbox(None).await.unwrap(),
+        std::slice::from_ref(&notice)
+    );
+    assert!(db.active().await.unwrap()[0].lease.unknown);
+
+    threads.lookup_error.set(None);
+    threads.status.set(AgentStatus::Completed);
+    let result = drive(&db, &held, &threads, Step::Recover).await;
+    assert!(matches!(
+        result,
+        Err(feature::Error::Unowned | feature::Error::Git)
+    ));
+    let after = db.worker_run(operation).await.unwrap().unwrap();
+    let binding = after.binding.as_ref().unwrap();
+    assert_eq!(binding.thread, before.binding.as_ref().unwrap().thread);
+    assert_eq!(binding.turn, before.binding.unwrap().turn);
+    assert_eq!(binding.status, AgentStatus::Completed);
+    assert!(!after.path.exists());
+    assert!(!after.check_path().exists());
+    assert_eq!(threads.launches.get(), 1);
+    assert_eq!(
+        fs::read_to_string(relocated.join("src/change.txt")).unwrap(),
+        "synthetic change"
+    );
+    assert_eq!(
+        git(&before.repository, &["rev-parse", &before.branch]),
+        before.base
+    );
+    assert_eq!(db.recovery_inbox(None).await.unwrap().len(), 1);
+    assert!(db.recovery_inbox(None).await.unwrap()[0].terminal);
+    db.dismiss_terminal_notice(notice.target).await.unwrap();
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    assert_eq!(db.worker_run(operation).await.unwrap().unwrap(), after);
+    assert!(db.active().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn restart_confirms_the_original_commit_without_running_the_next_check() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    let threads = Threads::default();
+    drive(&db, &launch, &threads, Step::Start(&root))
+        .await
+        .unwrap();
+    let op = launch.lease.operation;
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER lose_commit BEFORE INSERT ON worker_steps
+         WHEN json_extract(NEW.state,'$.implementation.stage')='Committed'
+         BEGIN SELECT RAISE(FAIL, 'lost commit receipt'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    threads.status.set(AgentStatus::Completed);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Err(feature::Error::Storage)
+    );
+    let pending = db.worker_run(op).await.unwrap().unwrap();
+    assert_eq!(
+        pending.implementation.as_ref().unwrap().stage,
+        Stage::Committing
+    );
+    let head = git(&pending.path, &["rev-parse", "HEAD"]);
+    assert_ne!(head, pending.base);
+    sqlx::query("DROP TRIGGER lose_commit")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let held = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(held.lease.operation, op);
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Recover).await,
+        Ok(Observation::Unknown)
+    );
+    let receipt = db.worker_run(op).await.unwrap().unwrap();
+    let work = receipt.implementation.as_ref().unwrap();
+    assert_eq!(work.stage, Stage::Committed);
+    assert_eq!(work.candidate.as_ref().unwrap().sha.as_str(), head);
+    assert_eq!(receipt.binding, pending.binding);
+    assert!(!receipt.check_path().exists());
+    assert_eq!(
+        git(
+            &receipt.path,
+            &["rev-list", "--count", &format!("{}..{head}", pending.base)]
+        ),
+        "1"
+    );
+    assert_eq!(threads.launches.get(), 1);
 }
 
 #[tokio::test]
@@ -538,16 +688,26 @@ async fn active_cancel_keeps_the_lease_and_changes_until_the_original_thread_sto
     db.control(RequestId::new(), &s, Control::Cancel)
         .await
         .unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
     let active = db.active().await.unwrap().pop().unwrap();
     assert!(active.lease.cancel_requested);
+    threads.lookup_error.set(Some(ProviderError::Unavailable));
     assert_eq!(
-        drive(&db, &active, &threads, Step::Inspect).await,
+        drive(&db, &active, &threads, Step::Recover).await,
+        Err(feature::Error::Provider(ProviderError::Unavailable))
+    );
+    assert!(db.active().await.unwrap()[0].lease.unknown);
+    threads.lookup_error.set(None);
+    let active = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(
+        drive(&db, &active, &threads, Step::Recover).await,
         Ok(Observation::Running)
     );
     assert_eq!(db.active().await.unwrap().len(), 1);
     threads.status.set(AgentStatus::Interrupted);
     assert_eq!(
-        drive(&db, &active, &threads, Step::Inspect).await,
+        drive(&db, &active, &threads, Step::Recover).await,
         Ok(Observation::Cancelled)
     );
     assert!(db.active().await.unwrap().is_empty());
@@ -665,6 +825,8 @@ async fn stale_and_unavailable_inspections_keep_the_lease_and_the_specific_error
     threads.wrong_turn.set(false);
     for error in [
         ProviderError::Unavailable,
+        ProviderError::Timeout,
+        ProviderError::Quota,
         ProviderError::ProjectAmbiguous,
         ProviderError::NativeRequest,
     ] {

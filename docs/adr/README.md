@@ -20,5 +20,6 @@
 | [016 · Review one immutable revision vector](016-inspection.md) | Proposed |
 | [017 · Reconcile publication per repository](017-publication.md) | Proposed |
 | [018 · One local engine per profile](018-background.md) | Proposed |
+| [019 · Reconcile original receipts before admission](019-interruption-recovery.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.

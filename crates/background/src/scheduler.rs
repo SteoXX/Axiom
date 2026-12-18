@@ -10,14 +10,14 @@ use axiom_infrastructure::{
     worker::{self, Step},
     worktree_root,
 };
-use axiom_providers::{T3, WorkerCli};
+use axiom_providers::WorkerCli;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 use tokio::{
-    sync::Notify,
+    sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard},
     task::{Id, JoinSet},
 };
 
@@ -29,7 +29,10 @@ pub(crate) struct Driver {
     state: Mutex<State>,
     // Serialize the short durable reserve/mark-starting boundary with
     // operator fencing, without holding any lock over an external effect.
-    granting: tokio::sync::Mutex<()>,
+    granting: AsyncMutex<()>,
+    // Scheduler transitions and original-status reads can both settle a
+    // worker. Serialize the whole transition for that grant, not its siblings.
+    workers: Mutex<BTreeMap<OperationId, Weak<AsyncMutex<()>>>>,
     admissions: Notify,
 }
 
@@ -69,6 +72,32 @@ impl State {
 }
 
 impl Driver {
+    pub(crate) fn worker_lock(&self, operation: OperationId) -> Arc<AsyncMutex<()>> {
+        let mut locks = self.workers.lock().unwrap();
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(&operation).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(AsyncMutex::new(()));
+        locks.insert(operation, Arc::downgrade(&lock));
+        lock
+    }
+
+    pub(crate) async fn claim_inspection(
+        &self,
+        operation: OperationId,
+    ) -> Result<OwnedMutexGuard<()>, Error> {
+        // A newly reserved grant belongs to its launcher even before the
+        // spawned task is polled. Never wait behind a running foreground job.
+        let _grant = self.granting.lock().await;
+        if self.state.lock().unwrap().starting.contains(&operation) {
+            return Err(Error::Stale);
+        }
+        self.worker_lock(operation)
+            .try_lock_owned()
+            .map_err(|_| Error::Stale)
+    }
+
     pub(crate) fn record(&self, run: RunId, op: OperationId, result: Outcome) {
         self.state.lock().unwrap().worker_result(run, op, result);
     }
@@ -110,12 +139,10 @@ pub fn worker_error(error: WorkerError) -> Error {
 }
 
 pub(crate) async fn worker() -> Result<WorkerCli, Error> {
-    T3.local()
+    recovery::local()
         .await
-        .ok()
-        .and_then(|(_, cli)| cli)
         .map(|cli| cli.worker())
-        .ok_or(Error::Offline)
+        .map_err(|_| Error::Offline)
 }
 
 pub(crate) async fn dispatch(
@@ -206,7 +233,13 @@ async fn scan(ctx: &Context) -> Result<(), Error> {
     if !ctx.db.has_worker_work().await? {
         return Ok(());
     }
-    let cli = worker().await?;
+    let cli = match recovery::local().await {
+        Ok(cli) => cli.worker(),
+        Err(error) => {
+            recovery::offline_workers(ctx, error).await?;
+            return Err(Error::Offline);
+        }
+    };
     coordinate(ctx, &cli).await
 }
 
@@ -230,24 +263,33 @@ impl Batch {
 }
 
 async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
+    #[derive(Clone, Copy)]
+    enum Mode {
+        Start,
+        Inspect,
+        Recover,
+    }
+
     let db = &ctx.db;
     let root = worktree_root(&ctx.profile)
         .await
         .map_err(|_| Error::Storage)?;
     let driver = ctx.driver();
     let admissions = &driver.admissions;
-    let queue = |batch: &mut Batch, launch: Launch, fresh: bool| {
+    let queue = |batch: &mut Batch, launch: Launch, mode: Mode| {
         let (db, cli, root) = (db.clone(), cli.clone(), root.clone());
         let owner = (launch.generation.input.run, launch.lease.operation);
+        let lock = driver.worker_lock(owner.1);
         let handle = batch.jobs.spawn(async move {
-            let step = if fresh {
-                Step::Start(&root)
-            } else {
-                Step::Inspect
+            let _worker = lock.lock_owned().await;
+            let step = match mode {
+                Mode::Start => Step::Start(&root),
+                Mode::Recover => Step::Recover,
+                Mode::Inspect => Step::Inspect,
             };
-            worker::drive(&db, &launch, cli, step)
-                .await
-                .map_err(worker_error)
+            let result = worker::drive(&db, &launch, cli, step).await;
+            recovery::worker_result(&db, &launch, result).await?;
+            result.map_err(worker_error)
         });
         batch.owners.insert(handle.id(), owner);
     };
@@ -267,7 +309,7 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
                 .unwrap()
                 .starting
                 .insert(launch.lease.operation);
-            queue(batch, launch, true);
+            queue(batch, launch, Mode::Start);
             ctx.changed();
         }
         Ok::<_, Error>(pool)
@@ -275,9 +317,14 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
     let mut delay = 3;
     while !ctx.stopping() {
         let mut batch = Batch::default();
+        let mode = if ctx.paused().await {
+            Mode::Recover
+        } else {
+            Mode::Inspect
+        };
         for launch in db.active().await? {
             if launch.scopes_valid() {
-                queue(&mut batch, launch, false);
+                queue(&mut batch, launch, mode);
             }
         }
         let mut pool = admit(&mut batch).await;
@@ -329,6 +376,30 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
 mod tests {
     use super::*;
     use axiom_engine::scheduler::Lease;
+
+    #[tokio::test]
+    async fn status_check_and_worker_transition_exclude_only_the_same_grant() {
+        let driver = Driver::default();
+        let op = OperationId::new();
+        let pending = driver.claim_inspection(op).await.unwrap();
+        let scheduler = driver.worker_lock(op);
+        assert!(scheduler.try_lock().is_err());
+        assert!(driver.claim_inspection(OperationId::new()).await.is_ok());
+        drop(pending);
+        let transition = scheduler.lock().await;
+        assert!(matches!(
+            driver.claim_inspection(op).await,
+            Err(Error::Stale)
+        ));
+        drop(transition);
+        driver.state.lock().unwrap().starting.insert(op);
+        assert!(matches!(
+            driver.claim_inspection(op).await,
+            Err(Error::Stale)
+        ));
+        driver.state.lock().unwrap().starting.clear();
+        assert!(driver.claim_inspection(op).await.is_ok());
+    }
 
     #[tokio::test]
     async fn another_project_can_wake_the_batch_before_a_long_check_finishes() {

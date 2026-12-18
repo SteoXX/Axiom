@@ -270,10 +270,16 @@ def open_waiting_run(app):
 
 def assert_inbox(app):
     app.find(
-        "Inbox heading with exactly one waiting decision",
+        "Inbox with one waiting question and one worker recovery",
         lambda node: node.get_role() == Atspi.Role.HEADING
-        and re.fullmatch(r"(Inbox|Posta in arrivo)\s*·\s*1", name(node)),
+        and re.fullmatch(r"(Inbox|Posta in arrivo)\s*·\s*2", name(node)),
     )
+    check = r"^(Check original status|Controlla lo stato originale)$"
+    app.button(check)
+    app.find("offline recovery guidance", lambda node: re.search(
+        r"Reconnect the original T3 profile|Riconnetti il profilo T3 originale", name(node)))
+    assert len(app.nodes(lambda node: node.get_role() == Atspi.Role.PUSH_BUTTON
+                         and re.fullmatch(check, name(node)))) == 1
     app.text(QUESTION)
     app.text("Side by side")
     app.text("Stacked")
@@ -340,6 +346,9 @@ def check_desktop(app):
     app.activate(REVIEW_DECISION)
     assert_inbox(app)
     app.screenshot("inbox-en-1920x1080")
+    app.activate("^Check original status$")
+    app.text("Status check finished.")
+    assert_inbox(app)
     # Keep a local draft through an engine outage. Never submit the decision.
     def choice():
         return app.find("stacked option", lambda node: node.get_role() == Atspi.Role.RADIO_BUTTON
@@ -349,6 +358,17 @@ def check_desktop(app):
     app.key("space")
     wait_for("the selected answer", lambda: state(choice(), Atspi.StateType.CHECKED))
     wait_for("Save while connected", lambda: state(app.button("^Save answer$"), Atspi.StateType.SENSITIVE))
+
+    def answer_field():
+        return app.find("free text draft", lambda node: node.get_role() == Atspi.Role.ENTRY
+                        and "Your answer" in name(node))
+
+    def answer_value():
+        return Atspi.Text.get_text(answer_field(), 0, -1)
+
+    app.focus(answer_field())
+    xdotool("type", "--clearmodifiers", "--delay", "20", "Year first")
+    wait_for("Free text before outage", lambda: answer_value() == "Year first")
     app.stop_engine()
     app.button(r"^Engine disconnected · Reconnect$")
     assert not state(app.button("^Save answer$"), Atspi.StateType.SENSITIVE)
@@ -356,6 +376,8 @@ def check_desktop(app):
     app.activate(r"^Engine disconnected · Reconnect$")
     wait_for("Save after reconnect", lambda: state(app.button("^Save answer$"), Atspi.StateType.SENSITIVE))
     assert state(choice(), Atspi.StateType.CHECKED)
+    assert answer_value() == "Year first", answer_value()
+    print("PASS selected option and typed draft survived disconnection")
     app.activate(REFRESH)
     assert_inbox(app)
     app.activate(r"^Open task in Pipeline")
