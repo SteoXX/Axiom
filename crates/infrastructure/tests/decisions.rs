@@ -214,6 +214,10 @@ async fn a_native_turn_never_accepts_a_local_answer() {
     db.append(&g).await.unwrap();
     assert!(db.inbox(None).await.unwrap().is_empty());
     assert_eq!(
+        db.decision_archive(None).await.unwrap()[0].1,
+        Disposition::Resolved
+    );
+    assert_eq!(
         decisions::answer(&db, &ctx, reply()).await,
         Err(Error::Replaced)
     );
@@ -274,7 +278,7 @@ async fn task_question_expires_on_a_new_head_even_if_the_question_text_is_unchan
     let expired = db.decision_archive(Some(g.input.project)).await.unwrap();
     assert_eq!(expired.len(), 1);
     assert_eq!(expired[0].0.context, original);
-    assert_eq!(expired[0].1, Disposition::Expired);
+    assert_eq!(expired[0].1, Disposition::Revised);
     assert_eq!(
         decisions::answer(&db, &original, reply()).await,
         Err(Error::PlanChanged)

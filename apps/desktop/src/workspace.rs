@@ -95,7 +95,7 @@ impl Sessions {
     }
 }
 
-async fn journal() -> Result<SqliteJournal, Error> {
+pub(crate) async fn journal() -> Result<SqliteJournal, Error> {
     crate::open_journal(&profile_path().ok_or(Error::Storage)?)
         .await
         .map_err(|e| match e {

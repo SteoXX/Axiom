@@ -1,4 +1,5 @@
 .plan-map {
+  --graph-height:36rem;
   min-width: 0;
   overflow: hidden;
   border: 1px solid #34383f;
@@ -19,7 +20,7 @@
 .map-tools [aria-pressed=true] { border-color: #7093be; background: #1b2b41; }
 .map-window,.map-list {
   overflow: auto;
-  max-height: 36rem;
+  max-height: var(--graph-height);
   padding: 4px;
 }
 .map-window {
@@ -81,5 +82,5 @@
 .map-node[aria-pressed=true] { box-shadow:0 0 0 3px #88b9ff70; }
 .map-list .map-node[aria-pressed=true] { box-shadow:inset 3px 0 #88b9ff; }
 .plan-map { position:relative; }
-.map-breakpoint { position:absolute; visibility:hidden; pointer-events:none; width:100%; height:36rem; }
+.map-breakpoint { position:absolute; visibility:hidden; pointer-events:none; width:100%; height:var(--graph-height); }
 @media (max-width:760px) { .map-breakpoint { width:min(100%, 460px); } }

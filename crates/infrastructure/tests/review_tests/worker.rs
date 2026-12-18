@@ -708,6 +708,10 @@ async fn active_cancel_keeps_the_lease_and_changes_until_the_original_thread_sto
         .unwrap()
         .unwrap();
     assert!(saved.implementation.as_ref().unwrap().candidate.is_none());
+    let details = db.task_details(run, &launch.task.id).await.unwrap();
+    assert_eq!(details.operation, Some(launch.lease.operation));
+    assert_eq!(details.events.first().unwrap().1, "Cancelled");
+    assert_eq!(details.events.last().unwrap().1, "Grant");
     assert_eq!(
         fs::read_to_string(saved.path.join(threads.file)).unwrap(),
         "synthetic change"

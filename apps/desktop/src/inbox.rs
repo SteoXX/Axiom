@@ -8,7 +8,7 @@ use axiom_engine::{
     planning::Journal,
     quality::{Exhaustion, ProblemId, Resolution},
 };
-use axiom_infrastructure::SqliteJournal;
+use axiom_infrastructure::{SqliteJournal, timeline::Disposition as ArchiveState};
 
 use dioxus::prelude::*;
 
@@ -359,7 +359,7 @@ fn Queue(
                                         }
                                         div {class:"inbox-footer",
                                             Original { entry: entry.clone(), language }
-                                            Jump {entry:entry.clone(),language,open_run,disabled}
+                                            Jump {key:"{id}",entry:entry.clone(),language,open_run,disabled}
                                         }
                                     }
                                 }
@@ -374,8 +374,14 @@ fn Queue(
                         summary {"{language.live().archive} · {rows.len()}"}
                         for (entry,disposition) in rows {
                             article {key:"{entry.context.id}",
-                                if *disposition==axiom_infrastructure::timeline::Disposition::Resolved {small {class:"resolved","{language.live().resolved}"}}
-                                else {small {class:"expired","{language.live().expired}"}}
+                                small {class: if *disposition==ArchiveState::Resolved {"resolved"}else{"expired"},
+                                    {match disposition {
+                                        ArchiveState::Resolved=>language.live().resolved,
+                                        ArchiveState::Expired=>language.live().expired,
+                                        ArchiveState::Revised=>language.live().revised,
+                                        ArchiveState::Interrupted=>language.live().interrupted,
+                                    }}
+                                }
                                 code {"{labels.run} · {entry.context.run} · {labels.plan} v{entry.context.revision.0}"}
                                 strong {"{entry.question.as_ref().map_or(labels.native,|q|&q.question)}"}
                                 if let Some(head)=&entry.context.candidate {code {"SHA · {head}"}}
@@ -401,6 +407,19 @@ fn Jump(
     open_run: EventHandler<RunTarget>,
     disabled: bool,
 ) -> Element {
+    let id = entry.context.project;
+    let assigned = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            journal()
+                .await
+                .ok()?
+                .catalog()
+                .await
+                .ok()
+                .map(|c| c.project(id).is_some())
+        }
+    });
     let target = RunTarget {
         project: entry.context.project,
         run: entry.context.run,
@@ -412,7 +431,11 @@ fn Jump(
         language.inbox().open_run
     };
     rsx! {
-        button {class:"view-task text-link",disabled,onclick:move |_|open_run.call(target.clone()),"{label} →"}
+        if matches!(assigned.read().as_ref(),Some(Some(true))) {
+            button {class:"view-task text-link",disabled,onclick:move |_|open_run.call(target.clone()),"{label} →"}
+        }else if matches!(assigned.read().as_ref(),Some(Some(false))){
+            small {"{language.live().unassigned}"}
+        }
     }
 }
 

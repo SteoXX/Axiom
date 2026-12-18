@@ -25,7 +25,34 @@ use axiom_infrastructure::{
 };
 use axiom_providers::{LocalCli, T3};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+/// An inspection can append a receipt. Keep one owner through launch and
+/// observation, including the handoff from an IPC request to a background task.
+/// No synchronous lock is held while the workflow awaits Git or the provider.
+#[derive(Clone, Default)]
+pub(crate) struct Owners(Arc<Mutex<BTreeSet<RunId>>>);
+
+pub(crate) struct Permit(Owners, RunId);
+
+impl Owners {
+    pub(crate) fn claim(&self, run: RunId) -> Result<Permit, feature::Error> {
+        if !self.0.lock().unwrap().insert(run) {
+            return Err(feature::Error::Busy);
+        }
+        Ok(Permit(self.clone(), run))
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().remove(&self.1);
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 pub enum Command {
@@ -354,6 +381,7 @@ async fn recheck(ctx: &Context, expected: &decisions::Context) -> Result<(), dec
     if !matches!(expected.owner, Owner::T3 { .. }) {
         return Err(Error::Invalid);
     }
+    let _permit = ctx.runs.claim(expected.run).map_err(|_| Error::Stale)?;
     let planner = Planner {
         journal: ctx.db.clone(),
         threads: provider().await.map_err(|_| Error::Unavailable)?,

@@ -524,14 +524,17 @@ fn private_output(output: &str) -> bool {
         "ghu_",
         "ghs_",
         "ghr_",
-        "sk-",
         "xoxb-",
         "akia",
     ]
     .iter()
     .any(|pattern| lower.contains(pattern))
         || output.split_whitespace().any(|word| {
-            word.contains('@')
+            word.trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
+                .starts_with("sk-")
+                || word.split_once('@').is_some_and(|(user, host)| {
+                    !user.is_empty() && (host.contains('.') || user.contains(':'))
+                })
                 || word
                     .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
                     .any(|value| {

@@ -16,6 +16,9 @@ pub(crate) struct Live {
     pub review: &'static str,
     pub open_task: &'static str,
     pub archive: &'static str,
+    pub unassigned: &'static str,
+    pub revised: &'static str,
+    pub interrupted: &'static str,
     pub expired: &'static str,
     pub resolved: &'static str,
     pub priority: &'static str,
@@ -47,7 +50,22 @@ impl Language {
             review: tr("Review decision", "Esamina decisione"),
             open_task: tr("Open task in Pipeline", "Apri attività nella pipeline"),
             archive: tr("Previous decisions", "Decisioni precedenti"),
-            expired: tr("Expired", "Scaduta"),
+            unassigned: tr(
+                "Recover this project in Projects to open its pipeline.",
+                "Recupera il progetto in Progetti per aprire la pipeline.",
+            ),
+            revised: tr(
+                "Expired · Plan revision changed",
+                "Scaduta · Revisione del piano cambiata",
+            ),
+            interrupted: tr(
+                "Expired · Original turn stopped",
+                "Scaduta · Turno originale interrotto",
+            ),
+            expired: tr(
+                "Expired · Question replaced",
+                "Scaduta · Domanda sostituita",
+            ),
             resolved: tr("Resolved", "Risolta"),
             priority: tr("Blocking", "Bloccante"),
             no_changes: tr(

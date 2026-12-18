@@ -159,7 +159,8 @@ fn Execution(
     let schedule = snapshot.and_then(|s| s.schedule.as_ref());
     let operation = schedule
         .and_then(|s| s.tasks.iter().find(|t| t.id == id))
-        .and_then(|t| t.current_operation());
+        .and_then(|t| t.current_operation())
+        .filter(|op| snapshot.is_some_and(|s| s.operation == Some(*op)));
     let mut selection = use_reactive((&id, &operation), |selection| selection);
     let details = use_resource(move || {
         crate::lifecycle::epoch();
@@ -234,7 +235,7 @@ fn Execution(
                 }
                 div {class:"live-footer",
                     if let Some(repo)=target && let Some(reg)=scope {span {"{repo} / {reg.registration.base}"}}
-                    if let Some(worker)=worker {code {title:"{worker.base}", "{language.catalog().base} {worker.base.chars().take(8).collect::<String>()}"}}
+                    if let Some(worker)=worker {code {title:"{worker.base}", "{language.implementation_messages().base_revision} {worker.base.chars().take(8).collect::<String>()}"}}
                     code {title:language.live().duration,"{elapsed(seconds,language)}"}
                 }
             }
@@ -317,7 +318,7 @@ fn Facts(
     let meta = source
         .as_ref()
         .and_then(|r| r.as_ref().ok())
-        .filter(|data| data.operation == scheduled_task.and_then(|t| t.current_operation()));
+        .filter(|data| data.operation == view.as_ref().and_then(|v| v.operation));
     let worker = view
         .as_ref()
         .filter(|_| bound)
