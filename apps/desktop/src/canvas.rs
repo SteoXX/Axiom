@@ -7,12 +7,11 @@ use crate::{
     profile_path,
     workspace::{self, Frame, ProjectScreen},
 };
-use axiom_engine::clarification::{
-    Clarification, Error, Journal, Phase, Profile, ProjectId, Run, valid_input,
-};
+use axiom_engine::clarification::{Error, Journal, Phase, Profile, ProjectId, Run, valid_input};
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::{LocalCli, T3};
 use dioxus::prelude::*;
+#[cfg(test)]
 use std::time::Duration;
 
 #[derive(Default)]
@@ -126,7 +125,7 @@ fn begin(
                 ..View::default()
             }),
             Ok(journal) => {
-                if let Err(error) = drive(view, &journal, cli, action).await {
+                if let Err(error) = drive(view, cli, action).await {
                     let current = journal.current().await;
                     view.set(View {
                         error: Some(current.as_ref().err().copied().unwrap_or(error)),
@@ -140,56 +139,31 @@ fn begin(
     });
 }
 
-async fn drive(
-    mut view: Signal<View>,
-    journal: &SqliteJournal,
-    cli: Option<LocalCli>,
-    action: Action,
-) -> Result<(), Error> {
-    let Some(threads) = cli else {
+async fn drive(mut view: Signal<View>, cli: Option<LocalCli>, action: Action) -> Result<(), Error> {
+    use axiom_background::workflows::{Clarify, Command, Reply};
+    if cli.is_none() {
         return Err(Error::Unavailable);
-    };
-    let engine = Clarification {
-        journal: journal.clone(),
-        threads,
-    };
+    }
     let revision = view.peek().run.as_ref().map_or(0, |run| run.revision);
-    let next = match action {
-        Action::Inspect => None,
-        Action::Start(project, brief) => Some(
-            engine
-                .start(revision, ProjectId::parse(&project)?, &brief)
-                .await?,
-        ),
+    let intent = match action {
+        Action::Inspect => Clarify::Inspect,
+        Action::Start(project, brief) => Clarify::Start(ProjectId::parse(&project)?, brief),
         Action::Answer(answer) => {
-            let question = view.peek().text.clone().ok_or(Error::Stale)?;
-            Some(engine.answer(revision, &question, &answer).await?)
+            Clarify::Answer(view.peek().text.clone().ok_or(Error::Stale)?, answer)
         }
     };
-    if let Some(run) = next {
-        view.set(View {
-            run: Some(run),
-            busy: true,
-            ..View::default()
-        });
-    }
-    for _ in 0..30 {
-        let Some((run, text)) = engine.inspect().await? else {
-            return Ok(());
-        };
-        let polling = matches!(run.phase, Phase::Asking | Phase::Finishing);
-        view.set(View {
-            run: Some(run),
-            text,
-            busy: true,
-            error: None,
-        });
-        if !polling {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-    Err(Error::Timeout)
+    let result = match crate::lifecycle::submit(Command::Clarify(revision, intent)).await {
+        Ok(Reply::Clarification(result)) => (*result)?,
+        Err(axiom_background::Error::Paused) => return Err(Error::Limit),
+        _ => return Err(Error::Uncertain),
+    };
+    let (run, text) = result.map_or((None, None), |(run, text)| (Some(run), text));
+    view.set(View {
+        run,
+        text,
+        ..View::default()
+    });
+    Ok(())
 }
 
 // A discovery result received in another tab needs one local inspection
@@ -351,7 +325,11 @@ pub fn Canvas(
                     }
                 }
             } else {
-                rsx! { workspace::Empty { language, discovery, catalog, navigate } }
+                if current == WorkspaceView::Settings {
+                    rsx! { section {class:"workspace", h1 {"{language.view(current)}"} crate::lifecycle::Settings {language} } }
+                } else {
+                    rsx! { workspace::Empty { language, discovery, catalog, navigate } }
+                }
             }
         }
         WorkspaceView::Clarification => {

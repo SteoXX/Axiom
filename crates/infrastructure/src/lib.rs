@@ -1,6 +1,7 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
 mod candidate;
 pub mod catalog;
+mod coordination;
 mod delivery;
 pub use delivery::Github;
 mod git;
@@ -11,6 +12,7 @@ pub mod parallel;
 mod planning;
 pub mod publication;
 mod quality;
+mod reader;
 mod repair;
 mod scheduler;
 mod settings;
@@ -97,6 +99,8 @@ pub struct SqliteJournal {
     start_profile: StartProfile,
 }
 
+const SCHEMA_VERSION: i64 = 17;
+
 impl SqliteJournal {
     /// Read the live worker eligibility and the shared ceiling immediately
     /// before a standalone clarification, implementation or planning intent.
@@ -145,7 +149,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 16 {
+        if version > SCHEMA_VERSION {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -248,6 +252,12 @@ impl SqliteJournal {
         }
         if version < 16 {
             sqlx::raw_sql(include_str!("../migrations/0016_publications.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 17 {
+            sqlx::raw_sql(include_str!("../migrations/0017_coordination.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -509,7 +519,7 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
     }
 
     #[tokio::test]
@@ -539,7 +549,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 17")
+        sqlx::query("PRAGMA user_version = 18")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -551,6 +561,6 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, 18);
     }
 }

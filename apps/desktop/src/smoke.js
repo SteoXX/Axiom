@@ -135,6 +135,9 @@ if ((await waitFor("#history-status:enabled")).value !== "1") {
 }
 (await waitFor("#project-back")).click();
 (await waitFor("#project-settings:enabled")).click();
+(await waitFor('#pause-engine[aria-pressed="false"]:enabled')).click();
+(await waitFor('#pause-engine[aria-pressed="true"]:enabled')).click();
+await waitFor('#pause-engine[aria-pressed="false"]:enabled');
 const agents = await waitFor("#settings-ProjectAgents:enabled");
 const defaults = {
     GlobalAgents: 5, ProjectAgents: 3, RepairCycles: 3, Attempts: 2, Depth: 2,

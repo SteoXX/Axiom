@@ -71,7 +71,7 @@ impl History {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Error {
     Invalid(Invalid),
     Missing,

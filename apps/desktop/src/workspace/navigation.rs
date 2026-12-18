@@ -97,7 +97,7 @@ pub(crate) fn Frame(
     let disabled = |view| {
         let needs_project = matches!(
             view,
-            Request | Runs | Pipeline | Changes | History | Settings
+            Request | Runs | Pipeline | Changes | History
         );
         locked
             || (needs_project && active.is_none())
@@ -170,6 +170,7 @@ pub(crate) fn Frame(
             if scoped && let Some(id) = id && data.data.busy(id) {
                 span { class: "work-indicator", "{language.catalog().active}" }
             }
+            crate::lifecycle::Indicator {language}
             button { id: "language", lang: other.code, onclick: move |_| switch_language.call(()), "{other.name}" }
             button {id:"open-menu", aria_haspopup:"dialog",aria_controls:"command-menu",
                 onmounted:move |_|{dioxus_document::eval(include_str!("shortcuts.js"));},

@@ -1,0 +1,20 @@
+.engine-settings {
+  grid-column: 1 / -1;
+  padding: clamp(1rem, 2vw, 1.5rem);
+  margin: 1rem clamp(1rem, 2vw, 1.5rem);
+  align-self: start;
+  display: grid;
+  gap: .75rem;
+}
+.engine-settings > h2, .engine-settings p { margin: 0; }
+.engine-settings p { color: #adb3be; line-height: 1.5; max-width: 76ch; }
+.engine-settings > strong { color: #88b9ff; font-size: .9rem; }
+.engine-settings .notice button { margin: .7rem .5rem 0 0; }
+.engine-settings .implementation-actions { flex-wrap: wrap; }
+.engine-settings #quit-axiom { color: #ffadad; }
+.project-page:has(.engine-settings) { grid-template-rows: auto auto 1fr; }
+.engine-status { font-size: .82rem; }
+@media (max-width: 860px) {
+  .workspace-bar { flex-wrap: wrap; }
+  .engine-status { overflow-wrap: anywhere; }
+}

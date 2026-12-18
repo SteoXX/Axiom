@@ -6,6 +6,7 @@ mod discovery;
 mod history;
 mod implementation;
 mod inbox;
+mod lifecycle;
 mod linked;
 mod messages;
 mod pipeline;
@@ -23,7 +24,20 @@ use dioxus_desktop::{Config, LogicalSize, WindowBuilder, launch};
 use dioxus_document as document;
 use messages::Language;
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    if let Some(code) = axiom_background::engine_entry() {
+        return code;
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--quit-engine")
+    {
+        let stopped = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .is_ok_and(|runtime| runtime.block_on(lifecycle::quit_engine()).is_ok());
+        std::process::exit(if stopped { 0 } else { 1 });
+    }
     let engine = Engine::default();
     let dom = VirtualDom::new_with_props(shell, engine.workspace());
     let window = WindowBuilder::new()
@@ -64,6 +78,7 @@ fn smoke_startup(config: Config) -> Config {
 }
 
 fn shell(workspace: WorkspaceSnapshot) -> Element {
+    lifecycle::provide();
     use_hook(|| {
         if smoke_enabled() {
             eprintln!("AXIOM_SMOKE_STAGE first-render");
@@ -81,7 +96,7 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
     let other = language().other();
 
     rsx! {
-        style { {include_str!("shell.css")} }
+        style { {include_str!("shell.css")} {include_str!("lifecycle.css")} }
         main { lang: messages.code, onmounted: smoke_test_heading,
             Canvas { language: language(), count, switch_language: move |_| language.set(other) }
         }
@@ -91,9 +106,8 @@ fn shell(workspace: WorkspaceSnapshot) -> Element {
 async fn open_journal(
     dir: &std::path::Path,
 ) -> Result<axiom_infrastructure::SqliteJournal, axiom_engine::clarification::Error> {
-    Ok(axiom_infrastructure::SqliteJournal::open(dir)
-        .await?
-        .with_start_profile(|| Box::pin(axiom_providers::WorkerCli::start_profile())))
+    lifecycle::initialized().await;
+    axiom_infrastructure::SqliteJournal::open_read_only(dir).await
 }
 
 fn profile_path() -> Option<PathBuf> {
@@ -124,6 +138,11 @@ async fn smoke_test_heading(_: Event<MountedData>) {
             }
         }
     };
+    if lifecycle::quit_engine().await.is_err() {
+        eprintln!("SMOKE_ERROR engine did not stop");
+        dioxus_desktop::window().close();
+        return;
+    }
     match outcome {
         Ok(details) if details.starts_with("SMOKE_ERROR ") => eprintln!("{details}"),
         Ok(details) => {
