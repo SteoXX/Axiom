@@ -86,7 +86,13 @@ fn incomplete_provider_totals_stay_unknown_and_time_reports_have_separate_units(
     assert_eq!(value["runs"][0]["active"]["method"], "Measured");
     assert_eq!(value["runs"][1]["active"]["method"], "Estimated");
     assert!(value["runs"][2]["active"].is_null());
-    assert_eq!(value["runs"][0]["providers"][0]["charged_micros"], 0);
+    let provider = &value["runs"][0]["providers"][0];
+    assert_eq!(provider["charged_micros"], 0);
+    assert_eq!(provider["model"], "gpt-6.2-sol");
+    assert_eq!(provider["reasoning_effort"], "medium");
+    assert_eq!(provider.as_object().unwrap().len(), 8);
+    assert!(!export.contains('/'));
+    assert!(!export.contains('\\'));
     assert!(value["runs"][2]["providers"][0]["charged_micros"].is_null());
     assert!(value["runs"][0]["independent_acceptance"].is_null());
     for r in report.runs {

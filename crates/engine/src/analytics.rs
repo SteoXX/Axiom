@@ -43,7 +43,7 @@ pub enum Provider {
 
 /// Amounts are sums across the entire group, never partial totals. Money is
 /// expressed in millionths of a US dollar. Unknown is separate from zero.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Usage {
     pub provider: Provider,
     pub model: Option<Model>,
@@ -151,10 +151,10 @@ impl Report {
     /// Do not add journal snapshots, identifiers, labels or arbitrary strings.
     pub fn export_json(&self) -> Result<String, Error> {
         #[derive(Serialize)]
-        struct Export<'a> {
+        struct Export {
             schema_version: u8,
             units: Units,
-            runs: Vec<Row<'a>>,
+            runs: Vec<Row>,
         }
         #[derive(Serialize)]
         struct Units {
@@ -164,11 +164,50 @@ impl Report {
             counts: &'static str,
         }
         #[derive(Serialize)]
-        struct Row<'a> {
+        struct Time {
+            method: Method,
+            seconds: u64,
+        }
+        #[derive(Serialize)]
+        struct ProviderRow {
+            provider: Provider,
+            model: Option<&'static str>,
+            reasoning_effort: Option<&'static str>,
+            reservations: u64,
+            confirmed_turns: u64,
+            tokens: Option<u64>,
+            charged_micros: Option<u64>,
+            estimated_micros: Option<u64>,
+        }
+        impl From<&Usage> for ProviderRow {
+            fn from(usage: &Usage) -> Self {
+                let (model, reasoning_effort) = usage
+                    .model
+                    .map(|model| match model {
+                        Model::SolMedium => ("gpt-6.2-sol", "medium"),
+                        Model::SolHigh => ("gpt-6.2-sol", "high"),
+                        Model::TerraHigh => ("gpt-6.1-terra", "high"),
+                        Model::AstraHigh => ("gpt-6.3-astra", "high"),
+                    })
+                    .unzip();
+                Self {
+                    provider: usage.provider,
+                    model,
+                    reasoning_effort,
+                    reservations: usage.reservations,
+                    confirmed_turns: usage.confirmed_turns,
+                    tokens: usage.tokens,
+                    charged_micros: usage.charged_micros,
+                    estimated_micros: usage.estimated_micros,
+                }
+            }
+        }
+        #[derive(Serialize)]
+        struct Row {
             workflow: Workflow,
             status: Status,
             elapsed_secs: Option<u64>,
-            active: Option<ActiveTime>,
+            active: Option<Time>,
             interventions: u64,
             approvals: u64,
             retries: u64,
@@ -176,7 +215,7 @@ impl Report {
             checks_passed: u64,
             checks_failed: u64,
             independent_acceptance: Option<bool>,
-            providers: &'a [Usage],
+            providers: Vec<ProviderRow>,
         }
         let runs = self
             .runs
@@ -185,7 +224,10 @@ impl Report {
                 workflow: r.workflow,
                 status: r.status,
                 elapsed_secs: r.elapsed_secs,
-                active: r.work.active,
+                active: r.work.active.map(|t| Time {
+                    method: t.method,
+                    seconds: t.seconds,
+                }),
                 interventions: r.interventions,
                 approvals: r.approvals,
                 retries: r.retries,
@@ -193,7 +235,7 @@ impl Report {
                 checks_passed: r.checks_passed,
                 checks_failed: r.checks_failed,
                 independent_acceptance: r.accepted,
-                providers: &r.providers,
+                providers: r.providers.iter().map(ProviderRow::from).collect(),
             })
             .collect();
         serde_json::to_string_pretty(&Export {
