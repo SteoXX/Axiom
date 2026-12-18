@@ -270,10 +270,16 @@ def open_waiting_run(app):
 
 def assert_inbox(app):
     app.find(
-        "Inbox heading with exactly one waiting decision",
+        "Inbox with one waiting question and one worker recovery",
         lambda node: node.get_role() == Atspi.Role.HEADING
-        and re.fullmatch(r"(Inbox|Posta in arrivo)\s*·\s*1", name(node)),
+        and re.fullmatch(r"(Inbox|Posta in arrivo)\s*·\s*2", name(node)),
     )
+    check = r"^(Check original status|Controlla lo stato originale)$"
+    app.button(check)
+    app.find("offline recovery guidance", lambda node: re.search(
+        r"Reconnect the original T3 profile|Riconnetti il profilo T3 originale", name(node)))
+    assert len(app.nodes(lambda node: node.get_role() == Atspi.Role.PUSH_BUTTON
+                         and re.fullmatch(check, name(node)))) == 1
     app.text(QUESTION)
     app.text("Side by side")
     app.text("Stacked")
@@ -340,6 +346,9 @@ def check_desktop(app):
     app.activate(REVIEW_DECISION)
     assert_inbox(app)
     app.screenshot("inbox-en-1920x1080")
+    app.activate("^Check original status$")
+    app.text("Status check finished.")
+    assert_inbox(app)
     # Keep a local draft through an engine outage. Never submit the decision.
     def choice():
         return app.find("stacked option", lambda node: node.get_role() == Atspi.Role.RADIO_BUTTON

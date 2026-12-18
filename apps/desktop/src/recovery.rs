@@ -49,6 +49,11 @@ fn Item(language: Language, notice: Notice, open_run: EventHandler<RunTarget>) -
         }),
         _ => None,
     };
+    let disabled = busy()
+        || crate::lifecycle::status()
+            .read()
+            .as_ref()
+            .is_none_or(|s| s.reconciling);
     let title = language.recovery_title(target);
     let description = language.recovery_guidance(notice.cause);
     let copy = language.recovery();
@@ -66,7 +71,7 @@ fn Item(language: Language, notice: Notice, open_run: EventHandler<RunTarget>) -
             }
             p { "{description}" }
             div { class: "inbox-footer",
-                button { disabled: busy(), onclick: move |_| {
+                button { disabled, onclick: move |_| {
                     busy.set(true);
                     feedback.set(None);
                     spawn(async move {
@@ -79,10 +84,10 @@ fn Item(language: Language, notice: Notice, open_run: EventHandler<RunTarget>) -
                     button { onclick: move |_| open_run.call(link.clone()), "{language.inbox().open_run}" }
                 }
             }
-            if busy() { p { role: "status", "{copy.checking}" } }
+            if busy() { p { role: "status", aria_label: copy.checking, "{copy.checking}" } }
             else if let Some(result) = feedback() {
-                if result { p { role: "status", "{copy.checked}" } }
-                else { p { role: "alert", "{copy.failed}" } }
+                if result { p { role: "status", aria_label: copy.checked, "{copy.checked}" } }
+                else { p { role: "alert", aria_label: copy.failed, "{copy.failed}" } }
             }
         }
     }
