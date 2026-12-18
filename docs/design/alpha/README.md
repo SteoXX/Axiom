@@ -20,6 +20,12 @@ Axiom `31c6aba8c1ccc34001300dd1e416515c872a7d5c` running on Ubuntu 26.04 x64 wit
 | [1440 × 900 · Italian at 200%](pipeline-it-200-percent.png) | Scroll to the bottom of the compact list to read the join. |
 | [1440 × 900 · Inspector at 200%](inspector-it-200-percent.png) | The inspector follows the list and the waiting decision action shows keyboard focus. |
 
+## Recover an interrupted worker
+
+At `ef272e0352e1c30a207a4b980f48ccb243d0b8b7` the same fixture also surfaces the interrupted backend worker. The original task question and the unconfirmed worker appear once each. **Check original status** looks up the recorded operation. The missing provider leaves the worker unresolved and its lease occupied. This is the Inbox state to expect when reproducing the current walkthrough.
+
+![Inbox showing the interrupted backend worker and the independent date field question](recovery-en-1920x1080.png)
+
 ## Results
 
 | Check | Result |
@@ -27,6 +33,7 @@ Axiom `31c6aba8c1ccc34001300dd1e416515c872a7d5c` running on Ubuntu 26.04 x64 wit
 | Fork and join | Pass. Native keyboard navigation reached all four tasks. The graph placed both branches on one row, and the compact list named both dependencies. |
 | Task selection | Pass. The selected task showed its local target, model or requested profile, unknown observed cost and available controls. The scheduled fixture retained its passing check and disabled reconciliation while T3 was absent. |
 | Reconnect and reopen | Pass. The test stopped the engine and verified a different process acquired the profile lock after keyboard reconnect. The selected task was retained and Inbox contained one matching question after refresh and reconnect. The selected answer survived the outage, with Save disabled until reconnection. Reopening the window preserved the task selection. |
+| Recovery | Pass. After the original status check, refresh and engine restart, the unresolved worker and the question each appeared exactly once. |
 | Locale and scale | Pass. English, Italian, compact widths and GTK 200% scale ran with reduced motion requested. WebKitGTK reported that preference in a separate probe. |
 
 The run covers Linux and simulated provider observations. Windows, macOS, live T3 and screen-reader speech remain untested here.
