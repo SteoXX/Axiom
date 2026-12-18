@@ -1,14 +1,15 @@
-use crate::{canvas::launcher, discovery::Report, messages::Language, profile_path};
+use crate::{canvas::eligible, discovery::Report, messages::Language, profile_path};
+use axiom_background::workflows::{Command, Reply};
 use axiom_engine::{
     clarification::ProjectId,
-    decisions::{self, Answer, Context, Decision, DecisionId, Error, Layout, Owner, Question},
-    ids::{RequestId, RunId},
+    decisions::{Answer, Context, Decision, DecisionId, Error, Layout, Owner, Question},
+    ids::RunId,
     inspection::Disposition,
-    planning::{Journal, Planner},
+    planning::Journal,
     quality::{Exhaustion, ProblemId, Resolution},
 };
 use axiom_infrastructure::SqliteJournal;
-use axiom_providers::T3;
+
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq)]
@@ -19,28 +20,17 @@ pub(crate) struct RunTarget {
 }
 
 async fn journal() -> Result<SqliteJournal, Error> {
+    crate::lifecycle::epoch();
     crate::open_journal(&profile_path().ok_or(Error::Storage)?)
         .await
         .map_err(|_| Error::Storage)
 }
 
-async fn recheck(expected: &Context) -> Result<(), Error> {
-    let journal = journal().await?;
-    let g = journal
-        .generation(expected.run)
-        .await?
-        .ok_or(Error::Stale)?;
-    expected.current(&g)?;
-    if !matches!(expected.owner, Owner::T3 { .. }) {
-        return Err(Error::Invalid);
+async fn decide(command: Command) -> Result<(), Error> {
+    match crate::lifecycle::submit(command).await {
+        Ok(Reply::Decision(result)) => result,
+        _ => Err(Error::Unconfirmed),
     }
-    let (_, threads) = T3.local().await.map_err(|_| Error::Unavailable)?;
-    let planner = Planner {
-        journal,
-        threads: threads.ok_or(Error::Unavailable)?,
-    };
-    planner.inspect_decision(expected).await?;
-    Ok(())
 }
 
 #[component]
@@ -112,16 +102,15 @@ fn Queue(
         busy.set(true);
         feedback.set(None);
         spawn(async move {
-            let result = if let Some(answer) = answer {
-                match journal().await {
-                    Ok(db) => decisions::answer(&db, &context, answer).await.map(|_| true),
-                    Err(error) => Err(error),
-                }
-            } else {
-                recheck(&context).await.map(|_| false)
-            };
+            let answered = answer.is_some();
+            let result = decide(Command::Decide(Box::new(context), answer))
+                .await
+                .map(|_| answered);
             busy.set(false);
-            if result.is_ok() || result.is_err_and(Error::expired) {
+            if result.is_ok()
+                || result == Err(Error::Unconfirmed)
+                || result.is_err_and(Error::expired)
+            {
                 refresh();
             }
             feedback.set(Some(result));
@@ -134,20 +123,7 @@ fn Queue(
         busy.set(true);
         feedback.set(None);
         spawn(async move {
-            let result = async {
-                journal()
-                    .await?
-                    .answer_budget(RequestId::new(), &stop, resolution)
-                    .await
-                    .map_err(|error| {
-                        if error == axiom_engine::history::Error::Stale {
-                            Error::AlreadyAnswered
-                        } else {
-                            Error::Storage
-                        }
-                    })
-            }
-            .await;
+            let result = decide(Command::Budget(stop, resolution)).await;
             busy.set(false);
             refresh();
             feedback.set(Some(result.map(|_| false)));
@@ -160,17 +136,7 @@ fn Queue(
         busy.set(true);
         feedback.set(None);
         spawn(async move {
-            let result = async {
-                journal()
-                    .await?
-                    .decide_finding(RequestId::new(), run, revision, &key, confirm)
-                    .await
-                    .map_err(|error| match error {
-                        axiom_engine::feature::Error::Stale => Error::CandidateChanged,
-                        _ => Error::Storage,
-                    })
-            }
-            .await;
+            let result = decide(Command::Finding(run, revision, key, confirm)).await;
             busy.set(false);
             refresh();
             feedback.set(Some(result.map(|_| false)));
@@ -499,15 +465,21 @@ fn Native(
     let id = context.id.plan;
     let original = context.clone();
     let link = use_resource(move || {
-        let cli = launcher(discovery);
+        let available = eligible(discovery);
         let expected = original.clone();
         async move {
             let db = journal().await.ok()?;
             let g = db.generation(expected.run).await.ok()??;
             expected.current(&g).ok()?;
-            let link = match cli {
-                Some(cli) => cli.planning_link(&g).await.ok().flatten(),
-                None => None,
+            let link = if available {
+                match crate::lifecycle::submit(Command::PlanningLink(Box::new(expected.clone())))
+                    .await
+                {
+                    Ok(Reply::PlanningLink(link)) => link,
+                    _ => None,
+                }
+            } else {
+                None
             };
             expected
                 .current(&db.generation(expected.run).await.ok()??)

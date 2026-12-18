@@ -1,9 +1,28 @@
 use crate::messages::Language;
+use axiom_background::workflows::{Command, Reply};
 use axiom_engine::provider::{Discovery, DiscoveryError, Operation, Readiness};
-use axiom_providers::LocalCli;
 use dioxus::prelude::*;
 
-pub type Report = Resource<Result<(Discovery, Option<LocalCli>), DiscoveryError>>;
+pub type Report = Resource<Result<(Discovery, bool), DiscoveryError>>;
+
+/// Recheck on an engine replacement or explicit retry. The executable,
+/// profile and worker qualification always come from the engine process.
+pub fn use_report() -> Report {
+    let status = crate::lifecycle::status();
+    let instance = use_memo(move || status.read().as_ref().map(|s| s.instance));
+    use_resource(move || {
+        let connected = instance().is_some();
+        async move {
+            if !connected {
+                return Err(DiscoveryError::Launch);
+            }
+            match crate::lifecycle::submit(Command::Discover).await {
+                Ok(Reply::Discovery(result)) => result,
+                _ => Err(DiscoveryError::Launch),
+            }
+        }
+    })
+}
 
 #[component]
 pub fn DiscoveryPanel(language: Language, mut discovery: Report, busy: bool) -> Element {

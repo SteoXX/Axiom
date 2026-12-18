@@ -1,4 +1,5 @@
 use crate::{messages::Language, profile_path};
+use axiom_background::workflows::{Command, Reply};
 use axiom_engine::{
     clarification::{self, ProjectId},
     decisions::Autonomy,
@@ -35,6 +36,9 @@ pub(crate) fn ProjectPage(
     back: EventHandler<()>,
 ) -> Element {
     let loaded = use_resource(move || async move {
+        if page == Page::History {
+            crate::lifecycle::epoch();
+        }
         let db = journal().await?;
         Ok::<_, Error>((db.history(project).await?, db.settings(project).await?))
     });
@@ -50,6 +54,7 @@ pub(crate) fn ProjectPage(
                 h1 { "{name} · {title}" }
                 button { id: "project-back", onclick: move |_| back.call(()), "{catalog.back}" }
             }
+            if page == Page::Settings { crate::lifecycle::Settings {language} }
             match loaded.read().as_ref() {
                 None => rsx! { p { role: "status", "{catalog.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.history_error(*error)}" } },
@@ -100,10 +105,14 @@ const STATUSES: [Status; 4] = [
 #[component]
 fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Element {
     let copy = language.history();
-    let mut history = use_signal(|| initial);
+    let mut original = use_signal(|| initial.filter);
+    let mut draft = use_signal(|| initial.filter);
     let mut selected = use_signal(|| None::<RunId>);
     let mut save = use_signal(Save::default);
-    let data = history.read();
+    let data = History {
+        filter: draft(),
+        ..initial
+    };
     let current = data
         .visible()
         .find(|e| Some(e.run) == selected())
@@ -115,7 +124,7 @@ fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Ele
                 label { "{copy.workflow}"
                     select { id: "history-workflow", disabled: busy,
                         onchange: move |e| {
-                            history.write().filter.workflow = option(&WORKFLOWS, &e.value());
+                            draft.write().workflow = option(&WORKFLOWS, &e.value());
                             save.set(Save::default());
                         },
                         option { value: "", selected: data.filter.workflow.is_none(), "{copy.all}" }
@@ -127,7 +136,7 @@ fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Ele
                 label { "{copy.status}"
                     select { id: "history-status", disabled: busy,
                         onchange: move |e| {
-                            history.write().filter.status = option(&STATUSES, &e.value());
+                            draft.write().status = option(&STATUSES, &e.value());
                             save.set(Save::default());
                         },
                         option { value: "", selected: data.filter.status.is_none(), "{copy.all}" }
@@ -139,10 +148,17 @@ fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Ele
             }
             button { id: "history-save", disabled: busy, onclick: move |_| {
                 if save.peek().busy { return; }
-                let filter = history.peek().filter;
+                let filter = *draft.peek();
                 save.write().busy = true;
                 spawn(async move {
-                    let result = async { journal().await?.save_filter(project, filter).await }.await;
+                    let result = match crate::lifecycle::submit(Command::Filter(project,original(),filter)).await {
+                        Ok(Reply::Filter(result))=>result,
+                        _=>match journal().await {
+                            Ok(db) if db.history(project).await.is_ok_and(|saved|saved.filter==filter)=>Ok(()),
+                            _=>Err(Error::Unconfirmed),
+                        },
+                    };
+                    if result.is_ok() { original.set(filter); }
                     save.set(Save { error: result.err(), busy: false, saved: result.is_ok() });
                 });
             }, "{copy.filter}" }
@@ -404,7 +420,20 @@ fn SettingsPanel(
                         let revision = saved.peek().revision;
                         status.set(Save { busy:true, ..Save::default() });
                         spawn(async move {
-                            let result = async { journal().await?.save_settings(project, revision, current, patch).await }.await;
+                            let result = match crate::lifecycle::submit(Command::Preferences(project,revision,current,patch.clone())).await {
+                                Ok(Reply::Preferences(result))=>*result,
+                                _=>match journal().await {
+                                    Ok(db)=>match db.settings(project).await {
+                                        Ok(settings) if settings.revision>revision && settings.layer(current)==&patch=>Ok(settings),
+                                        Ok(settings)=>{
+                                            saved.set(settings);
+                                            Err(Error::Unconfirmed)
+                                        }
+                                        Err(_)=>Err(Error::Unconfirmed),
+                                    },
+                                    Err(_)=>Err(Error::Unconfirmed),
+                                },
+                            };
                             match result {
                                 Ok(settings) => {
                                     draft.set(Draft::from(settings.layer(current)));

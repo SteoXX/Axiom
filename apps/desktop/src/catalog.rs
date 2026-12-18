@@ -18,6 +18,7 @@ pub(crate) struct State {
     pub(crate) data: Catalog,
     page: Option<Page>,
     pub busy: bool,
+    pub(crate) refreshing: bool,
     pub(crate) error: Option<Error>,
     draft: Draft,
     generation: u64,
@@ -115,7 +116,10 @@ impl State {
     }
 
     pub(crate) fn needs_refresh(&self) -> bool {
-        self.error == Some(Error::SavedNeedsRefresh)
+        matches!(
+            self.error,
+            Some(Error::SavedNeedsRefresh | Error::Unconfirmed)
+        )
     }
 
     fn edit(&mut self, draft: Draft) {
@@ -143,9 +147,63 @@ async fn load(expected: i64, change: Option<Change>) -> Result<Catalog, Error> {
             _ => Error::Storage,
         })?;
     match change {
-        Some(change) => db.change_catalog(expected, change).await,
+        Some(change) => {
+            use axiom_background::workflows::{Command, Reply};
+            let Ok(Reply::Catalog(result)) =
+                crate::lifecycle::submit(Command::Catalog(expected, change)).await
+            else {
+                // Only a fresh catalog may authorize another edit. An
+                // increased revision alone cannot identify our operation.
+                return Err(Error::Unconfirmed);
+            };
+            result?;
+            db.catalog().await.map_err(|_| Error::SavedNeedsRefresh)
+        }
         None => db.catalog().await,
     }
+}
+
+/// External writes refresh the list without remounting an editor or
+/// conferring a newer revision on a draft based on an older catalog.
+pub(crate) fn observe(mut state: Signal<State>, mut count: Signal<usize>) {
+    use_resource(move || {
+        crate::lifecycle::epoch();
+        let revision = state.peek().data.revision;
+        async move {
+            if revision == 0 && state.peek().busy {
+                return;
+            }
+            let Ok(latest) = load(revision, None).await else {
+                return;
+            };
+            let mut view = state.write();
+            if view.busy || view.data.revision != revision {
+                return;
+            }
+            if latest.revision != revision
+                && (view.draft.registering
+                    || (view.draft.project.is_none()
+                        && (!view.draft.name.is_empty() || !view.draft.t3.is_empty()))
+                    || view.confirming
+                    || view.draft.project.is_some_and(|id| {
+                        view.data.project(id).is_some_and(|p| {
+                            p.name != view.draft.name
+                                || p.local_t3.map(|v| v.to_string()).unwrap_or_default()
+                                    != view.draft.t3
+                        })
+                    }))
+            {
+                view.error = Some(Error::Stale);
+                return;
+            }
+            let current = view.draft.project;
+            count.set(latest.projects.len());
+            view.data = latest;
+            if view.data.revision != revision {
+                view.select(current);
+            }
+        }
+    });
 }
 
 pub(crate) fn dispatch(mut state: Signal<State>, mut count: Signal<usize>, change: Option<Change>) {
@@ -160,10 +218,12 @@ pub(crate) fn dispatch(mut state: Signal<State>, mut count: Signal<usize>, chang
     let refresh = change.is_none();
     let revision = state.peek().data.revision;
     state.write().busy = true;
+    state.write().refreshing = refresh;
     spawn(async move {
         let result = load(revision, change).await;
         let mut state = state.write();
         state.busy = false;
+        state.refreshing = false;
         match result {
             Ok(data) => {
                 count.set(data.projects.len());
@@ -270,9 +330,11 @@ pub(crate) fn Projects(
                 }
             }
             if let (Some(page), Some(project)) = (view.page, selected) {
-                for id in [project.id] {
+                // A background lease finishing can refresh the catalog while
+                // the operator edits settings. Preserve the mounted draft.
+                for (id, epoch) in [(project.id, if page == Page::Settings { 0 } else { view.inspection })] {
                     ProjectPage {
-                        key: "{id}-{view.inspection}",
+                        key: "{id}-{epoch}",
                         language, page, project: id, name: project.name.clone(), archived: project.archived,
                         back: move |_| state.write().page = None
                     }

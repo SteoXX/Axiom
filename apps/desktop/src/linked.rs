@@ -1,6 +1,6 @@
 use crate::messages::Language;
-use axiom_engine::linked::{EnvironmentId, Inventory, LinkError, LinkedEnvironments, Target};
-use axiom_providers::T3;
+use axiom_background::workflows::{Command, Reply};
+use axiom_engine::linked::{EnvironmentId, Inventory, LinkError, Target};
 use dioxus::prelude::*;
 
 #[derive(Default)]
@@ -77,7 +77,10 @@ pub fn LinkedPanel(language: Language, mut targets: Signal<Targets>) -> Element 
                         let generation = targets.write().refresh();
                         if let Some(generation) = generation {
                             spawn(async move {
-                                let result = T3.links().await;
+                                let result = match crate::lifecycle::submit(Command::Links).await {
+                                    Ok(Reply::Links(result))=>result,
+                                    _=> Err(LinkError::Unverified),
+                                };
                                 targets.write().finish(generation, result);
                             });
                         }

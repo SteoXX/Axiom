@@ -5,6 +5,7 @@ mod history;
 mod implementation;
 mod inbox;
 mod inspection;
+mod lifecycle;
 pub(crate) mod pipeline;
 mod planning;
 mod publication;
@@ -135,7 +136,7 @@ impl Language {
                 code: "en",
                 name: "English",
                 projects: "Projects",
-                close: "Close Axiom",
+                close: "Close window",
                 local_project: "Local project",
                 linked: "Linked environments",
                 links_help: "T3 Code checks its links when you request the list. Axiom cannot start linked work.",
@@ -173,7 +174,7 @@ impl Language {
                 code: "it",
                 name: "Italiano",
                 projects: "Progetti",
-                close: "Chiudi Axiom",
+                close: "Chiudi finestra",
                 local_project: "Progetto locale",
                 linked: "Ambienti collegati",
                 links_help: "T3 Code verifica i collegamenti quando richiedi l’elenco. Axiom non può avviare attività sugli ambienti collegati.",
@@ -240,6 +241,7 @@ impl Language {
     pub fn problem(self, error: axiom_engine::clarification::Error) -> &'static str {
         use axiom_engine::clarification::Error::*;
         match error {
+            Paused => self.lifecycle().resume_hint,
             Limit => self.translated(
                 "Agent limit reached. Wait for active work to finish before starting another turn.",
                 "Limite di agenti raggiunto. Attendi la conclusione delle attività prima di avviare un altro turno.",

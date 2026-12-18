@@ -131,8 +131,9 @@ pub struct Run {
     pub phase: Phase,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Error {
+    Paused,
     Limit,
     Storage,
     NewerSchema,

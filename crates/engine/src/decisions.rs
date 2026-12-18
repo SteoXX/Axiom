@@ -155,8 +155,10 @@ pub struct Resolution {
     pub answer: Answer,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Error {
+    /// A mutation may have completed before its reply was lost.
+    Unconfirmed,
     Invalid,
     Native,
     Stale,

@@ -44,7 +44,7 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Status {
     Reachable,
@@ -52,7 +52,7 @@ pub enum Status {
     Expired,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Access {
     ReadOnly,
@@ -62,7 +62,7 @@ pub enum Access {
     FullAccess,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub status: Status,
     pub access: Access,
@@ -76,7 +76,7 @@ impl Link {
 
 pub type Inventory = BTreeMap<EnvironmentId, Link>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkError {
     Discovery(DiscoveryError),
     Unsupported,

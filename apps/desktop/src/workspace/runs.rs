@@ -41,7 +41,10 @@ pub(super) fn Dashboard(
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
     let id = project.id;
-    let mut snapshot = use_resource(move || load(id));
+    let mut snapshot = use_resource(move || {
+        crate::lifecycle::epoch();
+        load(id)
+    });
     let copy = language.workspace();
     rsx! {
         section { class: "workspace", "data-dashboard": "{id}",

@@ -109,7 +109,7 @@ pub enum Work {
     Planning,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Change {
     Create(String, Option<ProjectId>),
     Recover(ProjectId, String),
@@ -122,8 +122,10 @@ pub enum Change {
     Detach(ProjectId, RepositoryId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Error {
+    /// A mutation may have completed before its reply was lost.
+    Unconfirmed,
     Name,
     Reference,
     Duplicate,
