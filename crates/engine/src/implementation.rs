@@ -14,6 +14,17 @@ pub struct Request {
     pub command: String,
 }
 
+impl Request {
+    /// Retain the exact text so an interrupted turn can prove it received
+    /// these instructions and this acceptance snapshot.
+    pub fn prompt(&self) -> String {
+        format!(
+            "Implement this request.\n{}\n\nAcceptance criteria\n{}",
+            self.brief, self.criteria
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestCommand {
     pub program: String,
@@ -218,10 +229,7 @@ impl<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads> Feature<J, G, P
             return Err(Error::InvalidInput);
         }
         TestCommand::parse(&request.command)?;
-        let prompt = format!(
-            "Implement this request.\n{}\n\nAcceptance criteria\n{}",
-            request.brief, request.criteria
-        );
+        let prompt = request.prompt();
         let task = Implementation {
             request,
             stage: Stage::Worker,

@@ -101,7 +101,11 @@ fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Bind
     if workspace.branch != run.branch
         || t.run_count != 1
         || !sent.next().is_some_and(|m| {
-            m.run_id.as_ref() == Some(&turn) && m.text.starts_with(&prompt(run, ""))
+            m.run_id.as_ref() == Some(&turn)
+                && match &run.implementation {
+                    Some(work) => m.text == prompt(run, &work.request.prompt()),
+                    None => m.text.starts_with(&prompt(run, "")),
+                }
         })
         || sent.next().is_some()
     {
@@ -253,6 +257,7 @@ pub struct WorkerCli {
     cli: LocalCli,
     admitted: Option<WorkerPool>,
     route: Profile,
+    custom: bool,
     timeout_secs: u32,
 }
 
@@ -262,6 +267,7 @@ impl LocalCli {
             cli: self.clone(),
             admitted: None,
             route: Profile::LocalCodex,
+            custom: false,
             timeout_secs: 30,
         }
     }
@@ -270,6 +276,7 @@ impl LocalCli {
 impl WorkerThreads for WorkerCli {
     fn for_grant(mut self, launch: &Launch) -> Self {
         self.route = Profile::LocalCodex;
+        self.custom = false;
         self.timeout_secs = 30;
         let Ok(pin) = launch
             .generation
@@ -284,6 +291,7 @@ impl WorkerThreads for WorkerCli {
                 return self;
             };
             self.route = route;
+            self.custom = !pin.profile.builtin;
             self.timeout_secs = pin.profile.definition.timeout_secs;
         }
         self.admitted = launch
@@ -424,7 +432,7 @@ impl FeatureThreads for WorkerCli {
 
     async fn preflight(&self, run: &Run) -> Result<(), Error> {
         self.require_grant().await?;
-        if self.route != Profile::LocalCodex {
+        if self.custom || self.route != Profile::LocalCodex {
             super::require_flags(&self.cli.0, "thread", "configure", &["--json"]).await?;
         }
         self.cli.preflight(run).await
@@ -444,7 +452,19 @@ impl FeatureThreads for WorkerCli {
         self.cli.launch_feature(run, brief, self.timeout_secs).await
     }
     async fn find(&self, run: &Run) -> Result<Option<Binding>, Error> {
-        self.cli.find(run).await
+        if run.profile != self.route {
+            return Err(Error::Stale);
+        }
+        let observed = self.cli.find(run).await?;
+        if self.custom
+            && run.profile == Profile::LocalCodex
+            && let Some(binding) = &observed
+        {
+            self.cli
+                .check_selection(binding.thread, Profile::MODEL, "medium")
+                .await?;
+        }
+        Ok(observed)
     }
 }
 

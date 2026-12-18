@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 #[derive(Debug)]
 pub struct Grant {
-    pub(crate) depth: u16,
+    depth: u16,
     remaining: u16,
     timeout_secs: u32,
     tools: BTreeSet<Tool>,
@@ -40,6 +40,46 @@ impl Grant {
         grant = grant.intersect(selected)?;
         grant.remaining = grant.remaining.checked_sub(1).ok_or(Error::Budget)?;
         Ok(grant)
+    }
+
+    /// Count an entire managed subtree against the same immutable worker
+    /// profile. The approved writer prefixes, never the request's broader
+    /// repository roots, are the most a descendant may be granted.
+    pub(crate) fn reserve_tree(
+        selected: &Pin,
+        writes: &[String],
+        live_depth: u16,
+        spent: u64,
+        descendants: u16,
+        depth: u16,
+    ) -> Result<(), Error> {
+        let project = Self {
+            depth: live_depth,
+            remaining: u16::MAX,
+            timeout_secs: 30,
+            tools: Tool::ALL.into(),
+            skills: BTreeSet::new(),
+            mcp: BTreeSet::new(),
+            files: writes.iter().cloned().collect(),
+            billing: super::Billing::Subscription,
+            target: super::Target::Local,
+        };
+        let mut root = project.intersect(selected)?;
+        if depth > root.depth {
+            return Err(Error::Depth);
+        }
+        let charge = spent
+            .checked_add(1)
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or(Error::Budget)?;
+        root.remaining = root.remaining.checked_sub(charge).ok_or(Error::Budget)?;
+        // A managed reservation names an aggregate, not individual nodes.
+        // Transfer its entire allowance at once under the same child policy.
+        let child = root.delegate(selected, descendants)?;
+        if child.files.is_empty() || !child.tools.contains(&Tool::Write) {
+            return Err(Error::Unsupported);
+        }
+        Ok(())
     }
 
     fn intersect(&self, selected: &Pin) -> Result<Self, Error> {

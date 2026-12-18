@@ -769,23 +769,35 @@ impl Schedule {
         if !a.provider.controlled || t.requirements.delegation == Delegation::Opaque {
             return Some(Opaque);
         }
-        let worker = if crate::execution::writer(task).is_some() {
-            match g.agent(crate::profiles::Slot::Worker) {
-                Ok(pin) => pin,
-                Err(_) => return Some(Permission),
-            }
-        } else {
-            None
-        };
-        let allowed_depth = worker.map_or(a.budget.depth, |pin| a.budget.depth.min(pin.depth));
-        if matches!(t.requirements.delegation, Delegation::Managed{depth,..} if depth > allowed_depth)
+        if matches!(t.requirements.delegation, Delegation::Managed{depth,..} if depth > a.budget.depth)
         {
             return Some(Depth);
         }
-        if let Some(pin) = worker
-            && spent + u64::from(t.requirements.slots()) > u64::from(pin.profile.definition.budget)
-        {
-            return Some(Attempts);
+        if let Some(scope) = crate::execution::writer(task) {
+            use crate::profiles::{Error as ProfileError, Grant, Slot};
+            let pin = match g.agent(Slot::Worker) {
+                Err(_) => return Some(Permission),
+                Ok(pin) => pin,
+            };
+            if let Some(pin) = pin {
+                if let Delegation::Managed { descendants, depth } = t.requirements.delegation {
+                    match Grant::reserve_tree(
+                        pin,
+                        &scope.write,
+                        a.budget.depth,
+                        spent,
+                        descendants,
+                        depth,
+                    ) {
+                        Err(ProfileError::Depth) => return Some(Depth),
+                        Err(ProfileError::Budget) => return Some(Attempts),
+                        Err(_) => return Some(Permission),
+                        Ok(()) => {}
+                    }
+                } else if spent >= u64::from(pin.profile.definition.budget) {
+                    return Some(Attempts);
+                }
+            }
         }
         if t.retry_exhausted(a.budget.attempts) {
             return Some(Attempts);
