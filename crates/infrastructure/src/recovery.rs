@@ -76,6 +76,9 @@ pub struct Notice {
     pub cause: Cause,
     #[serde(default)]
     pub cancel_requested: bool,
+    /// Derived from the current journal in the same read as the notice.
+    #[serde(skip)]
+    pub terminal: bool,
 }
 
 impl Notice {
@@ -86,6 +89,7 @@ impl Notice {
             task: Some(launch.task.id.clone()),
             cause,
             cancel_requested: launch.lease.cancel_requested,
+            terminal: false,
         }
     }
 }
@@ -152,6 +156,7 @@ impl Pending {
             task: None,
             cause,
             cancel_requested,
+            terminal: false,
         })
     }
 }
@@ -284,8 +289,8 @@ impl SqliteJournal {
     }
 
     pub async fn recovery_inbox(&self, project: Option<ProjectId>) -> Result<Vec<Notice>, Error> {
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT state FROM visible_recovery_notices
+        let rows: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT state, terminal FROM visible_recovery_notices
              WHERE ?1 IS NULL OR project_id=?1 ORDER BY target",
         )
         .bind(project.map(|id| id.to_string()))
@@ -293,8 +298,30 @@ impl SqliteJournal {
         .await
         .map_err(storage)?;
         rows.iter()
-            .map(|row| history::decode(row).map_err(storage))
+            .map(|(row, terminal)| {
+                let mut notice: Notice = history::decode(row).map_err(storage)?;
+                notice.terminal = *terminal;
+                Ok(notice)
+            })
             .collect()
+    }
+
+    /// The SQL predicate fences a delayed click against the latest receipt.
+    /// No grant, evidence, approval or workflow revision is changed.
+    pub async fn dismiss_terminal_notice(&self, target: Target) -> Result<(), Error> {
+        let deleted = sqlx::query(
+            "DELETE FROM recovery_notices WHERE target=?1 AND EXISTS (
+                SELECT 1 FROM visible_recovery_notices WHERE target=?1 AND terminal
+            )",
+        )
+        .bind(history::encode(&target).map_err(storage)?)
+        .execute(&self.pool)
+        .await
+        .map_err(storage)?;
+        if deleted.rows_affected() != 1 {
+            return Err(Error::Stale);
+        }
+        Ok(())
     }
 
     pub async fn save_recovery_notice(&self, notice: &Notice) -> Result<(), Error> {

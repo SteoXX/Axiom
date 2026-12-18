@@ -11,6 +11,8 @@ discovery = json.loads((root / "t3-0.1.16.json").read_text())
 report = json.loads((root / "clarification-0.1.16.json").read_text())
 thread = report["thread"]
 key = " ".join(args)
+if key == "--version" and (root / "timeout-discovery").is_file():
+    time.sleep(120)
 if key in discovery:
     value = discovery[key]
     if key == "thread show --help":

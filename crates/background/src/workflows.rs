@@ -75,6 +75,7 @@ pub enum Command {
     Refresh(RunId, RepositoryId, i64),
     Preview(RunId),
     Recover(RecoveryTarget),
+    DismissRecovery(RecoveryTarget),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -164,11 +165,7 @@ impl Command {
 }
 
 async fn provider() -> Result<LocalCli, clarification::Error> {
-    T3.local()
-        .await
-        .ok()
-        .and_then(|(_, cli)| cli)
-        .ok_or(clarification::Error::Unavailable)
+    recovery::local().await
 }
 
 pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
@@ -240,10 +237,11 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
             }
             if cancel
                 && let Ok(Some(run)) = &result
-                && run
-                    .binding
-                    .as_ref()
-                    .is_some_and(|binding| binding.status == feature::AgentStatus::Running)
+                && (run.phase == feature::Phase::Launching
+                    || run
+                        .binding
+                        .as_ref()
+                        .is_some_and(|binding| binding.status == feature::AgentStatus::Running))
             {
                 recovery::note(
                     ctx,
@@ -340,6 +338,9 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
         }
         Command::Preview(run) => Reply::Preview(db.delivery_candidates(run).await),
         Command::Recover(target) => Reply::Recovery(crate::recovery::refresh(ctx, target).await),
+        Command::DismissRecovery(target) => {
+            Reply::Recovery(db.dismiss_terminal_notice(target).await)
+        }
     }
 }
 

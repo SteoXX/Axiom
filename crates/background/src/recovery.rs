@@ -72,7 +72,9 @@ pub async fn refresh(ctx: &Context, target: Target) -> Result<(), Error> {
         }
     }
     let Some(operation) = selected else {
-        return ctx.db.clear_recovery_notice(target).await;
+        // A late status check must never double as a dismissal of a
+        // terminal diagnostic. Resolved targets are already hidden by SQL.
+        return Err(Error::Stale);
     };
     let provider = if needs_provider(&operation) {
         local().await

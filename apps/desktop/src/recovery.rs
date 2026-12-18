@@ -54,9 +54,11 @@ fn Item(language: Language, notice: Notice, open_run: EventHandler<RunTarget>) -
             .read()
             .as_ref()
             .is_none_or(|s| s.reconciling);
+    let terminal = notice.terminal;
     let title = language.recovery_title(target);
     let description = language.recovery_guidance(notice.cause);
     let copy = language.recovery();
+    let action = if terminal { copy.dismiss } else { copy.check };
     rsx! {
         section { class: "inbox-detail", "data-recovery-run": "{run}",
             div { class: "inbox-heading",
@@ -70,24 +72,30 @@ fn Item(language: Language, notice: Notice, open_run: EventHandler<RunTarget>) -
                 p { "{copy.cancel}" }
             }
             p { "{description}" }
+            if terminal { p { "{copy.terminal}" } }
             div { class: "inbox-footer",
                 button { disabled, onclick: move |_| {
                     busy.set(true);
                     feedback.set(None);
                     spawn(async move {
-                        let result = crate::lifecycle::submit(Command::Recover(target)).await;
+                        let command = if terminal {
+                            Command::DismissRecovery(target)
+                        } else {
+                            Command::Recover(target)
+                        };
+                        let result = crate::lifecycle::submit(command).await;
                         feedback.set(Some(matches!(result, Ok(Reply::Recovery(Ok(()))))));
                         busy.set(false);
                     });
-                }, "{copy.check}" }
+                }, "{action}" }
                 if let Some(link) = open {
                     button { onclick: move |_| open_run.call(link.clone()), "{language.inbox().open_run}" }
                 }
             }
-            if busy() { p { role: "status", aria_label: copy.checking, "{copy.checking}" } }
+            if busy() && !terminal { p { role: "status", aria_label: copy.checking, "{copy.checking}" } }
             else if let Some(result) = feedback() {
-                if result { p { role: "status", aria_label: copy.checked, "{copy.checked}" } }
-                else { p { role: "alert", aria_label: copy.failed, "{copy.failed}" } }
+                if result && !terminal { p { role: "status", aria_label: copy.checked, "{copy.checked}" } }
+                else if !result { p { role: "alert", aria_label: copy.failed, "{copy.failed}" } }
             }
         }
     }

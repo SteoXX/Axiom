@@ -95,7 +95,7 @@ Pause stops new work. Cancel requests termination of active sessions where suppo
 
 Closing the UI does not stop the M7 local engine. A powered-off coordinating computer cannot advance Axiom steps. See [linked execution](adr/002-t3-only-remote.md).
 
-On engine startup, [reconciliation](adr/019-interruption-recovery.md) first reads the saved sessions, owned Git refs, candidates and pending deliveries. Previously authorized scheduling resumes after that pass. The Inbox shows the operation that needs attention and offers **Check original status**. This action reads the original receipt and cannot submit the effect again. A linked session remains a T3-only target. Timeouts, unavailable routes, explicit quota reports and requested cancellations retain their separate meaning while the engine waits for proof of the outcome.
+On engine startup, [reconciliation](adr/019-interruption-recovery.md) first reads the saved sessions, owned Git refs, candidates and pending deliveries. Previously authorized scheduling resumes after that pass. The Inbox shows the operation that needs attention and offers **Check original status**. This action reads the original receipt and cannot submit the effect again. **Dismiss notice** is available only for terminal failures or invalidated results. It preserves the recorded outcome and any checkout. A linked session remains a T3-only target. Timeouts, unavailable routes, explicit quota reports and requested cancellations retain their separate meaning while the engine waits for proof of the outcome.
 
 ## Approved plan admission
 

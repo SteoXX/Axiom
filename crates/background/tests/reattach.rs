@@ -303,7 +303,16 @@ async fn pause_and_cancel_reach_the_owner_while_a_launch_is_unresolved() {
     assert!(cancelled.cancelled);
     assert_eq!(cancelled.id, run.id);
     assert_eq!(cancelled.phase, run.phase);
+    assert!(cancelled.binding.is_none());
     assert!(!cancelled.permits_replacement());
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].target,
+        Target::Implementation(run.id.try_into().unwrap())
+    );
+    assert_eq!(notices[0].cause, Cause::CancelRequested);
+    assert!(notices[0].cancel_requested);
     fs::write(path.join("release"), "").unwrap();
     assert_eq!(launch.await.unwrap(), Err(feature::Error::Stale));
     assert_eq!(
@@ -445,6 +454,24 @@ async fn a_live_engine_reports_a_lost_start_receipt_without_dispatching_again() 
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].target, target);
     assert_eq!(notices[0].cause, Cause::ProviderUnavailable);
+
+    fs::write(path.join("timeout-discovery"), "").unwrap();
+    let timed_out = tokio::time::timeout(
+        Duration::from_secs(25),
+        client.workflow(Command::Clarify(original.revision, Clarify::Inspect)),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(timed_out,
+        Ok(Reply::Clarification(result)) if *result == Err(axiom_engine::clarification::Error::Timeout)
+    ));
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(original.clone()));
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].target, target);
+    assert_eq!(notices[0].cause, Cause::Timeout);
+    fs::remove_file(path.join("timeout-discovery")).unwrap();
+
     let Reply::Clarification(result) = client
         .workflow(Command::Clarify(original.revision, Clarify::Inspect))
         .await
@@ -472,7 +499,7 @@ async fn a_live_engine_reports_a_lost_start_receipt_without_dispatching_again() 
     assert_eq!(notices[0].target, answer_target);
     assert!(matches!(
         client.workflow(Command::Recover(target)).await,
-        Ok(Reply::Recovery(Ok(())))
+        Ok(Reply::Recovery(Err(axiom_engine::scheduler::Error::Stale)))
     ));
     assert_eq!(Journal::current(&db).await.unwrap(), Some(answer));
     assert!(!path.join("answer-inspected").exists());

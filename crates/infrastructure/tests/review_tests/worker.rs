@@ -500,6 +500,14 @@ async fn restart_inspects_the_original_turn_even_if_its_worktree_is_missing() {
         drive(&db, &held, &threads, Step::Recover).await,
         Err(feature::Error::Provider(ProviderError::Timeout))
     );
+    use axiom_infrastructure::recovery::{Cause, Notice};
+    let notice = Notice::worker(&held, Cause::CheckoutChanged);
+    db.save_recovery_notice(&notice).await.unwrap();
+    assert!(db.dismiss_terminal_notice(notice.target).await.is_err());
+    assert_eq!(
+        db.recovery_inbox(None).await.unwrap(),
+        std::slice::from_ref(&notice)
+    );
     assert!(db.active().await.unwrap()[0].lease.unknown);
 
     threads.lookup_error.set(None);
@@ -525,6 +533,11 @@ async fn restart_inspects_the_original_turn_even_if_its_worktree_is_missing() {
         git(&before.repository, &["rev-parse", &before.branch]),
         before.base
     );
+    assert_eq!(db.recovery_inbox(None).await.unwrap().len(), 1);
+    assert!(db.recovery_inbox(None).await.unwrap()[0].terminal);
+    db.dismiss_terminal_notice(notice.target).await.unwrap();
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    assert_eq!(db.worker_run(operation).await.unwrap().unwrap(), after);
     assert!(db.active().await.unwrap().is_empty());
 }
 

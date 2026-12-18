@@ -6,6 +6,8 @@ pub(crate) struct Recovery {
     pub checked: &'static str,
     pub failed: &'static str,
     pub check: &'static str,
+    pub dismiss: &'static str,
+    pub terminal: &'static str,
     pub cancel: &'static str,
 }
 
@@ -22,6 +24,11 @@ impl Language {
                 "Il motore non ha potuto controllare questa operazione.",
             ),
             check: self.translated("Check original status", "Controlla lo stato originale"),
+            dismiss: self.translated("Dismiss notice", "Nascondi avviso"),
+            terminal: self.translated(
+                "This attempt has ended. Dismissing the notice keeps the work and its recorded result.",
+                "Il tentativo è terminato. Nascondere l’avviso conserva il lavoro e l’esito registrato.",
+            ),
             cancel: self.translated("Cancellation requested", "Annullamento richiesto"),
         }
     }
