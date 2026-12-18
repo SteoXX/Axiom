@@ -102,14 +102,21 @@ impl Generation {
         &self,
         slot: crate::profiles::Slot,
     ) -> Result<Option<&crate::profiles::Pin>, ProviderError> {
-        let Some(pins) = self
-            .workspace
-            .as_ref()
-            .and_then(|w| w.settings.profiles.as_ref())
-        else {
+        let Some(workspace) = self.workspace.as_ref() else {
             return Ok(None);
         };
+        let Some(pins) = workspace.settings.profiles.as_ref() else {
+            return if workspace.settings.routing.is_some() {
+                Err(ProviderError::Denied)
+            } else {
+                Ok(None)
+            };
+        };
         let pin = pins.agents.get(&slot).ok_or(ProviderError::Denied)?;
+        if workspace.settings.routing.is_some() {
+            self.routing(slot, false)?;
+            return Ok(Some(pin));
+        }
         pin.require(slot).map_err(|_| ProviderError::Denied)?;
         if slot == crate::profiles::Slot::Planner
             && pin
@@ -121,6 +128,38 @@ impl Generation {
             return Err(ProviderError::ModelUnavailable);
         }
         Ok(Some(pin))
+    }
+
+    /// The engine first checks the frozen project rules. Live capacity and
+    /// observations can only narrow those choices before admission.
+    pub fn routing(
+        &self,
+        slot: crate::profiles::Slot,
+        fix: bool,
+    ) -> Result<Option<crate::routing::Decision>, ProviderError> {
+        let Some(settings) = self
+            .workspace
+            .as_ref()
+            .map(|w| &w.settings)
+            .filter(|s| s.routing.is_some())
+        else {
+            return Ok(None);
+        };
+        let explicit = (slot == crate::profiles::Slot::Planner).then_some(self.model);
+        let decision = settings
+            .routing_preview(slot, explicit, fix)
+            .ok_or(ProviderError::Denied)?;
+        if decision.chosen.is_none() {
+            return Err(
+                if explicit.is_some() && decision.request.preferred.is_some_and(|m| m != self.model)
+                {
+                    ProviderError::ModelUnavailable
+                } else {
+                    ProviderError::Denied
+                },
+            );
+        }
+        Ok(Some(decision))
     }
 
     /// Correlation marker for the active turn. Reviewed edits have no turn.

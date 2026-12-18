@@ -268,7 +268,10 @@ impl SqliteJournal {
                 (prior, changes, p.stopped, p.optional_limits)
             })
             .unwrap_or_default();
-        let job = Job {
+        let mut job = Job {
+            routing: g
+                .routing(axiom_engine::profiles::Slot::Reviewer, false)?
+                .map(Box::new),
             agent: g
                 .agent(axiom_engine::profiles::Slot::Reviewer)?
                 .cloned()
@@ -282,10 +285,15 @@ impl SqliteJournal {
             },
         };
         let requested_route = cli.review_route(&job);
-        if let Some(pin) = &job.agent
-            && pin.profile.definition.preferred.is_some()
-            && pin.route().ok() != requested_route
-        {
+        let expected = if let Some(decision) = &job.routing {
+            Some(decision.profile()?)
+        } else {
+            job.agent
+                .as_ref()
+                .filter(|pin| pin.profile.definition.preferred.is_some())
+                .and_then(|pin| pin.route().ok())
+        };
+        if expected.is_some() && expected != requested_route {
             return Err(Error::Provider(axiom_engine::clarification::Error::Denied));
         }
         let provider = cli.preflight(&job).await?;
@@ -320,6 +328,19 @@ impl SqliteJournal {
             if spent >= i64::from(pin.profile.definition.budget) {
                 return Err(Error::Provider(axiom_engine::clarification::Error::Limit));
             }
+        }
+        if let Some(decision) = job.routing.take() {
+            let checked =
+                crate::routing::admitted(*decision, &current, &provider, 1).map_err(storage)?;
+            crate::routing::record(
+                &mut tx,
+                &current,
+                axiom_engine::routing::Point::Review(job.id),
+                &checked,
+            )
+            .await
+            .map_err(storage)?;
+            job.routing = Some(Box::new(checked));
         }
         let cosmetics = current
             .workspace

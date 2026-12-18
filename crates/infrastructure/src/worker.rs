@@ -243,9 +243,10 @@ pub async fn drive(
         .into_iter()
         .find(|l| l.lease.operation == launch.lease.operation)
         .ok_or(Error::Stale)?;
-    if !saved.scopes_valid()
+    if !saved.evidence_valid()
         || saved.generation != launch.generation
         || saved.task != launch.task
+        || saved.routing != launch.routing
         || saved.requirements != launch.requirements
         || saved.lease.provider_capacity != launch.lease.provider_capacity
         || saved.lease.slots != launch.lease.slots

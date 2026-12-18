@@ -429,6 +429,7 @@ mod review_tests {
     mod profiles;
     mod quality;
     mod repair;
+    mod routing;
     mod scheduler;
     mod worker;
     use super::*;

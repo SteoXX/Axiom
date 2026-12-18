@@ -36,7 +36,7 @@ pub(super) fn Inspector(
     };
     let id = task.id.clone();
     let original = task.clone();
-    let worker = crate::agents::selection(language, &g, axiom_engine::profiles::Slot::Worker);
+    let worker = crate::agents::task_choice(language, &g, &task);
     rsx! {
         div {class:"workspace-block plan-inspector","data-inspect":"{task.id}",
             div {
@@ -54,7 +54,12 @@ pub(super) fn Inspector(
                     strong {"{crate::pipeline::label(language,t.state)}"}
                     if axiom_engine::execution::writer(&task).is_some() {
                         p {"{language.workspace().local} · T3 Code · Codex"}
-                        p {"{worker}"}
+                        if let Some(record)=view.worker.as_ref() && t.operation.is_some() && t.operation==view.operation {
+                            p {{language.model(match record.profile {
+                                axiom_engine::clarification::Profile::LocalCodex=>Model::SolMedium,
+                                axiom_engine::clarification::Profile::TerraHigh=>Model::TerraHigh,
+                            })}}
+                        } else {p {"{worker}"}}
                     } else {
                         p {{language.pipeline().local_suite}}
                     }

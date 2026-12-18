@@ -76,6 +76,10 @@ pub enum Scope {
 pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profiles: Option<Box<crate::profiles::Pins>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<Box<crate::routing::Policy>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routing_history: Vec<crate::routing::History>,
     pub revision: i64,
     pub user: Overrides,
     pub project: Overrides,
@@ -104,6 +108,10 @@ pub struct Resolved<T> {
 pub struct EffectiveSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profiles: Option<Box<crate::profiles::Pins>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<Box<crate::routing::Policy>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routing_history: Vec<crate::routing::History>,
     pub revision: i64,
     pub autonomy: Resolved<Autonomy>,
     pub limits: BTreeMap<Limit, Resolved<u16>>,
@@ -248,6 +256,8 @@ impl Settings {
         }
         Ok(EffectiveSettings {
             profiles,
+            routing: self.routing.clone(),
+            routing_history: self.routing_history.clone(),
             revision: self.revision,
             autonomy: self.resolve(Autonomy::default(), |p| p.autonomy),
             limits,

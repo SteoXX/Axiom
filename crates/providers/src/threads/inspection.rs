@@ -11,6 +11,15 @@ fn selected(job: &Job) -> Result<Profile, Error> {
     let Some(pin) = &job.agent else {
         return Ok(Profile::LocalCodex);
     };
+    if let Some(decision) = &job.routing {
+        let preview = decision
+            .policy
+            .preview(axiom_engine::profiles::Slot::Reviewer, pin, None);
+        if !decision.admitted_by(&preview) {
+            return Err(Error::Denied);
+        }
+        return decision.profile();
+    }
     pin.require(axiom_engine::profiles::Slot::Reviewer)
         .map_err(|_| Error::Denied)?;
     pin.route().map_err(|_| Error::ModelUnavailable)

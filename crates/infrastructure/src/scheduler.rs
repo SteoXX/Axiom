@@ -49,11 +49,11 @@ async fn append(
         Event::Control(Control::Pause) => ("Pause", None),
         Event::Control(Control::Resume) => ("Resume", None),
         Event::Control(Control::Cancel) => ("Cancel", None),
-        Event::Control(Control::Retry(id)) => (
+        Event::Control(Control::Retry(ref id)) => (
             "Retry",
             s.tasks
                 .iter()
-                .find(|t| t.id == id)
+                .find(|t| &t.id == id)
                 .and_then(|t| t.operation),
         ),
         Event::Observe(op, observed) => {
@@ -101,6 +101,11 @@ async fn append(
             .map_err(storage)?
             .attempts;
         quality::task_stopped(db, s.run, request, task, attempts)
+            .await
+            .map_err(storage)?;
+    }
+    if let Event::Observe(op, observed @ (Observation::Succeeded | Observation::Failed)) = event {
+        crate::routing::outcome(db, s.project, op, observed == Observation::Succeeded, None)
             .await
             .map_err(storage)?;
     }
@@ -199,7 +204,11 @@ async fn held(db: &mut SqliteConnection) -> Result<Vec<Launch>, Error> {
         let (s, g) = load(db, run).await?.ok_or(Error::Storage)?;
         for t in &s.tasks {
             if let TaskState::Active(lease) = t.state {
-                list.push(s.launch(&g, t, lease)?);
+                let mut launch = s.launch(&g, t, lease)?;
+                crate::routing::restore(db, &mut launch, s.derived.contains_key(&t.id))
+                    .await
+                    .map_err(storage)?;
+                list.push(launch);
             }
         }
     }
@@ -520,7 +529,34 @@ impl SqliteJournal {
             retire_retries(&mut tx, &mut row.schedule, limit).await?;
         }
         for mut row in queue {
-            if let Some(launch) = row.grant(provider)? {
+            if let Some(mut launch) = row.grant(provider)? {
+                let fix = row.schedule.derived.contains_key(&launch.task.id);
+                if axiom_engine::execution::writer(&launch.task).is_some()
+                    && let Some(decision) = launch
+                        .generation
+                        .routing(axiom_engine::profiles::Slot::Worker, fix)
+                        .map_err(storage)?
+                {
+                    if launch.task.target != decision.request.target {
+                        return Err(Error::Invalid);
+                    }
+                    let decision = crate::routing::admitted(
+                        decision.for_task(&launch.task),
+                        &launch.generation,
+                        provider,
+                        launch.lease.slots.try_into().map_err(storage)?,
+                    )
+                    .map_err(storage)?;
+                    let point = axiom_engine::routing::Point::Worker {
+                        operation: launch.lease.operation,
+                        task: launch.task.id.clone(),
+                        fix,
+                    };
+                    crate::routing::record(&mut tx, &launch.generation, point, &decision)
+                        .await
+                        .map_err(storage)?;
+                    launch.routing = Some(Box::new(decision));
+                }
                 append(
                     &mut tx,
                     &row.schedule,

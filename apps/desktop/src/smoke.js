@@ -590,9 +590,27 @@ await waitFor(baseline + '[aria-pressed=true]');
 if (shell.querySelector("#agent-save") || shell.querySelector(baseline).textContent.includes("Scoped worker")) {
     throw new Error("Editing a duplicate mutated the original");
 }
+dioxus.send("routing");
+(await waitFor("#routing-open")).click();
+await waitFor('.route-entry[data-chosen="true"]');
+if (shell.querySelectorAll(".route-modes button").length !== 6) throw new Error("Missing execution profile");
+(await waitFor('[data-mode="Custom"]')).click();
+await waitFor("#routing-save:disabled");
+(await waitFor('[data-add="TerraHigh"]')).click();
+await waitFor("#routing-save:enabled");
+(await waitFor('[data-add="SolMedium"]')).click();
+await waitFor(".priority-choice:nth-child(2)");
+(await waitFor("#routing-save:enabled")).click();
+await waitFor('[data-routing-revision="1"]');
+if (!shell.querySelector('.route-entry[data-chosen="true"] summary').textContent.toLowerCase().includes("terra")) {
+    throw new Error("Custom priority was not applied");
+}
+(await waitFor("#new-request:enabled")).click();
+await waitFor("#request-routing .route-log:nth-of-type(3)");
+if (!shell.querySelector("#request-routing").textContent.toLowerCase().includes("terra")) throw new Error("Lost project routing policy");
 languageButton.click();
 await verifyMetadata(initialLanguage);
-return `${width}x${height}, Axiom, T3 setup, agent profiles, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
+return `${width}x${height}, Axiom, T3 setup, agent profiles and routing, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
 
 } catch (error) {
     return "SMOKE_ERROR " + error.message;

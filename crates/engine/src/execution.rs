@@ -123,9 +123,9 @@ pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
     })
 }
 
-fn check_route(g: &Generation, threads: &impl FeatureThreads) -> Result<(), Error> {
-    if let Some(pin) = g.agent(crate::profiles::Slot::Worker)?
-        && pin.route().ok() != Some(threads.route())
+fn check_route(launch: &Launch, threads: &impl FeatureThreads) -> Result<(), Error> {
+    if let Some(route) = launch.worker_profile()?
+        && route != threads.route()
     {
         return Err(Error::Provider(crate::clarification::Error::Denied));
     }
@@ -137,7 +137,7 @@ pub async fn start<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads>(
     launch: &Launch,
     root: &Path,
 ) -> Result<Run, Error> {
-    check_route(&launch.generation, &worker.threads)?;
+    check_route(launch, &worker.threads)?;
     let (task, repo) = local_writer(&launch.generation).ok_or(Error::InvalidInput)?;
     let Target::Local(path) = &repo.target else {
         return Err(Error::InvalidInput);
@@ -158,7 +158,7 @@ pub async fn start_pinned<J: Journal, G: Worktrees + CandidateOps, P: FeatureThr
     root: &Path,
     suite: &Suite,
 ) -> Result<Run, Error> {
-    check_route(&launch.generation, &worker.threads)?;
+    check_route(launch, &worker.threads)?;
     let task = &launch.task;
     let scope = writer(task).ok_or(Error::InvalidInput)?;
     if !supported(&launch.generation) || launch.lease.cancel_requested || launch.lease.slots != 1 {

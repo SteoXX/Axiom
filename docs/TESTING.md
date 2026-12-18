@@ -341,3 +341,9 @@ python3 -B scripts/m8/test_qualify_t3.py
 ```
 
 The [native smoke](../apps/desktop/src/smoke.js) opens Agents on a synthetic project with no T3 executable. Check all twelve immutable roles, duplicate Developer, reject a zero start timeout, change the network permission and switch languages. Save, assign and confirm the warning before launch. Reset and compare the copy and original. For a keyboard walkthrough use the [alpha fixture](design/alpha/README.md#reproduce) and open Agents with the command menu. Tab to Developer, press Enter, duplicate and inspect the file scope and tool checkboxes. Compare the [English catalog](design/m8/agents-en.png) and [Italian editor](design/m8/tools-it.png). Verify Runs still shows the recorded revision after resetting a copy. Imported runs must report that a snapshot is unavailable.
+
+## Model routing
+
+Run `cargo test --locked -p axiom-engine --test routing` and `cargo test --locked -p axiom-infrastructure --test planning` with synthetic provider observations. Check all six modes, different permutations, missing measurements, exhausted quota, context, target and billing denials. Verify stored selections for planning, work, corrections and review survive restart. Changing the project must leave previously reviewed grants intact. No provider account is required.
+
+In a temporary project open **Agents → Model routing**. Choose Custom with an empty list and verify save is disabled. Put Terra High before Sol Medium, save and open New request. Planning should retain its explicit Sol Medium selection while the two other roles prefer Terra High. Check the alternatives using only the keyboard. A disabled tool in the assigned profile should block an otherwise eligible route. Check the Italian controls and restore Automatic. The desktop smoke covers the custom choice in a disposable profile.

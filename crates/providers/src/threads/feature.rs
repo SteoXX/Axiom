@@ -257,7 +257,7 @@ pub struct WorkerCli {
     cli: LocalCli,
     admitted: Option<WorkerPool>,
     route: Profile,
-    custom: bool,
+    verify_effort: bool,
     timeout_secs: u32,
 }
 
@@ -267,7 +267,7 @@ impl LocalCli {
             cli: self.clone(),
             admitted: None,
             route: Profile::LocalCodex,
-            custom: false,
+            verify_effort: false,
             timeout_secs: 30,
         }
     }
@@ -276,7 +276,7 @@ impl LocalCli {
 impl WorkerThreads for WorkerCli {
     fn for_grant(mut self, launch: &Launch) -> Result<Self, Error> {
         self.route = Profile::LocalCodex;
-        self.custom = false;
+        self.verify_effort = false;
         self.timeout_secs = 30;
         if axiom_engine::execution::writer(&launch.task).is_none() {
             // A local verifier runs the approved checks without a model.
@@ -287,8 +287,8 @@ impl WorkerThreads for WorkerCli {
             .generation
             .agent(axiom_engine::profiles::Slot::Worker)?
         {
-            self.route = pin.route().map_err(|_| Error::Denied)?;
-            self.custom = !pin.profile.builtin;
+            self.route = launch.worker_profile()?.ok_or(Error::Denied)?;
+            self.verify_effort = !pin.profile.builtin || launch.routing.is_some();
             self.timeout_secs = pin.profile.definition.timeout_secs;
         }
         self.admitted = launch
@@ -429,7 +429,7 @@ impl FeatureThreads for WorkerCli {
 
     async fn preflight(&self, run: &Run) -> Result<(), Error> {
         self.require_grant().await?;
-        if self.custom || self.route != Profile::LocalCodex {
+        if self.verify_effort || self.route != Profile::LocalCodex {
             super::require_flags(&self.cli.0, "thread", "configure", &["--json"]).await?;
         }
         self.cli.preflight(run).await
@@ -453,7 +453,7 @@ impl FeatureThreads for WorkerCli {
             return Err(Error::Stale);
         }
         let observed = self.cli.find(run).await?;
-        if self.custom
+        if self.verify_effort
             && run.profile == Profile::LocalCodex
             && let Some(binding) = &observed
         {
@@ -661,6 +661,23 @@ esac
                 assert_eq!(found, Err(Error::Stale))
             } else {
                 assert_eq!(found, Ok(run.binding.clone()))
+            }
+        }
+        // A routed built-in Sol worker also needs a verified effort before
+        // the terminal observation can contribute to future rankings.
+        let mut worker = cli.worker();
+        worker.verify_effort = true;
+        run.profile = Profile::LocalCodex;
+        report["thread"]["model"] = json!(Profile::MODEL);
+        report["messages"][0]["text"] = json!(prompt(&run, "brief"));
+        fs::write(dir.path().join("report"), report.to_string()).unwrap();
+        for effort in ["high", "medium"] {
+            fs::write(dir.path().join("selection"),json!({"instanceId":"codex","model":Profile::MODEL,"options":[{"id":"reasoningEffort","value":effort}]}).to_string()).unwrap();
+            let found = worker.find(&run).await;
+            if effort == "high" {
+                assert_eq!(found, Err(Error::Stale));
+            } else {
+                assert_eq!(found, Ok(run.binding.clone()));
             }
         }
         assert_eq!(

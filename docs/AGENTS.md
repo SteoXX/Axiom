@@ -50,3 +50,22 @@ The timeout bounds receipt of a launch acknowledgement (1–30 seconds). The lau
 | Custom | Use explicit rules inside the same ceilings |
 
 A subscription without reported cost is recorded as unknown or included usage, never as measured zero. Cost and quota estimates must display their source and age.
+
+### Choosing a project policy
+
+Open **Agents → Model routing**. Choose an execution profile and inspect the configuration for each role. **Custom** uses only the listed choices. Add a model and effort pair, move it with the arrow buttons or remove it. Select **Save routing**. A separate opt-in permits the named alternative in a profile if its preferred choice is excluded. It grants no additional target or billing permission. The explicit planning model still applies. Open **New request → Model routing** for the preview with the actual planning selection and project history. A changed policy applies to future runs.
+
+All six modes use the same [eligibility checks and recording rules](adr/021-routing.md). The current adapter offers local T3 subscription routes only. Configuration, adapter readiness and model access are separate observations. Access, context window, quota and cost can be unknown. If a minimum context is required, unknown capacity cannot satisfy it. Exhausted observed quota excludes the choice. A model rejection after dispatch requires an explicit new decision. An uncertain launch may only be inspected.
+
+**Runs** and **Pipeline** show routing decisions. Expand a revision or operation, then a model for recorded availability, tools, capacity, billing and measurements. Smaller scores rank first. Only compare dimensions reported for every eligible model. The relative rank counts how many eligible choices are better on that dimension. Cost and elapsed time favor lower values. Quality favors higher successful completion rates. Use at least three observed outcomes per project, role, repair class and model. The duration includes the interval through terminal observation and can include local checks. It is not a provider latency measurement.
+
+| Mode | Cost rank weight | Time rank weight | Quality rank weight |
+| --- | ---: | ---: | ---: |
+| Automatic, single-scope implementation | 1 | 1 | 1 |
+| Automatic, integration, correction or review | 0 | 1 | 4 |
+| Economy | 16 | 1 | 4 |
+| Balanced | 1 | 1 | 1 |
+| Performance | 1 | 16 | 4 |
+| Maximum Quality | 1 | 4 | 16 |
+
+Automatic treats integration roles, multiple repositories and joins of more than one predecessor as higher uncertainty. Its quality weight increases on these tasks. The execution consent lists the choices by task. Custom uses the position in the ordered list. A configured preference takes precedence over weighted ranking. Ties follow Sol Medium, Terra High, Sol High and Astra High. Worker and review transports support the first two pairs. Stable ordering preserves Sol Medium in an empty project. A cost input uses millionths of a US dollar per task. Quota uses remaining turns. Each measure retains source and age at selection. An unavailable amount stays unknown.

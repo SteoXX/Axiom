@@ -284,8 +284,22 @@ pub(crate) fn Controls(
 ) -> Element {
     let l = language.pipeline();
     use axiom_engine::profiles::Slot;
-    let worker = crate::agents::selection(language, &g, Slot::Worker);
-    let reviewer = crate::agents::selection(language, &g, Slot::Reviewer);
+    let worker = g
+        .plan()
+        .into_iter()
+        .flat_map(|plan| &plan.tasks)
+        .filter(|task| execution::writer(task).is_some())
+        .map(|task| {
+            format!(
+                "{} · {}",
+                task.id,
+                crate::agents::task_choice(language, &g, task)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let fix = crate::agents::selection(language, &g, Slot::Worker, true);
+    let reviewer = crate::agents::selection(language, &g, Slot::Reviewer, false);
     let has_writer = g
         .plan()
         .is_some_and(|p| p.tasks.iter().any(|t| execution::writer(t).is_some()));
@@ -309,7 +323,7 @@ pub(crate) fn Controls(
                     let revision=view.current.as_ref().map_or(0,|r|r.revision);
                     let reviewing=driver.read().reviewing.contains(&run);
                     rsx!{
-                        review::Panel { schedule:s, view, language, discovery, reviewer, worker, disabled:disabled || !online }
+                        review::Panel { schedule:s, view, language, discovery, reviewer, worker:fix, disabled:disabled || !online }
                         for key in [(run,sequence,revision)] {
                             publication::Panel {
                                 key:"{key:?}", run, sequence, finished, language,

@@ -179,6 +179,27 @@ async fn profile_edits_are_serialized_by_the_owner_and_visible_to_read_only_clie
     }
     assert_eq!(db.profiles(project).await.unwrap(), saved.unwrap());
     assert_eq!(db.profiles(project).await.unwrap().revision, 1);
+    use axiom_engine::routing::{Error as RoutingError, Mode, Policy};
+    let policy = Policy {
+        mode: Mode::Performance,
+        ..Policy::default()
+    };
+    let update = || Command::Routing(project, Box::new(policy.clone()));
+    let (a, b) = tokio::join!(first.workflow(update()), second.workflow(update()));
+    let mut revision = None;
+    for reply in [a, b] {
+        let Reply::Routing(reply) = reply.unwrap() else {
+            panic!("unexpected reply")
+        };
+        match *reply {
+            Ok(saved) => assert!(revision.replace(saved).is_none()),
+            Err(error) => assert_eq!(error, RoutingError::Stale),
+        }
+    }
+    let saved = revision.unwrap();
+    assert_eq!(saved.revision, 1);
+    assert_eq!(saved.mode, Mode::Performance);
+    assert_eq!(db.routing(project).await.unwrap(), saved);
     first.quit(&first.status().await.unwrap()).await.unwrap();
     host.stopped().await;
 }

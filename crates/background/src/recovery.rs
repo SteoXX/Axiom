@@ -161,7 +161,7 @@ fn needs_provider(operation: &Pending) -> bool {
     match operation {
         Pending::Draft(_) | Pending::Publication(_) => false,
         Pending::Worker(launch) => {
-            launch.scopes_valid() && launch.task.target == axiom_engine::linked::Target::Local
+            launch.evidence_valid() && launch.task.target == axiom_engine::linked::Target::Local
         }
         Pending::Implementation(run) => {
             run.phase == feature::Phase::Launching || agent_running(run)
@@ -240,7 +240,7 @@ async fn observe(
         Pending::Worker(launch) => {
             return if launch.task.target != axiom_engine::linked::Target::Local {
                 save_worker(db, launch, Some(Cause::LinkedTarget)).await
-            } else if !launch.scopes_valid() {
+            } else if !launch.evidence_valid() {
                 save_worker(db, launch, Some(Cause::OriginalSession)).await
             } else {
                 let result = match provider {

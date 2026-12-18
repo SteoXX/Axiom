@@ -87,6 +87,19 @@ pub(super) async fn command(
     request: RequestId,
 ) -> Result<(), Error> {
     r.revision = r.revision.checked_add(1).ok_or(Error::Storage)?;
+    if let Some(route) = r.observed_route
+        && matches!(r.stage, Stage::Reviewed | Stage::Exhausted | Stage::Failed)
+    {
+        crate::routing::outcome(
+            db,
+            r.candidate().input.project,
+            r.job.id,
+            r.report.is_some(),
+            Some(route),
+        )
+        .await
+        .map_err(storage)?;
+    }
     sqlx::query(
         "INSERT INTO review_events(run_id,schedule_sequence,revision,operation,command_id,state)
           VALUES(?,?,?,?,?,?)",

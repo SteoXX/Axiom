@@ -26,8 +26,11 @@ async fn restoring_limits_during_a_pending_review_does_not_restore_consent() {
     assert_ne!(restored, shown);
     let reviewed = db.inspect_review(run, &reviewer).await.unwrap();
     assert!(reviewed.repairable());
-    assert_eq!(reviewed.requested_route, None);
-    assert_eq!(reviewed.observed_route, None);
+    assert_eq!(
+        reviewed.requested_route,
+        Some(axiom_engine::clarification::Profile::LocalCodex)
+    );
+    assert_eq!(reviewed.observed_route, reviewed.requested_route);
     assert_eq!(
         db.repair_review_at(RequestId::new(), run, reviewed.revision, shown)
             .await,
@@ -196,6 +199,20 @@ async fn reviewer_budget_counts_a_lost_receipt_across_repair_and_catalog_reset()
     );
     db.repair_review(run, review.revision).await.unwrap();
     writer(dir.path(), &db, "filter-v1 repaired", true).await;
+    use axiom_engine::routing::Point;
+    let routes = db.routes(run).await.unwrap();
+    assert!(matches!(
+        routes.last().unwrap().point,
+        Point::Worker { fix: true, .. }
+    ));
+    assert_eq!(
+        routes
+            .iter()
+            .find(|r| r.point == Point::Review(review.job.id))
+            .unwrap()
+            .decision,
+        *review.job.routing.unwrap()
+    );
     assert_eq!(
         db.start_review(run, &reviewer).await,
         Err(feature::Error::Provider(ProviderError::Limit))

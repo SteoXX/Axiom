@@ -104,7 +104,7 @@ impl Language {
         }
     }
 
-    pub(super) fn slot(self, slot: Slot) -> &'static str {
+    pub(crate) fn slot(self, slot: Slot) -> &'static str {
         match slot {
             Slot::Planner => self.translated("Planning", "Pianificazione"),
             Slot::Worker => self.translated("Implementation & fixes", "Sviluppo e correzioni"),

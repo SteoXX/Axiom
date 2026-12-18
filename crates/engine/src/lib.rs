@@ -31,5 +31,6 @@ pub mod parallel;
 pub mod planning;
 pub mod profiles;
 pub mod quality;
+pub mod routing;
 pub mod scheduler;
 pub mod settings;
