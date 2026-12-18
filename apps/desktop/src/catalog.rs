@@ -115,7 +115,10 @@ impl State {
     }
 
     pub(crate) fn needs_refresh(&self) -> bool {
-        self.error == Some(Error::SavedNeedsRefresh)
+        matches!(
+            self.error,
+            Some(Error::SavedNeedsRefresh | Error::Unconfirmed)
+        )
     }
 
     fn edit(&mut self, draft: Draft) {
@@ -148,10 +151,12 @@ async fn load(expected: i64, change: Option<Change>) -> Result<Catalog, Error> {
             let Ok(Reply::Catalog(result)) =
                 crate::lifecycle::submit(Command::Catalog(expected, change)).await
             else {
-                return Err(Error::Storage);
+                // Only a fresh catalog may authorize another edit. An
+                // increased revision alone cannot identify our operation.
+                return Err(Error::Unconfirmed);
             };
             result?;
-            db.catalog().await
+            db.catalog().await.map_err(|_| Error::SavedNeedsRefresh)
         }
         None => db.catalog().await,
     }
@@ -279,9 +284,11 @@ pub(crate) fn Projects(
                 }
             }
             if let (Some(page), Some(project)) = (view.page, selected) {
-                for id in [project.id] {
+                // A background lease finishing can refresh the catalog while
+                // the operator edits settings. Preserve the mounted draft.
+                for (id, epoch) in [(project.id, if page == Page::Settings { 0 } else { view.inspection })] {
                     ProjectPage {
-                        key: "{id}-{view.inspection}",
+                        key: "{id}-{epoch}",
                         language, page, project: id, name: project.name.clone(), archived: project.archived,
                         back: move |_| state.write().page = None
                     }

@@ -28,7 +28,7 @@ async fn journal() -> Result<SqliteJournal, Error> {
 async fn decide(command: Command) -> Result<(), Error> {
     match crate::lifecycle::submit(command).await {
         Ok(Reply::Decision(result)) => result,
-        _ => Err(Error::Unavailable),
+        _ => Err(Error::Unconfirmed),
     }
 }
 
@@ -106,7 +106,10 @@ fn Queue(
                 .await
                 .map(|_| answered);
             busy.set(false);
-            if result.is_ok() || result.is_err_and(Error::expired) {
+            if result.is_ok()
+                || result == Err(Error::Unconfirmed)
+                || result.is_err_and(Error::expired)
+            {
                 refresh();
             }
             feedback.set(Some(result));

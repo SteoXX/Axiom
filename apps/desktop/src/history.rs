@@ -146,7 +146,10 @@ fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Ele
                 spawn(async move {
                     let result = match crate::lifecycle::submit(Command::Filter(project,filter)).await {
                         Ok(Reply::Filter(result))=>result,
-                        _=>Err(Error::Storage),
+                        _=>match journal().await {
+                            Ok(db) if db.history(project).await.is_ok_and(|saved|saved.filter==filter)=>Ok(()),
+                            _=>Err(Error::Unconfirmed),
+                        },
                     };
                     save.set(Save { error: result.err(), busy: false, saved: result.is_ok() });
                 });
@@ -409,9 +412,19 @@ fn SettingsPanel(
                         let revision = saved.peek().revision;
                         status.set(Save { busy:true, ..Save::default() });
                         spawn(async move {
-                            let result = match crate::lifecycle::submit(Command::Preferences(project,revision,current,patch)).await {
+                            let result = match crate::lifecycle::submit(Command::Preferences(project,revision,current,patch.clone())).await {
                                 Ok(Reply::Preferences(result))=>*result,
-                                _=>Err(Error::Storage),
+                                _=>match journal().await {
+                                    Ok(db)=>match db.settings(project).await {
+                                        Ok(settings) if settings.revision>revision && settings.layer(current)==&patch=>Ok(settings),
+                                        Ok(settings)=>{
+                                            saved.set(settings);
+                                            Err(Error::Unconfirmed)
+                                        }
+                                        Err(_)=>Err(Error::Unconfirmed),
+                                    },
+                                    Err(_)=>Err(Error::Unconfirmed),
+                                },
                             };
                             match result {
                                 Ok(settings) => {

@@ -81,6 +81,7 @@ impl Language {
                 "Settings changed. Refresh and reapply your changes.",
                 "Le impostazioni sono cambiate. Aggiorna e riapplica le modifiche.",
             ),
+            Error::Unconfirmed => self.lifecycle().uncertain,
             Error::Missing => self.translated(
                 "Project unavailable or archived.",
                 "Progetto non disponibile o archiviato.",

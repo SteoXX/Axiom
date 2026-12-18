@@ -108,6 +108,8 @@ impl Provider {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Error {
+    /// A mutation may have completed before its reply was lost.
+    Unconfirmed,
     Offline,
     Profile,
     Worker,
