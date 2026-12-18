@@ -1,5 +1,8 @@
 //! Explicit live qualification. Use a fresh profile and synthetic inputs.
 //! One command performs at most one planning launch. Review in Canvas.
+#[path = "planning/gate.rs"]
+mod gate;
+
 use axiom_engine::{
     catalog::{Change, Registration, Target},
     clarification::ProjectId,
@@ -50,6 +53,7 @@ async fn main() -> Result<(), String> {
     let db = &planner.journal;
     let g = match action.as_str() {
         "plan" => {
+            gate::require()?;
             let input: Fixture =
                 serde_json::from_slice(&tokio::fs::read(source).await.map_err(error)?)
                     .map_err(error)?;
@@ -106,7 +110,7 @@ async fn main() -> Result<(), String> {
                 .request(
                     catalog.project(owner).ok_or("Missing project")?,
                     request,
-                    Model::SolHigh,
+                    Model::SolMedium,
                     settings,
                 )
                 .await

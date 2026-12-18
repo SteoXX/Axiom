@@ -1,5 +1,7 @@
 # Provider integration contract
 
+New live tests follow the [qualification policy](TESTING.md#live-qualification-budget), including the exact role, model, effort and shared counter. Capability examples and historical receipts below do not authorize a new launch.
+
 ## Two routes
 
 | Route | Local target | Linked target | First qualification |
