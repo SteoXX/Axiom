@@ -242,7 +242,7 @@ pub(super) async fn drive(
             }
             record
         }
-        Step::Inspect => db.integration(op).await?.ok_or(Error::Uncertain)?,
+        Step::Inspect | Step::Recover => db.integration(op).await?.ok_or(Error::Uncertain)?,
     };
     let observed = match record.phase {
         Phase::Writing => {

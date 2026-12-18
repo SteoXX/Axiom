@@ -1,19 +1,18 @@
 mod delivery;
 
 use crate::{
-    canvas::{WorkspaceView, launcher, spawn_for_tool},
+    canvas::{WorkspaceView, eligible, spawn_for_tool},
     discovery::{DiscoveryPanel, Report},
     messages::Language,
     profile_path,
 };
+use axiom_engine::feature::Journal;
 use axiom_engine::{
     clarification::{Profile, valid_input},
-    delivery::{publish, reconcile},
-    feature::{AgentStatus, Error, Feature, Phase, Run},
-    implementation::{Implementation, Request, Stage, TestCommand, inspect_local},
+    feature::{AgentStatus, Error, Phase, Run},
+    implementation::{Implementation, Request, Stage, TestCommand},
 };
-use axiom_infrastructure::{Git, Github, SqliteJournal};
-use axiom_providers::LocalCli;
+
 use delivery::{Authorization, DeliveryPanel};
 use dioxus::prelude::*;
 use std::{
@@ -97,7 +96,6 @@ pub(crate) struct View {
     error: Option<Error>,
     delivery_error: Option<Error>,
     loaded: bool,
-    auto_verify: Option<PathBuf>,
 }
 
 impl View {
@@ -173,25 +171,19 @@ impl View {
     fn should_poll(&self, online: bool, visible: bool) -> bool {
         !self.busy()
             && self.run.as_ref().is_some_and(|run| {
-                (online && (needs_t3_observation(run) || self.auto_verification_due(run)))
+                (online && needs_t3_observation(run))
                     || (visible
                         && run.implementation.as_ref().is_some_and(|task| {
-                            matches!(task.stage, Stage::Passed | Stage::Committed)
+                            matches!(
+                                task.stage,
+                                Stage::Passed
+                                    | Stage::Committed
+                                    | Stage::Testing
+                                    | Stage::Committing
+                                    | Stage::Worker
+                            ) && !run.cancelled
                         }))
             })
-    }
-
-    fn take_auto_verification(&mut self, run: &Run) -> bool {
-        if self.auto_verification_due(run) {
-            self.auto_verify = None;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn auto_verification_due(&self, run: &Run) -> bool {
-        self.auto_verify.as_ref() == Some(&run.path) && can_verify(run)
     }
 }
 
@@ -231,15 +223,15 @@ fn begin(selected: Signal<WorkspaceView>, state: Signal<View>, discovery: Report
 // User events must come from the visible tool. Already accepted work and
 // observations of its original turn are independent of the displayed view.
 fn dispatch(mut state: Signal<View>, discovery: Report, action: Action) {
-    let cli = launcher(discovery);
+    let available = eligible(discovery);
     {
         let current = state.peek();
         if (current.busy() && !(action.is_delivery() && current.accepts_delivery()))
             || match &action {
                 Action::Inspect => false,
-                Action::Start(..) => cli.is_none() || !current.can_start(),
-                Action::Verify => cli.is_none() || !current.can_verify(),
-                Action::Cancel(kind) => cli.is_none() || current.cancellation() != Some(*kind),
+                Action::Start(..) => !available || !current.can_start(),
+                Action::Verify => !available || !current.can_verify(),
+                Action::Cancel(kind) => !available || current.cancellation() != Some(*kind),
                 Action::Publish(approval) => !current
                     .publishable_run()
                     .is_some_and(|run| approval.matches(run)),
@@ -261,7 +253,7 @@ fn dispatch(mut state: Signal<View>, discovery: Report, action: Action) {
         }
     }
     spawn_for_tool(state, async move {
-        if let Err(error) = drive(state, cli, action).await {
+        if let Err(error) = drive(state, action).await {
             let mut current = state.write();
             current.loaded = false;
             current.error = Some(error);
@@ -280,20 +272,29 @@ fn dispatch(mut state: Signal<View>, discovery: Report, action: Action) {
     });
 }
 
-async fn drive(
-    mut state: Signal<View>,
-    cli: Option<LocalCli>,
-    action: Action,
-) -> Result<(), Error> {
-    let profile = profile_path().ok_or(Error::Storage)?;
-    let journal = crate::open_journal(&profile).await?;
-    let engine = cli.map(|threads| Feature {
-        journal: journal.clone(),
-        git: Git,
-        threads,
-    });
+async fn drive(mut state: Signal<View>, action: Action) -> Result<(), Error> {
+    use axiom_background::workflows::{Command, Implementation as Intent, Reply};
     let delivery = action.is_delivery();
-    let result = execute(state, &journal, engine.as_ref(), &profile, action).await;
+    let mut revision = state.peek().run.as_ref().map_or(0, |run| run.revision);
+    let intent = match action {
+        Action::Start(path, request) => Intent::Start(path, request),
+        Action::Inspect => Intent::Inspect,
+        Action::Verify => Intent::Verify,
+        Action::Cancel(_) => Intent::Cancel,
+        Action::Publish(grant) => {
+            revision = grant.revision;
+            Intent::Publish(grant.target, grant.head)
+        }
+        Action::ReconcileDelivery(expected) => {
+            revision = expected;
+            Intent::Reconcile
+        }
+    };
+    let result = match crate::lifecycle::submit(Command::Implement(revision, intent)).await {
+        Ok(Reply::Implementation(result)) => *result,
+        Err(axiom_background::Error::Paused) => Err(Error::Busy),
+        _ => Err(Error::Uncertain),
+    };
     match result {
         Ok(run) => {
             let mut current = state.write();
@@ -301,14 +302,11 @@ async fn drive(
             current.error = None;
         }
         Err(error) => {
-            let recovered = inspect_local(&journal, &Git).await;
+            let journal = crate::open_journal(&profile_path().ok_or(Error::Storage)?).await?;
+            let saved = journal.current().await?;
             let mut current = state.write();
-            if let Ok(run) = recovered {
-                current.observe(run);
-            } else {
-                current.loaded = false;
-            }
-            if delivery && current.loaded {
+            current.observe(saved);
+            if delivery {
                 current.delivery_error = Some(error);
             } else {
                 current.error = Some(error);
@@ -316,77 +314,6 @@ async fn drive(
         }
     }
     Ok(())
-}
-
-async fn execute(
-    mut state: Signal<View>,
-    journal: &SqliteJournal,
-    engine: Option<&Feature<SqliteJournal, Git, LocalCli>>,
-    profile: &Path,
-    action: Action,
-) -> Result<Option<Run>, Error> {
-    let action = match action {
-        Action::Publish(approval) => {
-            return publish(
-                journal,
-                &Git,
-                &Github,
-                approval.revision,
-                approval.target,
-                &approval.head,
-            )
-            .await
-            .map(Some);
-        }
-        Action::ReconcileDelivery(revision) => {
-            return reconcile(journal, &Git, &Github, revision).await.map(Some);
-        }
-        action => action,
-    };
-    if matches!(action, Action::Inspect) {
-        let Some(mut run) = inspect_local(journal, &Git).await? else {
-            return Ok(None);
-        };
-        if let Some(engine) = engine {
-            if needs_t3_observation(&run) {
-                state.write().observe(Some(run));
-                run = engine.reconcile().await?;
-            }
-            if state.write().take_auto_verification(&run) {
-                let revision = run.revision;
-                let mut current = state.write();
-                current.observe(Some(run));
-                current.activity = Some(Activity::Verifying);
-                drop(current);
-                run = engine.verify_candidate(revision).await?;
-            }
-        }
-        return Ok(Some(run));
-    }
-
-    let engine = engine.ok_or(Error::Provider(
-        axiom_engine::clarification::Error::Unavailable,
-    ))?;
-    let revision = state.peek().run.as_ref().map_or(0, |run| run.revision);
-    let run = match action {
-        Action::Start(repository, request) => {
-            let root = axiom_infrastructure::worktree_root(profile).await?;
-            let run = engine
-                .implement(revision, &repository, &root, request)
-                .await?;
-            state.write().auto_verify = Some(run.path.clone());
-            run
-        }
-        Action::Verify => engine.verify_candidate(revision).await?,
-        Action::Cancel(_) => {
-            state.write().auto_verify = None;
-            engine.cancel(revision).await?
-        }
-        Action::Inspect | Action::Publish(_) | Action::ReconcileDelivery(_) => {
-            unreachable!("inspection and delivery return before T3 dispatch")
-        }
-    };
-    Ok(Some(run))
 }
 
 // Keep observing an active or cancelled local turn after leaving the tool.
@@ -400,7 +327,7 @@ pub(crate) fn use_observation(
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let poll = state.peek().should_poll(
-                launcher(discovery).is_some(),
+                eligible(discovery),
                 *selected.peek() == WorkspaceView::Implementation,
             );
             if poll {
@@ -420,7 +347,7 @@ pub(crate) fn ImplementationPanel(
 ) -> Element {
     use_effect(move || begin(selected, state, discovery, Action::Inspect));
     let current = state.read();
-    let online = launcher(discovery).is_some();
+    let online = eligible(discovery);
     let run = current.run.as_ref();
     let task = run.and_then(|run| run.implementation.as_ref());
     let (active, status, tone) = status(language, &current);
@@ -527,7 +454,7 @@ fn RequestForm(
     let inputs = draft.read();
     let current = state.read();
     let busy = current.busy();
-    let disabled = busy || !current.can_start() || launcher(discovery).is_none() || !inputs.valid();
+    let disabled = busy || !current.can_start() || !eligible(discovery) || !inputs.valid();
     let repository = text.repository;
     let criteria = text.criteria;
     let command = text.command;
@@ -570,6 +497,51 @@ fn RequestForm(
     }
 }
 
+// The activity feed never receives raw streams. In the private evidence
+// viewer, withhold an entire transcript on assignments, credentials or opaque
+// tokens, including continuation lines and provider-specific formats.
+fn private_output(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    output.contains('=')
+        || output.chars().any(|c| c.is_control() && !c.is_whitespace())
+        || [
+            "authorization",
+            "password",
+            "passwd",
+            "_pass",
+            "pass:",
+            "secret",
+            "private key",
+            "api_key",
+            "api-key",
+            "apikey",
+            "access_key",
+            "token",
+            "bearer ",
+            "cookie:",
+            "ghp_",
+            "github_pat_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "xoxb-",
+            "akia",
+        ]
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+        || output.split_whitespace().any(|word| {
+            word.trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
+                .starts_with("sk-")
+                || word.split_once('@').is_some_and(|(user, host)| {
+                    !user.is_empty() && (host.contains('.') || user.contains(':'))
+                })
+                || word
+                    .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+                    .any(|value| value.len() >= 32)
+        })
+}
+
 fn details(language: Language, task: &Implementation) -> Element {
     let text = language.implementation_messages();
     let empty_output = text.empty_output;
@@ -600,10 +572,12 @@ fn details(language: Language, task: &Implementation) -> Element {
                         "{no_exit} · {evidence.duration_ms} ms"
                     }
                 }
-                details { open: true,
+                details {
                     summary { "{text.test_output}" }
                     if evidence.output.is_empty() {
                         p { "{empty_output}" }
+                    } else if private_output(&evidence.output) {
+                        p { "{text.protected_output}" }
                     } else {
                         pre { id: "implementation-test-output", tabindex: "0", "{evidence.output}" }
                     }
@@ -769,6 +743,29 @@ fn cancellation_warning(language: Language, kind: Cancellation) -> Option<&'stat
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn private_transcripts_are_hidden_as_a_unit() {
+        for text in [
+            "ok\nAuthorization: Basic dummy",
+            "ghp_example",
+            "API_KEY=dummy",
+            "DB_PASS=example",
+            "OTHER_VALUE=example",
+            "0123456789abcdef0123456789abcdef",
+            "db_pass: example",
+            "user@example.invalid",
+            "sk-example",
+            "-----BEGIN PRIVATE KEY-----\nexample",
+            "https://user:pass@example.invalid",
+        ] {
+            assert!(super::private_output(text));
+        }
+        assert!(!super::private_output(
+            "test result: ok. 4 passed, 0 failed"
+        ));
+        assert!(!super::private_output("task-1 @ noon"));
+    }
+
     use super::*;
     use axiom_engine::{
         clarification::{ProjectId, TurnId},
@@ -865,14 +862,9 @@ mod tests {
         let mut view = View::default();
         view.observe(Some(run.clone()));
         assert!(view.can_verify());
-        assert!(!view.should_poll(true, true));
-        assert!(!view.take_auto_verification(&run));
-
-        view.auto_verify = Some(run.path.clone());
+        // A refresh can only observe. View has no verification grant.
         assert!(view.should_poll(true, true));
-        assert!(!view.should_poll(false, true));
-        assert!(view.take_auto_verification(&run));
-        assert!(!view.take_auto_verification(&run));
+        assert!(!view.should_poll(true, false));
     }
 
     #[test]
@@ -912,10 +904,7 @@ mod tests {
     fn cancelled_threads_are_observed_until_their_original_turn_ends() {
         let mut run = finished_run(task(Stage::Worker, None));
         run.binding.as_mut().unwrap().status = AgentStatus::Running;
-        let mut view = View {
-            auto_verify: Some(run.path.clone()),
-            ..View::default()
-        };
+        let mut view = View::default();
         view.observe(Some(run.clone()));
         assert!(view.cancellation() == Some(Cancellation::ActiveThread));
 
@@ -934,7 +923,7 @@ mod tests {
         run.binding.as_mut().unwrap().status = AgentStatus::Completed;
         view.observe(Some(run.clone()));
         assert!(!view.should_poll(true, true));
-        assert!(!view.take_auto_verification(&run));
+
         assert!(view.can_start());
     }
 

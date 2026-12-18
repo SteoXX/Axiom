@@ -78,7 +78,7 @@ The automated launch exercises layout, metadata and shutdown. Use the manual che
 1. Build with `cargo build --workspace --locked`. From a graphical session, run `cargo run --offline --locked -p axiom-desktop`. To check runtime isolation, launch the built executable from an empty directory in a fresh user profile with external networking disconnected. Keep loopback available for Dioxus Desktop's local WebView connection. Cargo's `--offline` flag only affects dependency access.
 2. Expect Overview with zero projects and a project setup action. With no T3 CLI installed, expect inline setup guidance without a blocking prompt. Choose **Clarification** under **Local tools**. At a wide width, look for Request → Clarification → Result beside the inspector. At compact widths it becomes a list above the inspector. The request editor works offline and **Start thread** stays disabled. The system locale selects Italian for `it` and its regional variants. Missing or unsupported locales fall back to English. On Linux, try `LANGUAGE=it` and `LANGUAGE=fr` before the command.
 3. Tab to the language button and press Enter. Check the translated text, switch away from the window and return. Confirm focus remains visible. Repeat at a narrow width and 200% display scale. Discovery uses static text without animations, including with reduced motion enabled.
-4. Tab to **Close Axiom** or **Chiudi Axiom** and press Enter. Expect the process to exit with status 0. Repeat with the native window close control.
+4. Tab to **Close window** or **Chiudi finestra** and press Enter. Expect only the window process to exit. Repeat with the native close control. Reopen and use **Settings → Quit Axiom** to stop the local engine.
 
 ## Discovery checks
 
@@ -292,3 +292,36 @@ The ledger recorded three starts. Each of three distinct threads had one complet
 Only `src/label.py` changed. The detached `python3 -B check.py` verified counts 0, 1, 2 and 11 on `75435e3056aec554078f8c40bcffbd180ad715c8` with exit 0. Review recorded no findings. The local delivery preview required independent review and left automatic merge off. SQLite integrity passed. No fixer, re-review, publication or direct Codex comparison ran.
 
 The [English](images/m6-live-en.png) and [Italian](images/m6-live-it.png) captures show that saved result reopened offline on `8c3e1382671be0d61fd5707b0f414b55c235f7e7`. Repairs, disputed findings, recovery and GitHub effects were exercised with deterministic fixtures. Later changes were checked offline without repeating the live scenario.
+
+## Background engine
+
+Run `cargo test --locked -p axiom-background` and `cargo test --locked -p axiom-infrastructure --lib`. The process tests use temporary profiles, local IPC and fake or missing provider executables. The [Unix clarification test](../crates/background/tests/reattach.rs) drops the only client while a scripted CLI waits at the launch barrier. It checks the original operation, one launch, the same engine instance, a recovered question and a rejected start while paused. The desktop smoke check pauses and resumes through native WebView controls and shuts down its disposable engine before deleting the profile.
+
+For manual checks, use an absolute private `AXIOM_DATA_DIR` and an absolute, absent `AXIOM_T3_PATH`. Open the desktop twice. Change **Pause all starts** in one window and check the other reflects it. Minimize to keep the UI connected. Close a window to detach while coordination continues. Neither action cancels a run. Reopen the same profile to reconnect. An individual pause blocks future grants for that run. Cancel withdraws queued work and records the request against active leases. Only a confirmed terminal observation can settle a potentially active provider session.
+
+**Stop engine** persists a global pause, stops admission and drains accepted work. The window stays available for inspection. **Quit Axiom** also closes the initiating window after shutdown. Other windows show a disconnected engine. An interrupted or unconfirmed stop needs inspection. Restart with **Start or reconnect** or open the application again, then resume explicitly. To stop the selected profile without a window, invoke `axiom-desktop --quit-engine` with that profile's environment. No startup service or tray is required. Power loss interrupts local steps and cannot stop a turn already owned by an external provider.
+
+## Interruption recovery
+
+Run the engine and journal tests on an isolated profile. All provider replies and GitHub actions in these tests are synthetic.
+
+```sh
+cargo test --locked -p axiom-background --test reattach --test process
+cargo test --locked -p axiom-infrastructure --test recovery --test clarification --test feature
+cargo test --locked -p axiom-infrastructure --test planning restart_
+cargo test --locked -p axiom-infrastructure --test planning publication
+```
+
+The [worker process tests](../crates/background/tests/active/mod.rs) hold a foreground check while a second client tries to recover the same worker. The second observation is refused and the original check completes once. Another fixture reopens a paused engine with a completed turn and verifies that the pending local verification retains its lease and Inbox guidance.
+
+The Unix process fixture kills the background engine after T3 records a start and before Axiom receives its receipt. It delays the original lookup and checks that new admission waits. After reconnect, temporary outage and duplicate matching threads keep the same operation in the Inbox. A separate case loses the receipt without killing the engine and checks that the Inbox updates during normal operation. In both cases a matching original reply settles the intent, and the fixture verifies a single start.
+
+The lost review receipt fixture in [pinned checks](../crates/infrastructure/tests/review_tests/graph/inspection/pinned.rs) uses a real two-parent merge. Inspect the saved commit, history, worker inputs and patch. Recovery must not run `merge-tree`, `commit-tree` or `update-ref`. The [missing checkout test](../crates/infrastructure/tests/review_tests/worker.rs) rejects dismissal during an outage, observes the original completed turn and then dismisses only the diagnostic. The failed receipt and relocated files remain available.
+
+The journal fixtures reopen earlier schemas, interrupt a commit or integrated check between writes, move a worker checkout, cancel a task through an outage and drop replies to push, pull request creation and merge. They compare the original operation, exact candidate and review budget. A foreign branch or PR head cannot settle an intent. The standalone draft fixture confirms a push without starting a PR from recovery. Live T3, live GitHub and an operating system reboot require separate qualification.
+
+## Desktop alpha interaction checks
+
+Use the [native walkthrough and gallery](design/alpha/README.md) to check GTK accessibility, keyboard focus, fork and join layout, 200% scale, reduced motion, language switching, engine reconnection and window reopening with an offline profile. The ignored seed only writes into an explicitly supplied empty fixture directory.
+
+Run `cargo test --locked -p axiom-infrastructure --test decisions` for concurrent answers, expiration, archive and historical elapsed time. Run `cargo test --locked -p axiom-infrastructure --test planning parallel_writers_share_the_committed_contract` to verify that two sibling worktrees and a subsequent retry show only their own operation, files and evidence. The smoke check also switches from graph to list and back, follows a task into Changes and verifies that a read-only proposal cannot acquire execution permissions.

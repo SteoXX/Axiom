@@ -1,7 +1,7 @@
 try {
 const shell = document.querySelector("main");
 const heading = shell?.querySelector("h1");
-const languageButton = shell?.querySelector("header button");
+const languageButton = shell?.querySelector("#language");
 const initialLanguage = shell?.lang;
 if (!heading || !languageButton || !["en", "it"].includes(initialLanguage)) {
     throw new Error("Unlocalized empty workspace or missing language control");
@@ -135,7 +135,11 @@ if ((await waitFor("#history-status:enabled")).value !== "1") {
 }
 (await waitFor("#project-back")).click();
 (await waitFor("#project-settings:enabled")).click();
-const agents = await waitFor("#settings-ProjectAgents:enabled");
+(await waitFor('#pause-engine[aria-pressed="false"]:enabled')).click();
+(await waitFor('#pause-engine[aria-pressed="true"]:enabled')).click();
+await waitFor('#pause-engine[aria-pressed="false"]:enabled');
+await waitFor("#settings-ProjectAgents:enabled");
+const agents = () => shell.querySelector("#settings-ProjectAgents");
 const defaults = {
     GlobalAgents: 5, ProjectAgents: 3, RepairCycles: 3, Attempts: 2, Depth: 2,
     IndependentReview: true, CosmeticFixes: false, AutomaticMerge: false,
@@ -153,8 +157,10 @@ async function checkDefaults() {
     }
 }
 async function saveLayer() {
+    const revision = (await waitFor("#settings-revision")).textContent;
     (await waitFor("#settings-save:enabled")).click();
-    await waitFor("#scope-User:enabled");
+    await until(() => shell.querySelector("#settings-revision")?.textContent !== revision
+        && shell.querySelector("#scope-User:enabled"), () => "No new saved settings revision");
 }
 async function chooseFlag(name, value) {
     const input = await waitFor(`#settings-${name}:enabled`);
@@ -208,7 +214,7 @@ for (const scope of ["Project", "User", "NextRun", "Ceilings"]) {
     reset.click();
     await checkDefaults();
     await saveLayer();
-    if (agents.value || Array.from(shell.querySelectorAll(".settings-editor select")).some(item => item.value)) {
+    if (agents().value || Array.from(shell.querySelectorAll(".settings-editor select")).some(item => item.value)) {
         throw new Error(`Reset left a stale override in ${scope}`);
     }
 }
@@ -235,7 +241,7 @@ for (const language of [nextLanguage, initialLanguage]) {
     await verifyMetadata(language);
     const inherited = await waitFor('[data-inherited-limit="ProjectAgents"]');
     const expected = language === "it" ? "Ereditato · 2 (Utente)" : "Inherited · 2 (User)";
-    if (!inherited.textContent.includes(expected) || agents.value !== "3") {
+    if (!inherited.textContent.includes(expected) || agents().value !== "3") {
         throw new Error("A project override hid the inherited user limit");
     }
     await effectiveSetting("ProjectAgents", 1);
@@ -296,12 +302,28 @@ await waitFor("#catalog-new[aria-pressed=true]:enabled");
 // while switching questions must detach both the text and the submit action.
 dioxus.send("inbox");
 (await waitFor("#inbox:enabled")).click();
+const recovery = '[data-recovery-run="43000000-0000-4000-8000-000000000031"]';
+const recoveryAction = await waitFor(recovery + " .inbox-footer button:enabled");
+recoveryAction.focus();
+if (document.activeElement !== recoveryAction) throw new Error("Recovery action cannot receive focus");
+recoveryAction.click();
+await until(() => (shell.querySelector(recovery + " [role=status]")?.textContent || "")
+    .includes(initialLanguage === "it" ? "Controllo dello stato terminato" : "Status check finished"),
+    () => "Original recovery status could not be checked");
+if (shell.querySelectorAll("[data-recovery-run]").length !== 2) {
+    throw new Error("Recovery status check duplicated a notice");
+}
 const answer = await waitFor("#decision-answer:enabled");
 answer.value = "Only for question one";
 answer.dispatchEvent(new Event("input", { bubbles: true }));
 await waitFor("#save-answer:enabled");
 languageButton.click();
 await verifyMetadata(nextLanguage);
+if (!(await waitFor(recovery + " .inbox-footer button:enabled")).textContent.includes(
+    nextLanguage === "it" ? "Controlla lo stato originale" : "Check original status"
+)) {
+    throw new Error("Recovery action did not change language");
+}
 if ((await waitFor("#decision-answer")).value !== answer.value) {
     throw new Error("Language switch cleared the pending answer");
 }
@@ -444,6 +466,28 @@ const savedTask = await waitFor('[data-task="step-2"]');
 if (!savedTask.textContent.includes("Project 4 task 2") || shell.querySelectorAll(".run-row").length !== 2) {
     throw new Error("Run or task selection crossed project boundaries");
 }
+// Inspect the saved task through Canvas. The missing provider cannot supply
+// a price. Refresh and switch presentation without replacing the graph.
+(await waitFor("#open-pipeline:enabled")).click();
+const currentTask = await waitFor('.live-inspector[data-task="step-2"]');
+const cost = shell.lang === "it" ? "Costo rilevato" : "Observed cost";
+const unknown = shell.lang === "it" ? "Sconosciuto" : "Unknown";
+if (!Array.from(currentTask.querySelectorAll("dt")).some(term =>
+    term.textContent === cost && term.nextElementSibling?.textContent === unknown)) {
+    throw new Error("Missing usage was presented as an observed price");
+}
+const list = await waitFor(".map-tools button:nth-child(2)");
+list.click();
+const second = await waitFor('.map-list [data-node="step-2"][aria-pressed=true]');
+second.focus();
+second.dispatchEvent(new KeyboardEvent("keydown", {key: "Home", bubbles: true}));
+await waitFor('.live-inspector[data-task="step-1"]');
+(await waitFor("#refresh-project")).click();
+(await waitFor(".map-tools button:first-child")).click();
+await waitFor('.map-window [data-node="step-1"][aria-pressed=true]');
+if (!second.isConnected) throw new Error("Refreshing replaced the focused graph");
+(await waitFor("#changes")).click();
+await waitFor('.changes-layout [data-task="step-1"]');
 // A proposal created before registration stays inspectable offline. The
 // linked registration must not confer permission to approve an old plan.
 (await waitFor("#open-review:enabled")).click();
@@ -466,13 +510,16 @@ stop.click();
 await waitFor(".inbox-heading h1");
 (await until(() => shell.querySelector(".budget-decision .inbox-footer .primary:enabled"),
     () => "Budget decision did not load in Inbox", 6000)).click();
-await until(() => shell.querySelector(".inbox-heading h1")?.textContent.endsWith("· 0")
-    && !shell.querySelector(".budget-decision"), () => "Budget stop was not answered");
+await until(() => shell.querySelector(".inbox-heading h1")?.textContent.endsWith("· 1")
+    && !shell.querySelector(".budget-decision")
+    && shell.querySelector('[data-recovery-run="43000000-0000-4000-8000-000000000041"]'),
+    () => "Budget response did not leave the original project recovery notice");
 (await waitFor("#overview:enabled")).click();
 await waitFor(".workspace-repo");
-if (shell.querySelector(".decision-cards, #inbox .badge")) {
-    throw new Error("Answered budget stop remained in Overview");
-}
+await until(() => shell.querySelector('[data-recovery-overview="43000000-0000-4000-8000-000000000041"]')
+    && shell.querySelector("#inbox .badge")?.textContent === "1"
+    && !shell.querySelector(".decision-cards [data-budget]"),
+    () => "Overview did not retain only the original recovery item");
 for (const index of [4, 3]) {
     if (index === 3) await switchTo(3, "dashboard");
     const running = await waitFor(`[data-run="43000000-0000-4000-8000-0000000000${index}1"]`);

@@ -34,7 +34,7 @@ pub async fn pin(repo: &Repository) -> Result<Pin, Error> {
     })
 }
 
-async fn inspect(pins: &Pins, items: &[Contribution]) -> Result<(), Error> {
+pub(crate) async fn inspect(pins: &Pins, items: &[Contribution]) -> Result<(), Error> {
     for (id, expected) in pins {
         if *id != expected.repository.id || pin(&expected.repository).await? != *expected {
             return Err(Error::Stale);

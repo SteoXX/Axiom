@@ -6,7 +6,7 @@ pub trait Discover {
     fn discover(&self) -> impl Future<Output = Result<Discovery, DiscoveryError>> + Send;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiscoveryError {
     Missing,
     InvalidPath,
@@ -17,7 +17,9 @@ pub enum DiscoveryError {
     InvalidOutput,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+)]
 pub enum Operation {
     Status,
     Start,
@@ -33,21 +35,21 @@ pub enum Operation {
     LinkedTarget,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Support {
     Supported,
     Unsupported,
     Unverified,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Readiness {
     Ready,
     NotReady,
     Unverified,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
     pub version: String,
     pub server: Readiness,
@@ -56,7 +58,7 @@ pub struct Discovery {
     pub controls: BTreeMap<Operation, Support>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rejected {
     pub operation: Operation,
     pub support: Support,

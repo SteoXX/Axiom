@@ -1,3 +1,4 @@
+mod live;
 use super::navigation::Icon;
 use super::*;
 use axiom_engine::{
@@ -7,10 +8,12 @@ use axiom_engine::{
     planning::{Generation, State, Task},
     quality::BudgetDecision,
 };
+use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq)]
 struct Snapshot {
     history: History,
+    durations: BTreeMap<RunId, u64>,
     plans: Vec<Generation>,
     decisions: Vec<Decision>,
     stops: Vec<BudgetDecision>,
@@ -21,11 +24,12 @@ async fn load(id: ProjectId) -> Result<Snapshot, Error> {
     let db = journal().await?;
     Ok(Snapshot {
         history: db.history(id).await?,
+        durations: db.durations(id).await?,
         disputes: db
             .disputed_reviews(Some(id))
             .await
             .map_err(|_| Error::Storage)?,
-        plans: db.generations(id).await.map_err(|_| Error::Storage)?,
+        plans: db.execution_plans(id).await?,
         decisions: db.inbox(Some(id)).await.map_err(|_| Error::Storage)?,
         stops: db.budget_inbox(Some(id)).await?,
     })
@@ -38,20 +42,25 @@ pub(super) fn Dashboard(
     discovery: Report,
     focus: Signal<Focus>,
     current: WorkspaceView,
+    viewport: Signal<crate::plan_graph::Viewport>,
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
     let id = project.id;
-    let mut snapshot = use_resource(move || load(id));
+    let mut snapshot = use_resource(move || {
+        crate::lifecycle::epoch();
+        load(id)
+    });
+    let live = matches!(current, WorkspaceView::Pipeline | WorkspaceView::Changes);
     let copy = language.workspace();
     rsx! {
-        section { class: "workspace", "data-dashboard": "{id}",
+        section { class:if live {"workspace live-workspace"}else{"workspace"}, "data-dashboard": "{id}",
+            if !live {
             div { class: "workspace-title",
                 div { h1 { "{language.view(current)}" }
                     p { "{project.name}" if project.archived { " · {language.catalog().archived}" } }
                 }
                 div { class: "implementation-actions",
                     button { id: "refresh-project", disabled: snapshot.read().is_none(), onclick: move |_| {
-                        snapshot.clear();
                         snapshot.restart();
                     }, "{copy.refresh}" }
                     if !project.archived {
@@ -63,18 +72,28 @@ pub(super) fn Dashboard(
                 }
             }
             if !ready(discovery) { p { class: "workspace-offline", role: "status", "{copy.offline}" } }
+            }
             match snapshot.read().as_ref() {
                 None => rsx! { p { role: "status", "{language.catalog().loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.history_error(*error)}" } },
                 Some(Ok(data)) if current == WorkspaceView::Overview => rsx! {
                     Overview { project: project.clone(), language, data: data.clone(), focus, navigate }
                 },
+                Some(Ok(data)) if live => rsx! {
+                    live::Pipeline { language, data:data.clone(), discovery, focus, viewport, navigate, current, refresh:move |_|snapshot.restart() }
+                },
                 Some(Ok(data)) => rsx! {
-                    Runs { language, data: data.clone(), focus, navigate }
+                    Runs { language, data: data.clone(), focus, navigate, discovery }
                 },
             }
         }
     }
+}
+
+fn elapsed(seconds: Option<u64>, language: Language) -> String {
+    seconds
+        .map(|s| format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60))
+        .unwrap_or_else(|| language.live().unknown.into())
 }
 
 fn short(id: RunId) -> String {
@@ -86,6 +105,7 @@ fn RunButton(
     entry: Entry,
     language: Language,
     selected: bool,
+    duration: Option<u64>,
     onclick: EventHandler<()>,
 ) -> Element {
     let title = entry
@@ -98,7 +118,7 @@ fn RunButton(
             code { "{short(entry.run)}" }
             strong { "{title}" }
             span { class: "run-status status-{entry.status:?}", "{language.run_status(entry.status)}" }
-            span { aria_hidden: "true", "›" }
+            code { class:"elapsed", title:language.live().duration, "{elapsed(duration,language)}" }
         }
     }
 }
@@ -112,21 +132,31 @@ fn Overview(
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
     let copy = language.workspace();
+    let recovering = crate::recovery::use_items(Some(project.id));
+    let rows = recovering.read();
+    let recovery = rows
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map_or(&[][..], Vec::as_slice);
     let open: Vec<_> = data
         .history
         .entries
         .iter()
         .filter(|e| matches!(e.status, Status::Active | Status::Waiting))
         .collect();
-    let delivered: Vec<_> = data
+    let recent: Vec<_> = data
         .history
         .entries
         .iter()
-        .filter_map(|e| e.evidence.as_ref()?.draft.as_ref().map(|url| (e, url)))
+        .filter(|e| {
+            matches!(e.status, Status::Finished | Status::Failed)
+                || e.evidence.as_ref().is_some_and(|ev| ev.draft.is_some())
+        })
         .take(5)
         .collect();
     let pending = data.decisions.len()
         + data.stops.len()
+        + recovery.len()
         + data
             .disputes
             .iter()
@@ -137,6 +167,20 @@ fn Overview(
         if pending > 0 {
             h2 { "{copy.waiting}" small { class: "badge", "{pending}" } }
             div { class: "decision-cards",
+                for notice in recovery {
+                    button { key: "{notice.target:?}", class: "decision-card", "data-recovery-overview": "{notice.target.run()}",
+                        onclick: move |_| {
+                            focus.write().decision = None;
+                            navigate.call(WorkspaceView::Inbox);
+                        },
+                        Icon { view: WorkspaceView::Inbox }
+                        span {
+                            code { "{short(notice.target.run())} · {inbox.title}" }
+                            strong { "{language.recovery_title(notice.target)}" }
+                        }
+                        span { aria_hidden: "true", "→" }
+                    }
+                }
                 for review in &data.disputes {
                     {{
                         let run=review.candidate().run;
@@ -216,7 +260,7 @@ fn Overview(
                         {{
                             let id = entry.run;
                             rsx! {
-                                RunButton { key: "{id}", language, selected: false, entry: entry.clone(),
+                                RunButton { key: "{id}", language, selected: false, entry: entry.clone(), duration:data.durations.get(&entry.run).copied(),
                                     onclick: move |_| {
                                         focus.write().run = Some(id);
                                         navigate.call(WorkspaceView::Runs);
@@ -226,13 +270,22 @@ fn Overview(
                         }}
                     }
                 }
-                if !delivered.is_empty() {
+                if !recent.is_empty() {
                     h2 { "{copy.recent}" }
-                    for (entry, url) in delivered {
-                        div { class: "delivery-line",
-                            strong { "{entry.request.brief.as_deref().unwrap_or_default()}" }
-                            code { "{url}" }
-                        }
+                    for entry in recent {
+                        {{
+                            let id = entry.run;
+                            rsx!{
+                                button {class:"delivery-line", key:"{id}", onclick: move |_| {
+                                    focus.write().run=Some(id);
+                                    navigate.call(WorkspaceView::Changes);
+                                },
+                                    strong { "{entry.request.brief.as_deref().unwrap_or(language.workflow(entry.request.workflow))}" }
+                                    span { class:"run-status status-{entry.status:?}", "{language.run_status(entry.status)}" }
+                                    if let Some(url)=entry.evidence.as_ref().and_then(|e|e.draft.as_ref()) {code { "{url}" }}
+                                }
+                            }
+                        }}
                     }
                 }
             }
@@ -282,6 +335,11 @@ fn tasks(generation: &Generation) -> &[Task] {
 }
 
 impl Focus {
+    fn select_task(&mut self, run: RunId, task: TaskId) {
+        self.run = Some(run);
+        self.task = Some((run, task));
+    }
+
     fn choose_run<'a>(&self, entries: &'a [Entry]) -> Option<&'a Entry> {
         entries
             .iter()
@@ -307,9 +365,18 @@ fn Runs(
     data: Snapshot,
     mut focus: Signal<Focus>,
     navigate: EventHandler<WorkspaceView>,
+    discovery: Report,
 ) -> Element {
     let copy = language.workspace();
-    let selected = focus.read().choose_run(&data.history.entries);
+    let mut filter = use_signal(|| None::<Status>);
+    let rows: Vec<_> = data
+        .history
+        .entries
+        .iter()
+        .filter(|entry| filter().is_none_or(|status| entry.status == status))
+        .cloned()
+        .collect();
+    let selected = focus.read().choose_run(&rows);
     let plan = selected.and_then(|e| data.plans.iter().find(|g| g.input.run == e.run));
     let nodes = plan.map(tasks).unwrap_or_default();
     let task = selected.and_then(|e| focus.read().choose_task(e.run, nodes));
@@ -317,12 +384,19 @@ fn Runs(
         div { class: "overview-grid",
             div {
                 div { class: "workspace-block",
-                    if selected.is_none() { p { class: "quiet", "{language.history().empty}" } }
-                    for entry in &data.history.entries {
+                    div {class:"status-filters", role:"group", aria_label:language.history().status,
+                        for state in [None,Some(Status::Active),Some(Status::Waiting),Some(Status::Failed),Some(Status::Finished)] {
+                            button { aria_pressed:filter()==state,onclick:move |_|filter.set(state),
+                                {state.map(|s|language.run_status(s)).unwrap_or(language.history().all)}
+                            }
+                        }
+                    }
+                    if selected.is_none() { p { class: "quiet", if filter().is_some() {"{language.history().no_match}"} else {"{language.history().empty}"} } }
+                    for entry in &rows {
                         {{
                             let id = entry.run;
                             rsx! {
-                                RunButton { key: "{id}", language, entry: entry.clone(),
+                                RunButton { key: "{id}", language, entry: entry.clone(), duration:data.durations.get(&entry.run).copied(),
                                     selected: selected.is_some_and(|e| e.run == id),
                                     onclick: move |_| focus.write().run = Some(id)
                                 }
@@ -336,7 +410,7 @@ fn Runs(
                         if plan.is_some_and(|plan| plan.state.pending()) { p { "{copy.pending}" } }
                         else { p { "{copy.no_tasks}" } }
                     } else {
-                        small { "{copy.proposed}" }
+
                         div { class: "run-tasks",
                             for (i,node) in nodes.iter().enumerate() {
                                 {{
@@ -345,7 +419,7 @@ fn Runs(
                                     let deps = node.dependencies.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
                                     rsx! {
                                         button { key: "{run}-{id}", aria_pressed: task == Some(node),
-                                            onclick: move |_| focus.write().task = Some((run, id.clone())),
+                                            onclick: move |_| {let mut selected=focus.write();selected.run=Some(run);selected.task=Some((run, id.clone()));},
                                             code { "{i+1:02} · {node.id}" }
                                             strong { "{node.title}" }
                                             if !deps.is_empty() { small { "{copy.depends} · {deps}" } }
@@ -367,12 +441,18 @@ fn Runs(
                     if let Some(g)=plan {
                         {{
                             let id=g.input.run;
+                            rsx! { button { id:"open-pipeline",class:"primary", onclick:move |_| {
+                                focus.write().run=Some(id); navigate.call(WorkspaceView::Pipeline);
+                            }, "{language.view(WorkspaceView::Pipeline)} →" } }
+                        }}
+                        {{
+                            let id=g.input.run;
                             rsx! { button { id:"open-review", class:"primary", onclick:move |_|{
                                 focus.write().run=Some(id); navigate.call(WorkspaceView::Review);
                             }, "{language.plan().review} →" } }
                         }}
                     }
-                    if let Some(decision) = data.decisions.iter().find(|d| d.context.run == entry.run) {
+                    if let Some(decision) = data.decisions.iter().find(|d| d.context.run == entry.run && d.task.as_ref().is_none_or(|t|Some(t)==task)) {
                         {{
                             let id = decision.context.id;
                             rsx! {
@@ -384,6 +464,7 @@ fn Runs(
                         }}
                     }
                     if let Some(task) = task {
+                        live::Summary {key:"{entry.run}",run:entry.run,task:task.id.clone(),language,discovery}
                         div { class: "task-detail", "data-task": "{task.id}", aria_live: "polite",
                             small { "{copy.selected} · {task.id}" }
                             h2 { "{task.title}" }

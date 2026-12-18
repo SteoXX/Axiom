@@ -1484,7 +1484,7 @@ async fn v10_upgrade_keeps_the_existing_grant_and_fences_old_capacity_readers() 
         .fetch_one(&mut after)
         .await
         .unwrap();
-    assert_eq!(version, 16);
+    assert_eq!(version, 18);
 }
 
 #[tokio::test]
@@ -1947,4 +1947,31 @@ mod integration {
         assert!(db.active().await.unwrap().is_empty());
         assert_eq!(db.integration(b.operation).await.unwrap(), Some(b));
     }
+}
+
+#[tokio::test]
+async fn global_pause_fences_other_writers_and_preserves_run_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let g = graph(&p, &a, &request, &["old"]).await;
+    let db = &p.journal;
+    let s = db
+        .enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let other = SqliteJournal::open(dir.path()).await.unwrap();
+    other.pause_engine(0, true).await.unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.control(RequestId::new(), &s, Control::Pause)
+        .await
+        .unwrap();
+    other.pause_engine(1, false).await.unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    let latest = db.schedule(s.run, &provider()).await.unwrap().unwrap();
+    db.control(RequestId::new(), &latest, Control::Resume)
+        .await
+        .unwrap();
+    let lease = db.reserve(&provider()).await.unwrap().unwrap();
+    other.pause_engine(2, true).await.unwrap();
+    assert_eq!(db.active().await.unwrap()[0].lease, lease.lease);
 }

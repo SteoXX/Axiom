@@ -1,6 +1,7 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
 mod candidate;
 pub mod catalog;
+mod coordination;
 mod delivery;
 pub use delivery::Github;
 mod git;
@@ -11,9 +12,12 @@ pub mod parallel;
 mod planning;
 pub mod publication;
 mod quality;
+mod reader;
+pub mod recovery;
 mod repair;
 mod scheduler;
 mod settings;
+pub mod timeline;
 pub mod worker;
 pub use git::Git;
 
@@ -97,6 +101,8 @@ pub struct SqliteJournal {
     start_profile: StartProfile,
 }
 
+const SCHEMA_VERSION: i64 = 18;
+
 impl SqliteJournal {
     /// Read the live worker eligibility and the shared ceiling immediately
     /// before a standalone clarification, implementation or planning intent.
@@ -145,7 +151,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 16 {
+        if version > SCHEMA_VERSION {
             return Err(Error::NewerSchema);
         }
         if version == 0 {
@@ -248,6 +254,18 @@ impl SqliteJournal {
         }
         if version < 16 {
             sqlx::raw_sql(include_str!("../migrations/0016_publications.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 17 {
+            sqlx::raw_sql(include_str!("../migrations/0017_coordination.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 18 {
+            sqlx::raw_sql(include_str!("../migrations/0018_recovery.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
@@ -375,12 +393,27 @@ impl feature::Journal for SqliteJournal {
     }
 
     async fn append(&self, next: &feature::Run) -> Result<(), feature::Error> {
-        let profile = self
-            .starting(matches!(
-                next.phase,
-                feature::Phase::Preparing | feature::Phase::Launching
-            ))
-            .await;
+        let starts = matches!(
+            next.phase,
+            feature::Phase::Preparing | feature::Phase::Launching
+        );
+        if starts && next.cancelled {
+            // Cancellation leaves the unresolved phase intact. Only the exact
+            // cancellation of the prior intent may bypass admission. The
+            // conditional append below fences any intervening revision.
+            let mut prior = feature::Journal::current(self)
+                .await?
+                .ok_or(feature::Error::Stale)?;
+            if prior.cancelled || prior.revision.checked_add(1) != Some(next.revision) {
+                return Err(feature::Error::Stale);
+            }
+            prior.cancelled = true;
+            prior.revision = next.revision;
+            if prior != *next {
+                return Err(feature::Error::Stale);
+            }
+        }
+        let profile = self.starting(starts && !next.cancelled).await;
         let event =
             axiom_engine::history::Event::feature(next).map_err(|_| feature::Error::Storage)?;
         let snapshot = next.clone();
@@ -509,7 +542,7 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[tokio::test]
@@ -539,7 +572,7 @@ mod tests {
     async fn future_schema_is_rejected_without_downgrade() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::query("PRAGMA user_version = 17")
+        sqlx::query("PRAGMA user_version = 2147483647")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -551,6 +584,6 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, i64::from(i32::MAX));
     }
 }

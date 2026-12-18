@@ -113,7 +113,12 @@ async fn freeze_settings_once_and_keep_requests_and_filters_project_scoped() {
         status: Some(Status::Failed),
         workflow: Some(Workflow::Planning),
     };
-    db.save_filter(a, filter).await.unwrap();
+    db.save_filter(a, Filter::default(), filter).await.unwrap();
+    assert_eq!(
+        db.save_filter(a, Filter::default(), Filter::default())
+            .await,
+        Err(axiom_engine::history::Error::Stale)
+    );
     db.close().await;
     let db = SqliteJournal::open(temp.path()).await.unwrap();
     let history = db.history(a).await.unwrap();
@@ -308,9 +313,21 @@ async fn real_v6_upgrade_preserves_unfinished_work_without_inventing_ownership_o
         imported.entries[0].request.brief.as_ref(),
         Some(&other.input.brief)
     );
+    assert!(
+        db.durations(other.input.project)
+            .await
+            .unwrap()
+            .contains_key(&other.input.run)
+    );
     other.sequence += 1;
     other.state = State::Failed;
     db.append(&other).await.unwrap();
+    assert!(
+        db.durations(other.input.project)
+            .await
+            .unwrap()
+            .contains_key(&other.input.run)
+    );
     db.close().await;
     let db = SqliteJournal::open(dir).await.unwrap();
     assert_eq!(db.generation(other.input.run).await.unwrap(), Some(other));

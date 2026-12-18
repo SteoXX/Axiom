@@ -80,9 +80,10 @@ impl std::fmt::Debug for PoolIdentity {
 
 /// One local T3 pool. Capacity includes existing Axiom turns, not free slots.
 /// A provider that cannot bound delegation must leave controlled false.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Provider {
     pub capacity: u16,
+    #[serde(skip)]
     pub instance: Option<PoolIdentity>,
     pub capabilities: BTreeSet<Capability>,
     pub permitted: bool,
@@ -106,8 +107,11 @@ impl Provider {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Error {
+    Paused,
+    /// A mutation may have completed before its reply was lost.
+    Unconfirmed,
     Offline,
     Profile,
     Worker,
@@ -146,7 +150,7 @@ pub enum State {
     Cancelled,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Control {
     Pause,
     Resume,
@@ -252,6 +256,15 @@ pub struct ScheduledTask {
 }
 
 impl ScheduledTask {
+    /// A retry retains the previous operation for accounting, but has no
+    /// evidence of its own until the scheduler issues the next grant.
+    pub fn current_operation(&self) -> Option<OperationId> {
+        match self.state {
+            TaskState::Queued(_) => None,
+            _ => self.operation,
+        }
+    }
+
     /// An initial launch is free of the retry gate, even under a zero budget.
     pub fn retry_exhausted(&self, maximum: u16) -> bool {
         self.attempts != 0 && self.attempts >= maximum

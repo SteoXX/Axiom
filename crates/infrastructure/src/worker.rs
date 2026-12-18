@@ -16,12 +16,13 @@ use std::path::Path;
 
 fn journal_error(error: ScheduleError) -> Error {
     match error {
+        ScheduleError::Paused => Error::Busy,
         ScheduleError::Stale => Error::Stale,
         ScheduleError::Storage => Error::Storage,
         ScheduleError::Offline => Error::Provider(ProviderError::Unavailable),
         ScheduleError::Profile => Error::Provider(ProviderError::ProjectAmbiguous),
         ScheduleError::Limit => Error::Provider(ProviderError::Limit),
-        ScheduleError::Worker => Error::Uncertain,
+        ScheduleError::Worker | ScheduleError::Unconfirmed => Error::Uncertain,
         ScheduleError::Invalid | ScheduleError::Confirmation | ScheduleError::Unapproved => {
             Error::InvalidInput
         }
@@ -221,6 +222,7 @@ impl Journal for Attempt<'_> {
 pub enum Step<'a> {
     Start(&'a Path),
     Inspect,
+    Recover,
 }
 
 pub async fn drive(
@@ -252,7 +254,7 @@ pub async fn drive(
     }
     let threads = match step {
         Step::Start(_) => threads.for_grant(launch),
-        Step::Inspect => threads,
+        Step::Inspect | Step::Recover => threads,
     };
     let grant = launch;
     let launch = &saved;
@@ -319,13 +321,26 @@ async fn drive_writer<G: Worktrees + CandidateOps>(
                 },
             }
         }
-        Step::Inspect => match execution::follow(&worker, launch.lease.cancel_requested).await {
+        Step::Inspect | Step::Recover => match execution::follow(
+            &worker,
+            launch.lease.cancel_requested,
+            matches!(step, Step::Inspect),
+        )
+        .await
+        {
             Ok(Observation::Succeeded) => {
                 let run = worker.journal.current().await?.ok_or(Error::Uncertain)?;
                 match worker.journal.validate(&run).await {
                     Ok(()) => (Observation::Succeeded, None),
                     // The provider and foreground check have both stopped.
                     // A missing base invalidates the result and releases the slot.
+                    Err(error) => (Observation::Failed, Some(error)),
+                }
+            }
+            Ok(Observation::Unknown) if matches!(step, Step::Recover) => {
+                let run = worker.journal.current().await?.ok_or(Error::Uncertain)?;
+                match recovery_candidate(&worker, &run).await {
+                    Ok(()) => (Observation::Unknown, None),
                     Err(error) => (Observation::Failed, Some(error)),
                 }
             }
@@ -347,6 +362,22 @@ async fn drive_writer<G: Worktrees + CandidateOps>(
         },
     };
     settle(db, launch, observed, problem).await
+}
+
+async fn recovery_candidate<G: Worktrees + CandidateOps>(
+    worker: &Feature<Attempt<'_>, G, impl WorkerThreads>,
+    run: &Run,
+) -> Result<(), Error> {
+    let stage = run.implementation.as_ref().ok_or(Error::Stale)?.stage;
+    if !run.completed() || !matches!(stage, Stage::Worker | Stage::Committed) {
+        return Ok(());
+    }
+    worker.git.verify(run).await?;
+    worker.journal.validate(run).await?;
+    if stage == Stage::Worker && git::head(&run.path).await? != run.base {
+        return Err(Error::InvalidCandidate);
+    }
+    Ok(())
 }
 
 async fn settle(

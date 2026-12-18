@@ -1,3 +1,4 @@
+use axiom_background::workflows::{Command, NewPlan, Reply, Revision as Action};
 mod inspector;
 use crate::{
     discovery::Report,
@@ -12,14 +13,15 @@ use axiom_engine::{
     decisions::DecisionId,
     ids::{RepositoryId, RequestId, RunId},
     planning::{
-        Error, Generation, Journal, Model, Planner, Scope, State,
-        review::{self, Disposition, Edit, Impact, Request},
+        Error, Generation, Journal, Model, Scope, State,
+        review::{Disposition, Edit, Impact, Request},
     },
     settings::{EffectiveSettings, Flag},
 };
 use axiom_infrastructure::SqliteJournal;
-use axiom_providers::{LocalCli, T3};
+
 use dioxus::prelude::*;
+pub(crate) use inspector::check_evidence;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -183,12 +185,12 @@ async fn journal() -> Result<SqliteJournal, Error> {
         .map_err(|_| Error::Storage)
 }
 
-async fn provider() -> Result<LocalCli, Error> {
-    let (_, cli) = T3
-        .local()
-        .await
-        .map_err(|_| Error::Provider(clarification::Error::Unavailable))?;
-    cli.ok_or(Error::Provider(clarification::Error::Unavailable))
+async fn send(command: Command) -> Result<(), Error> {
+    match crate::lifecycle::submit(command).await {
+        Ok(Reply::Plan(result)) => result,
+        Err(axiom_background::Error::Paused) => Err(Error::Provider(clarification::Error::Paused)),
+        _ => Err(Error::Provider(clarification::Error::Uncertain)),
+    }
 }
 
 async fn start(
@@ -206,17 +208,17 @@ async fn start(
         impacts: draft.planning.impacts,
     };
     let run = request.run;
-    let planner = Planner {
-        journal: journal().await?,
-        threads: provider().await?,
-    };
-    let result = planner
-        .request(&project, request, draft.planning.model, settings)
-        .await;
+    let result = send(Command::Plan(Box::new(NewPlan {
+        project,
+        request,
+        model: draft.planning.model,
+        settings,
+    })))
+    .await;
     // A lost receipt leaves a recoverable launch. Route to the original run
     // instead of inviting a second start from the draft.
     if let Err(e) = result
-        && planner.journal.generation(run).await?.is_none()
+        && journal().await?.generation(run).await?.is_none()
     {
         return Err(e);
     }
@@ -346,34 +348,8 @@ pub(crate) fn Generate(
     }
 }
 
-enum Action {
-    Inspect,
-    Resume,
-    Edit(Box<Edit>),
-}
-
 async fn apply(expected: Generation, action: Action) -> Result<(), Error> {
-    let db = journal().await?;
-    match action {
-        Action::Edit(change) => {
-            review::edit(&db, &expected, *change).await?;
-        }
-        Action::Inspect | Action::Resume => {
-            let planner = Planner {
-                journal: db,
-                threads: provider().await?,
-            };
-            match action {
-                Action::Inspect => {
-                    planner.inspect_exact(&expected).await?;
-                }
-                _ => {
-                    planner.continue_after_answer(&expected).await?;
-                }
-            }
-        }
-    }
-    Ok(())
+    send(Command::Revise(Box::new(expected), action)).await
 }
 
 #[component]
@@ -391,16 +367,19 @@ pub(crate) fn Review(
     let mut busy = use_context::<Busy>().0;
     let mounted = use_mounted();
     let mut feedback = use_signal(|| None);
-    let mut snapshot = use_resource(move || async move {
-        let db = journal().await?;
-        let generation = db
-            .generation(run)
-            .await?
-            .filter(|g| g.input.project == id)
-            .ok_or(Error::Stale)?;
-        let stale = generation.workspace.is_some()
-            && !generation.current_grants(&db.catalog().await.map_err(|_| Error::Storage)?);
-        Ok::<_, Error>((generation, stale))
+    let mut snapshot = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            let db = journal().await?;
+            let generation = db
+                .generation(run)
+                .await?
+                .filter(|g| g.input.project == id)
+                .ok_or(Error::Stale)?;
+            let stale = generation.workspace.is_some()
+                && !generation.current_grants(&db.catalog().await.map_err(|_| Error::Storage)?);
+            Ok::<_, Error>((generation, stale))
+        }
     });
     let mut reload = move || {
         snapshot.clear();

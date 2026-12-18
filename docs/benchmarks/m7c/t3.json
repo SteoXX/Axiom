@@ -1,0 +1,72 @@
+[
+  {
+    "role": "plan",
+    "model": "gpt-6.2-sol",
+    "effort": "high",
+    "created": "2026-12-18T13:21:41.330Z",
+    "status": "completed",
+    "runs": 1,
+    "user_messages": 1,
+    "matched_original": true
+  },
+  {
+    "role": "backend",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "created": "2026-12-18T13:23:07.581Z",
+    "status": "completed",
+    "runs": 1,
+    "user_messages": 1,
+    "matched_original": true
+  },
+  {
+    "role": "frontend",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "created": "2026-12-18T13:23:07.579Z",
+    "status": "completed",
+    "runs": 1,
+    "user_messages": 1,
+    "matched_original": true
+  },
+  {
+    "role": "expenses",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "created": "2026-12-18T13:23:12.770Z",
+    "status": "completed",
+    "runs": 1,
+    "user_messages": 1,
+    "matched_original": true
+  },
+  {
+    "role": "review",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "created": "2026-12-18T13:24:26.034Z",
+    "status": "completed",
+    "runs": 1,
+    "user_messages": 1,
+    "matched_original": true
+  },
+  {
+    "role": "fix",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "created": "2026-12-18T13:25:10.958Z",
+    "status": "completed",
+    "runs": 1,
+    "user_messages": 1,
+    "matched_original": true
+  },
+  {
+    "role": "recheck",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "created": "2026-12-18T13:25:57.404Z",
+    "status": "completed",
+    "runs": 1,
+    "user_messages": 1,
+    "matched_original": true
+  }
+]

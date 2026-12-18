@@ -131,9 +131,11 @@ pub struct Run {
     pub phase: Phase,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Error {
+    Paused,
     Limit,
+    Quota,
     Storage,
     NewerSchema,
     InvalidInput,
@@ -269,15 +271,29 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
         let Some(previous) = self.journal.current().await? else {
             return Ok(None);
         };
-        if previous.phase == Phase::Rejected {
-            return Ok(Some((previous, None)));
+        self.observe(&previous).await
+    }
+
+    pub async fn inspect_exact(
+        &self,
+        expected: &Run,
+    ) -> Result<Option<(Run, Option<String>)>, Error> {
+        if self.journal.current().await?.as_ref() != Some(expected) {
+            return Err(Error::Stale);
         }
-        let result = self.inspect_turn(&previous).await;
+        self.observe(expected).await
+    }
+
+    async fn observe(&self, previous: &Run) -> Result<Option<(Run, Option<String>)>, Error> {
+        if previous.phase == Phase::Rejected {
+            return Ok(Some((previous.clone(), None)));
+        }
+        let result = self.inspect_turn(previous).await;
         if matches!(previous.phase, Phase::Asking | Phase::Finishing)
             && !matches!(&result, Ok(Some((next,_))) if next.revision != previous.revision)
         {
             self.journal
-                .record_inspection(&previous, result.is_ok())
+                .record_inspection(previous, result.is_ok())
                 .await?;
         }
         result

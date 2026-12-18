@@ -1,5 +1,6 @@
 //! Approved M4 graph, production SQLite journal and disposable Git checkouts.
 //! The only simulated boundary is the T3 worker.
+mod alpha;
 mod inspection;
 use super::{
     scheduler::{provider, view},
@@ -148,15 +149,23 @@ async fn enqueue_with_review(
         .request(&project, request, Model::SolMedium, settings)
         .await
         .unwrap();
-    let mut contract = task(&g, "contract", &[]);
+    let approved = propose(&planner, &g, fork_tasks(&g), &[]).await;
+    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    (planner.journal, approved, source, base)
+}
+
+fn fork_tasks(g: &Generation) -> Vec<Task> {
+    let mut contract = task(g, "contract", &[]);
     contract.checks[0].command = CONTRACT_CHECK.into();
-    let mut backend = task(&g, "backend", &["contract"]);
+    let mut backend = task(g, "backend", &["contract"]);
     backend.scopes[0].read.push(CONTRACT.into());
     backend.checks[0].command = BACKEND_CHECK.into();
-    let mut ui = task(&g, "ui", &["contract"]);
+    let mut ui = task(g, "ui", &["contract"]);
     ui.scopes[0].read.push(CONTRACT.into());
     ui.checks[0].command = UI_CHECK.into();
-    let mut integration = task(&g, "integration", &["backend", "ui"]);
+    let mut integration = task(g, "integration", &["backend", "ui"]);
     integration.role = Role::Verifier;
     integration
         .capabilities
@@ -170,11 +179,7 @@ async fn enqueue_with_review(
             ..integration.checks[0].clone()
         })
         .collect();
-    let approved = propose(&planner, &g, vec![contract, backend, ui, integration], &[]).await;
-    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
-        .await
-        .unwrap();
-    (planner.journal, approved, source, base)
+    vec![contract, backend, ui, integration]
 }
 
 async fn reserve(db: &SqliteJournal, expected: &str) -> Launch {
@@ -246,6 +251,21 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
     let backend = finish(&db, &b, &backend).await;
     assert_ne!(backend.path, ui.path);
     assert_ne!(backend.check_path(), ui.check_path());
+    // The inspector uses the same durable attempt as the scheduler, even
+    // when the two siblings finish in the opposite order.
+    let reader = SqliteJournal::open_read_only(dir.path()).await.unwrap();
+    let elapsed = reader.durations(approved.input.project).await.unwrap();
+    assert!(elapsed.contains_key(&run));
+    for (task, file) in [(&b.task.id, BACKEND), (&c.task.id, UI)] {
+        let details = reader.task_details(run, task).await.unwrap();
+        assert_eq!(details.attempts, 1);
+        assert!(details.seconds.is_some());
+        assert_eq!(details.files, [file]);
+        assert!(details.diff.unwrap().contains(file));
+        assert_eq!(details.events.first().unwrap().1, "Succeeded");
+        assert_eq!(details.events.last().unwrap().1, "Grant");
+    }
+    reader.close().await;
     let backend_output = Resources::for_run(&backend, None).output;
     let ui_output = Resources::for_run(&ui, None).output;
     assert_ne!(backend_output, ui_output);
@@ -315,9 +335,12 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
         db.revalidate_worker(run, operation).await,
         Err(feature::Error::Stale)
     );
+    let backend_task = b.task.id.clone();
     db.control(RequestId::new(), &snapshot, Control::Retry(b.task.id))
         .await
         .unwrap();
+    let queued = db.task_details(run, &backend_task).await.unwrap();
+    assert!(queued.operation.is_none() && queued.files.is_empty() && queued.diff.is_none());
     let updated_backend = reserve(&db, "backend").await;
     assert_ne!(updated_backend.lease.operation, b.lease.operation);
     let updated_threads = Threads {
@@ -330,6 +353,20 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
     );
     let updated = finish(&db, &updated_backend, &updated_threads).await;
     assert_ne!(candidate(&updated), candidate(&backend));
+    let details = db
+        .task_details(run, &updated_backend.task.id)
+        .await
+        .unwrap();
+    assert_eq!(details.attempts, 2);
+    assert!(details.diff.unwrap().contains(updated_threads.value));
+    assert_eq!(
+        details
+            .events
+            .iter()
+            .filter(|(_, kind)| kind == "Grant")
+            .count(),
+        1
+    );
 
     let snapshot = view(&db, &approved).await;
     db.control(RequestId::new(), &snapshot, Control::Retry(d.task.id))
@@ -413,6 +450,90 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
             .vector,
         rerun.vector
     );
+}
+
+#[tokio::test]
+async fn restart_keeps_an_interrupted_join_and_never_repeats_its_check() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (db, approved, source, base) = enqueue(dir.path()).await;
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    let mut prerequisite = None;
+    for (task, file) in [("contract", CONTRACT), ("backend", BACKEND), ("ui", UI)] {
+        let launch = reserve(&db, task).await;
+        let threads = Threads::new(Some(file), prerequisite.as_deref());
+        assert_eq!(
+            drive(&db, &launch, &threads, Step::Start(&root)).await,
+            Ok(Observation::Running)
+        );
+        let run = finish(&db, &launch, &threads).await;
+        if prerequisite.is_none() {
+            prerequisite = Some(candidate(&run).to_owned());
+        }
+    }
+
+    let launch = reserve(&db, "integration").await;
+    let operation = launch.lease.operation;
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER lose_join_receipt BEFORE INSERT ON integration_steps
+         WHEN EXISTS (SELECT 1 FROM current_integrations
+           WHERE operation=NEW.operation AND json_extract(state,'$.phase')='Checking')
+         BEGIN SELECT RAISE(FAIL, 'lost check receipt'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let threads = Threads::new(None, None);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Err(feature::Error::Storage)
+    );
+    let pending = db.integration(operation).await.unwrap().unwrap();
+    assert_eq!(pending.phase, Phase::Checking);
+    let suite = pending.suite.as_ref().unwrap();
+    assert!(suite.evidence.is_empty());
+    let repo = approved.input.repositories[0].id;
+    let copy = suite.copies[&repo].check_path();
+    let head = git(&copy, &["rev-parse", "HEAD"]);
+    assert_eq!(head, suite.vector[&repo].as_str());
+    sqlx::query("DROP TRIGGER lose_join_receipt")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let held = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(held.lease.operation, operation);
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Recover).await,
+        Ok(Observation::Unknown)
+    );
+    assert_eq!(db.integration(operation).await.unwrap(), Some(pending));
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&source, &["rev-parse", "HEAD"]), base);
+    assert_eq!(threads.starts.get(), 0);
+    assert!(
+        !db.recover_prelaunch(RequestId::new(), operation)
+            .await
+            .unwrap()
+    );
+    let snapshot = view(&db, &approved).await;
+    let join = snapshot
+        .tasks
+        .iter()
+        .find(|t| t.id == launch.task.id)
+        .unwrap();
+    assert_eq!(join.attempts, 1);
+    assert!(matches!(join.state, TaskState::Active(l) if l.unknown));
 }
 
 #[tokio::test]

@@ -64,7 +64,7 @@ pub struct Overrides {
     pub autonomy: Option<Autonomy>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Scope {
     User,
     Project,
@@ -72,7 +72,7 @@ pub enum Scope {
     Ceilings,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     pub revision: i64,
     pub user: Overrides,
@@ -106,7 +106,7 @@ pub struct EffectiveSettings {
     pub flags: BTreeMap<Flag, Resolved<bool>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Invalid {
     ZeroConcurrency,
     InvalidScope,

@@ -24,6 +24,7 @@ struct Fixture {
     lose_receipt: bool,
     rejected: Option<Result<bool, ProviderError>>,
     launched: Option<tokio::sync::Notify>,
+    lookup_error: Option<ProviderError>,
     observation: Cell<Option<(Binding, Response)>>,
     advance_during_inspection: Option<SqliteJournal>,
 }
@@ -55,6 +56,9 @@ impl PlanningThreads for Fixture {
     }
 
     async fn inspect(&self, g: &Generation) -> Result<(Binding, Response), ProviderError> {
+        if let Some(error) = self.lookup_error {
+            return Err(error);
+        }
         if let Some(db) = &self.advance_during_inspection {
             let mut changed = g.clone();
             changed.sequence += 1;
@@ -145,6 +149,18 @@ async fn race_lost_receipt_and_restart_only_inspect_the_original_operation() {
         planner.inspect(run).await,
         Err(Error::Provider(ProviderError::Missing))
     );
+    for error in [ProviderError::Unavailable, ProviderError::Timeout] {
+        planner.threads.lookup_error = Some(error);
+        assert_eq!(
+            planner.inspect_exact(&intent).await,
+            Err(Error::Provider(error))
+        );
+        assert_eq!(
+            planner.journal.generation(run).await.unwrap(),
+            Some(intent.clone())
+        );
+    }
+    planner.threads.lookup_error = None;
     for _ in 0..2 {
         planner
             .threads

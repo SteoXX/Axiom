@@ -1,14 +1,15 @@
-use crate::{canvas::launcher, discovery::Report, messages::Language, profile_path};
+use crate::{canvas::eligible, discovery::Report, messages::Language, profile_path};
+use axiom_background::workflows::{Command, Reply};
 use axiom_engine::{
     clarification::ProjectId,
-    decisions::{self, Answer, Context, Decision, DecisionId, Error, Layout, Owner, Question},
-    ids::{RequestId, RunId},
+    decisions::{Answer, Context, Decision, DecisionId, Error, Layout, Owner, Question},
+    ids::RunId,
     inspection::Disposition,
-    planning::{Journal, Planner},
+    planning::Journal,
     quality::{Exhaustion, ProblemId, Resolution},
 };
-use axiom_infrastructure::SqliteJournal;
-use axiom_providers::T3;
+use axiom_infrastructure::{SqliteJournal, timeline::Disposition as ArchiveState};
+
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq)]
@@ -19,28 +20,21 @@ pub(crate) struct RunTarget {
 }
 
 async fn journal() -> Result<SqliteJournal, Error> {
+    crate::lifecycle::epoch();
     crate::open_journal(&profile_path().ok_or(Error::Storage)?)
         .await
         .map_err(|_| Error::Storage)
 }
 
-async fn recheck(expected: &Context) -> Result<(), Error> {
-    let journal = journal().await?;
-    let g = journal
-        .generation(expected.run)
-        .await?
-        .ok_or(Error::Stale)?;
-    expected.current(&g)?;
-    if !matches!(expected.owner, Owner::T3 { .. }) {
-        return Err(Error::Invalid);
+async fn decide(command: Command) -> Result<(), Error> {
+    // A failed attach cannot have dispatched the answer. Preserve its draft.
+    let client = crate::lifecycle::client()
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    match client.workflow(command).await {
+        Ok(Reply::Decision(result)) => result,
+        _ => Err(Error::Unconfirmed),
     }
-    let (_, threads) = T3.local().await.map_err(|_| Error::Unavailable)?;
-    let planner = Planner {
-        journal,
-        threads: threads.ok_or(Error::Unavailable)?,
-    };
-    planner.inspect_decision(expected).await?;
-    Ok(())
 }
 
 #[component]
@@ -49,10 +43,11 @@ pub(crate) fn Inbox(
     discovery: Report,
     project: Option<ProjectId>,
     initial: Option<DecisionId>,
+    focus: Option<Signal<crate::workspace::Focus>>,
     open_run: EventHandler<RunTarget>,
 ) -> Element {
     let key = project.map(|p| p.to_string()).unwrap_or_default();
-    rsx! { Queue { key: "{key}", language, discovery, project, initial, open_run } }
+    rsx! { Queue { key: "{key}", language, discovery, project, initial, focus, open_run } }
 }
 
 fn active_question(rows: &[Decision], selected: Option<DecisionId>) -> Option<&Decision> {
@@ -67,36 +62,65 @@ fn Queue(
     discovery: Report,
     project: Option<ProjectId>,
     initial: Option<DecisionId>,
+    focus: Option<Signal<crate::workspace::Focus>>,
     open_run: EventHandler<RunTarget>,
 ) -> Element {
     let labels = language.inbox();
-    let mut items = use_resource(move || async move { journal().await?.inbox(project).await });
-    let mut stops = use_resource(move || async move {
-        journal()
-            .await?
-            .budget_inbox(project)
-            .await
-            .map_err(|_| Error::Storage)
+    let mut recovery = crate::recovery::use_items(project);
+    let mut items = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move { journal().await?.inbox(project).await }
     });
-    let mut disputes = use_resource(move || async move {
-        journal()
-            .await?
-            .disputed_reviews(project)
-            .await
-            .map_err(|_| Error::Storage)
+    let mut archive = use_resource(move || {
+        crate::lifecycle::epoch();
+        crate::projection::archive(project)
+    });
+    let mut stops = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            journal()
+                .await?
+                .budget_inbox(project)
+                .await
+                .map_err(|_| Error::Storage)
+        }
+    });
+    let mut disputes = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            journal()
+                .await?
+                .disputed_reviews(project)
+                .await
+                .map_err(|_| Error::Storage)
+        }
     });
     let review_labels = language.inspection();
     let mut selected = use_signal(|| initial);
+    use_effect(move || {
+        let selected_id = *selected.peek();
+        if let Some(Ok(rows)) = items.read().as_ref()
+            && let Some(entry) = active_question(rows, selected_id)
+        {
+            let id = Some(entry.context.id);
+            if *selected.peek() != id {
+                selected.set(id);
+            }
+            if let Some(mut f) = focus
+                && f.peek().decision != id
+            {
+                f.write().decision = id;
+            }
+        }
+    });
     let mut feedback = use_signal(|| None);
     let mut busy = use_signal(|| false);
     let mut refresh = move || {
-        disputes.clear();
+        archive.restart();
         disputes.restart();
-        stops.clear();
         stops.restart();
-        items.clear();
-        selected.set(None);
         items.restart();
+        recovery.restart();
     };
     let mut submit = move |(context, answer): (Context, Option<Answer>)| {
         // A late event from a previously selected editor must never apply
@@ -112,16 +136,16 @@ fn Queue(
         busy.set(true);
         feedback.set(None);
         spawn(async move {
-            let result = if let Some(answer) = answer {
-                match journal().await {
-                    Ok(db) => decisions::answer(&db, &context, answer).await.map(|_| true),
-                    Err(error) => Err(error),
-                }
-            } else {
-                recheck(&context).await.map(|_| false)
-            };
+            let answered = answer.is_some();
+            let result = decide(Command::Decide(Box::new(context), answer))
+                .await
+                .map(|_| answered);
             busy.set(false);
-            if result.is_ok() || result.is_err_and(Error::expired) {
+            if result.is_ok()
+                || result == Err(Error::Unconfirmed)
+                || result.is_err_and(Error::expired)
+            {
+                items.clear();
                 refresh();
             }
             feedback.set(Some(result));
@@ -134,20 +158,7 @@ fn Queue(
         busy.set(true);
         feedback.set(None);
         spawn(async move {
-            let result = async {
-                journal()
-                    .await?
-                    .answer_budget(RequestId::new(), &stop, resolution)
-                    .await
-                    .map_err(|error| {
-                        if error == axiom_engine::history::Error::Stale {
-                            Error::AlreadyAnswered
-                        } else {
-                            Error::Storage
-                        }
-                    })
-            }
-            .await;
+            let result = decide(Command::Budget(stop, resolution)).await;
             busy.set(false);
             refresh();
             feedback.set(Some(result.map(|_| false)));
@@ -160,17 +171,7 @@ fn Queue(
         busy.set(true);
         feedback.set(None);
         spawn(async move {
-            let result = async {
-                journal()
-                    .await?
-                    .decide_finding(RequestId::new(), run, revision, &key, confirm)
-                    .await
-                    .map_err(|error| match error {
-                        axiom_engine::feature::Error::Stale => Error::CandidateChanged,
-                        _ => Error::Storage,
-                    })
-            }
-            .await;
+            let result = decide(Command::Finding(run, revision, key, confirm)).await;
             busy.set(false);
             refresh();
             feedback.set(Some(result.map(|_| false)));
@@ -179,8 +180,11 @@ fn Queue(
     let disputed = disputes.read();
     let pending = stops.read();
     let source = items.read();
+    let recovering = recovery.read();
+    let recovery_rows = recovering.as_ref().and_then(|r| r.as_ref().ok());
     let entries = source.as_ref().and_then(|r| r.as_ref().ok());
     let count = entries.map_or(0, Vec::len)
+        + recovery_rows.map_or(0, Vec::len)
         + disputed
             .as_ref()
             .and_then(|r| r.as_ref().ok())
@@ -193,6 +197,11 @@ fn Queue(
             .map_or(0, Vec::len);
     let active = entries.and_then(|rows| active_question(rows, selected()));
     let disabled = busy();
+    let cannot_submit = disabled
+        || crate::lifecycle::status()
+            .read()
+            .as_ref()
+            .is_none_or(|s| s.reconciling);
     rsx! {
         style { {include_str!("inbox.css")} }
         section { class: "inbox",
@@ -207,6 +216,13 @@ fn Queue(
                 Some(Ok(true)) => rsx! { p { role: "status", class: "inbox-saved", "{labels.saved}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(error)}" } },
                 _ => rsx! {},
+            }
+            match recovering.as_ref() {
+                Some(Ok(rows)) => rsx! {
+                    crate::recovery::Items { language, notices: rows.clone(), open_run }
+                },
+                Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
+                None => rsx! {},
             }
             match disputed.as_ref() {
                 Some(Ok(rows)) => rsx! {
@@ -242,9 +258,9 @@ fn Queue(
                                                     if f.unmet { strong {class:"notice","{review_labels.unmet}"} }
                                                     div {class:"inbox-footer",
                                                         button {class:"budget-run", disabled, onclick: move |_| open_run.call(target.clone()), "{labels.open_run}" }
-                                                        button {class:"primary",disabled,onclick:move |_|decide((run,revision,accept.clone(),true)),"{review_labels.confirm}"}
+                                                        button {class:"primary",disabled:cannot_submit,onclick:move |_|decide((run,revision,accept.clone(),true)),"{review_labels.confirm}"}
                                                         if !f.unmet {
-                                                            button {disabled,onclick:move |_|decide((run,revision,dismiss.clone(),false)),"{review_labels.dismiss}"}
+                                                            button {disabled:cannot_submit,onclick:move |_|decide((run,revision,dismiss.clone(),false)),"{review_labels.dismiss}"}
                                                         }
                                                     }
                                                 }
@@ -290,8 +306,8 @@ fn Queue(
                                     for problem in &stop.problems { code { "{problem}" } }
                                     p { "{labels.budget_help}" }
                                     div { class:"inbox-footer",
-                                        button { disabled, onclick: move |_| answer_stop((halt.clone(), Resolution::Stop)), "{labels.stop_here}" }
-                                        button { class:"primary", disabled, onclick: move |_| answer_stop((manual.clone(), Resolution::Manual)), "{labels.manual} · {labels.suggested}" }
+                                        button { disabled:cannot_submit, onclick: move |_| answer_stop((halt.clone(), Resolution::Stop)), "{labels.stop_here}" }
+                                        button { class:"primary", disabled:cannot_submit, onclick: move |_| answer_stop((manual.clone(), Resolution::Manual)), "{labels.manual} · {labels.suggested}" }
                                     }
                                 }
                             }
@@ -305,7 +321,7 @@ fn Queue(
                 None => rsx! { p { role: "status", "{labels.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
                 Some(Ok(rows)) if rows.is_empty() => rsx! {
-                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) {
+                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) && recovery_rows.is_some() {
                         p { role: "status", "{labels.empty}" }
                     }
                 },
@@ -324,8 +340,9 @@ fn Queue(
                                     let title = entry.question.as_ref().map_or(labels.native, |q| &q.question);
                                     rsx! { button { key: "{id}", disabled, class:"inbox-item",
                                         aria_pressed: active.is_some_and(|d| d.context.id == id),
-                                        onclick: move |_| { selected.set(Some(id)); feedback.set(None); },
+                                        onclick: move |_| { selected.set(Some(id)); if let Some(mut f)=focus {f.write().decision=Some(id);} feedback.set(None); },
                                         small { "{&run[..8]} · {owner}" }
+                                        small {class:"notice","{language.live().priority}"}
                                         strong { "{title}" }
                                     } }
                                 }}
@@ -346,10 +363,13 @@ fn Queue(
                                             Editor { key: "{id}", question: question.clone(), language, disabled,
                                                 submit: move |answer| submit((context.clone(), Some(answer))) }
                                         } else {
-                                            Native { key: "{id}", context: context.clone(), language, discovery, disabled,
+                                            Native { key: "{id}", context: context.clone(), language, discovery, disabled:cannot_submit,
                                                 inspect: move |context| submit((context, None)) }
                                         }
-                                        Original { entry: entry.clone(), language }
+                                        div {class:"inbox-footer",
+                                            Original { entry: entry.clone(), language }
+                                            Jump {key:"{id}",entry:entry.clone(),language,open_run,disabled}
+                                        }
                                     }
                                 }
                             }}
@@ -357,6 +377,80 @@ fn Queue(
                     }
                 }
             }
+            match archive.read().as_ref(){
+                Some(Ok(rows)) if !rows.is_empty()=>rsx!{
+                    details {class:"inbox-archive",
+                        summary {"{language.live().archive} · {rows.len()}"}
+                        for (entry,disposition) in rows {
+                            article {key:"{entry.context.id}",
+                                small {class: if matches!(disposition, ArchiveState::Resolved|ArchiveState::Answered(_)) {"resolved"}else{"expired"},
+                                    {match disposition {
+                                        ArchiveState::Resolved|ArchiveState::Answered(_)=>language.live().resolved,
+                                        ArchiveState::Expired=>language.live().expired,
+                                        ArchiveState::Revised=>language.live().revised,
+                                        ArchiveState::Interrupted=>language.live().interrupted,
+                                    }}
+                                }
+                                code {"{labels.run} · {entry.context.run} · {labels.plan} v{entry.context.revision.0}"}
+                                strong {"{entry.question.as_ref().map_or(labels.native,|q|&q.question)}"}
+                                if let ArchiveState::Answered(answer)=disposition {
+                                    strong {"{labels.answer}"}
+                                    if let Some(choice)=answer.choice.and_then(|n| n.checked_sub(1)).and_then(|i| entry.question.as_ref()?.choices.get(usize::from(i))) {
+                                        p {"{choice.label}"}
+                                    }
+                                    if !answer.text.is_empty() {p {"{answer.text}"}}
+                                }
+                                if let Some(head)=&entry.context.candidate {code {"SHA · {head}"}}
+                                details {
+                                    summary {"{labels.original}"}
+                                    Source {entry:entry.clone(),language}
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(Err(e))=>rsx!{p {role:"alert","{language.history_error(*e)}"}},
+                _=>rsx!{},
+            }
+        }
+    }
+}
+
+#[component]
+fn Jump(
+    entry: Decision,
+    language: Language,
+    open_run: EventHandler<RunTarget>,
+    disabled: bool,
+) -> Element {
+    let id = entry.context.project;
+    let assigned = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            journal()
+                .await
+                .ok()?
+                .catalog()
+                .await
+                .ok()
+                .map(|c| c.project(id).is_some())
+        }
+    });
+    let target = RunTarget {
+        project: entry.context.project,
+        run: entry.context.run,
+        task: entry.task.map(|t| t.id),
+    };
+    let label = if target.task.is_some() {
+        language.live().open_task
+    } else {
+        language.inbox().open_run
+    };
+    rsx! {
+        if matches!(assigned.read().as_ref(),Some(Some(true))) {
+            button {class:"view-task text-link",disabled,onclick:move |_|open_run.call(target.clone()),"{label} →"}
+        }else if matches!(assigned.read().as_ref(),Some(Some(false))){
+            small {"{language.live().unassigned}"}
         }
     }
 }
@@ -364,7 +458,7 @@ fn Queue(
 #[component]
 fn Original(entry: Decision, language: Language) -> Element {
     let labels = language.inbox();
-    let c = entry.context;
+    let c = &entry.context;
     let title = if entry.task.is_some() {
         labels.view_task
     } else {
@@ -384,6 +478,16 @@ fn Original(entry: Decision, language: Language) -> Element {
                     dioxus_document::eval("document.getElementById('inbox-source').close(); document.getElementById('inbox-original').focus()");
                 }, "{labels.back}" }
             }
+            Source {entry,language}
+        }
+    }
+}
+
+#[component]
+fn Source(entry: Decision, language: Language) -> Element {
+    let labels = language.inbox();
+    let c = entry.context;
+    rsx! {
             p { "{entry.brief}" }
             if let Some(task) = entry.task {
                 h3 { "{task.title} · {task.id}" }
@@ -411,7 +515,6 @@ fn Original(entry: Decision, language: Language) -> Element {
             code { "{language.messages().request} · {c.request}" }
             code { "{labels.run} · {c.run}" }
             code { "{labels.plan} · {c.id.plan}" }
-        }
     }
 }
 
@@ -424,7 +527,12 @@ fn Editor(
 ) -> Element {
     let labels = language.inbox();
     let mut draft = use_signal(Answer::default);
-    let ready = !disabled && draft.read().valid(&question);
+    let ready = !disabled
+        && crate::lifecycle::status()
+            .read()
+            .as_ref()
+            .is_some_and(|s| !s.reconciling)
+        && draft.read().valid(&question);
     rsx! {
         h2 { "{question.question}" }
         p { "{question.reason}" }
@@ -499,15 +607,21 @@ fn Native(
     let id = context.id.plan;
     let original = context.clone();
     let link = use_resource(move || {
-        let cli = launcher(discovery);
+        let available = eligible(discovery);
         let expected = original.clone();
         async move {
             let db = journal().await.ok()?;
             let g = db.generation(expected.run).await.ok()??;
             expected.current(&g).ok()?;
-            let link = match cli {
-                Some(cli) => cli.planning_link(&g).await.ok().flatten(),
-                None => None,
+            let link = if available {
+                match crate::lifecycle::submit(Command::PlanningLink(Box::new(expected.clone())))
+                    .await
+                {
+                    Ok(Reply::PlanningLink(link)) => link,
+                    _ => None,
+                }
+            } else {
+                None
             };
             expected
                 .current(&db.generation(expected.run).await.ok()??)

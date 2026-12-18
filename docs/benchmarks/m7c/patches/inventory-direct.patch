@@ -1,0 +1,55 @@
+diff --git a/catalog.py b/catalog.py
+index 11f99738a76e5e0173093951cdc54608c7406f2c..6ed100748c0ec0049ce0aabf6c7a737a04fa29c4 100644
+--- a/catalog.py
++++ b/catalog.py
+@@ -10 +10,12 @@ def select(rows, category=None, available=None, low=None, high=None):
+-    return list(rows)
++    if (low is not None and low < 0) or (high is not None and high < 0):
++        raise ValueError('Price bounds must be nonnegative')
++    if low is not None and high is not None and low > high:
++        raise ValueError('Low price exceeds high price')
++
++    return [
++        row for row in rows
++        if (category is None or row['category'] == category)
++        and (available is None or (row['stock'] > 0 if available else row['stock'] == 0))
++        and (low is None or row['price'] >= low)
++        and (high is None or row['price'] <= high)
++    ]
+diff --git a/view.py b/view.py
+index 2d120192251de9c4f00ddb240e603b0ed0d046c1..600db55a8a7995c403774551b31a9edee3bab0c7 100644
+--- a/view.py
++++ b/view.py
+@@ -1,0 +2 @@
++from decimal import Decimal
+@@ -2,0 +4,10 @@ from html import escape
++from re import fullmatch
++
++
++def _parse_bound(value):
++    if not value:
++        return None
++    if not fullmatch(r'[0-9]+', value):
++        raise ValueError('Price bounds must contain only ASCII digits')
++    # Decimal keeps the conversion exact even above int's string length limit.
++    return int(Decimal(value))
+@@ -6 +17,18 @@ def render(select, rows, params):
+-    items = select(rows)
++    category = params.get('category') or None
++    availability = params.get('available') or None
++    available_values = {None: None, 'yes': True, 'no': False}
++    if availability not in available_values:
++        return '<p>Invalid filters</p>'
++
++    try:
++        low = _parse_bound(params.get('low'))
++        high = _parse_bound(params.get('high'))
++        if low is not None and high is not None and low > high:
++            raise ValueError('Low price exceeds high price')
++        items = select(
++            rows, category=category, available=available_values[availability],
++            low=low, high=high,
++        )
++    except ValueError:
++        return '<p>Invalid filters</p>'
++
