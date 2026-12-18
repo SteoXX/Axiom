@@ -287,6 +287,9 @@ pub(super) async fn allows_start(
     run: RunId,
     provider: &Provider,
 ) -> Result<bool, Error> {
+    if crate::coordination::paused(db).await? {
+        return Ok(false);
+    }
     if !provider.controlled {
         return Ok(true);
     }
@@ -506,6 +509,10 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
+        if crate::coordination::paused(&mut tx).await? {
+            tx.commit().await.map_err(storage)?;
+            return Ok(None);
+        }
         let mut queue = project_queue(&mut tx, provider, Scan::Current).await?;
         // Never let an earlier grant hide a stop later in the rotation.
         for row in &mut queue {
