@@ -29,6 +29,7 @@ struct State {
     reconciling: AtomicBool,
     stopping: AtomicBool,
     quit: Notify,
+    controls: tokio::sync::Mutex<()>,
     tails: TaskTracker,
     driver: Driver,
 }
@@ -56,7 +57,7 @@ impl Context {
     }
 
     pub fn working(&self) -> bool {
-        self.driver().working()
+        !self.stopping() && self.driver().working()
     }
 
     pub fn stopping(&self) -> bool {
@@ -115,6 +116,10 @@ impl Context {
     }
 
     async fn control(&self, revision: i64, paused: bool) -> Result<(), Error> {
+        // The serialized quit acknowledgement is the final profile control.
+        if self.stopping() {
+            return Err(Error::Stopping);
+        }
         self.db
             .pause_engine(revision, paused)
             .await
@@ -174,6 +179,7 @@ impl Context {
         match request.command {
             Command::Status => unreachable!(),
             Command::Pause { revision, paused } => {
+                let _guard = self.state.controls.lock().await;
                 self.control(revision, paused).await?;
                 if !paused {
                     self.wake_workers();
@@ -181,6 +187,7 @@ impl Context {
                 Ok(Answer::Status(self.status().await?))
             }
             Command::Quit { revision } => {
+                let _guard = self.state.controls.lock().await;
                 self.control(revision, true).await?;
                 self.stop();
                 Ok(Answer::Done)
@@ -238,6 +245,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
             reconciling: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
             quit: Notify::new(),
+            controls: tokio::sync::Mutex::new(()),
             tails: TaskTracker::new(),
             driver: Driver::default(),
         }),
