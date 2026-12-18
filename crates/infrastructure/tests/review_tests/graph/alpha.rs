@@ -104,4 +104,9 @@ async fn seed_desktop_alpha() {
     println!("AXIOM_ALPHA_SCHEDULED {}", approved.input.run);
     println!("AXIOM_ALPHA_WAITING {}", pending.input.run);
     planner.journal.close().await;
+    fs::write(
+        dir.join(".axiom-alpha-fixture"),
+        "synthetic alpha profile\n",
+    )
+    .unwrap();
 }
