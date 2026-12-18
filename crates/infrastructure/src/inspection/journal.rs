@@ -116,15 +116,28 @@ pub(super) async fn command(
     Ok(())
 }
 
-pub(super) async fn verified(tx: &mut Transaction<'_, Sqlite>, r: &Review) -> Result<(), Error> {
-    let c = r.candidate();
-    let budget = quality::budget(tx, c.run).await.map_err(storage)?;
-    let keys: BTreeSet<_> = r
+pub(super) async fn verified(
+    tx: &mut Transaction<'_, Sqlite>,
+    r: &mut Review,
+) -> Result<(), Error> {
+    let mut keys: BTreeSet<_> = r
         .findings
         .iter()
-        .filter(|f| f.disposition == Disposition::Resolved && budget.attempts.contains_key(&f.key))
+        .filter(|f| f.disposition == Disposition::Resolved)
         .map(|f| f.key.clone())
         .collect();
+    // A verified blocker can share its key with an opted-in cosmetic
+    // repair. Preserve that streak until the entire authorized unit clears.
+    for finding in &r.findings {
+        if finding.actionable(r.cosmetics) {
+            keys.remove(&finding.key);
+        }
+    }
+    r.stopped.retain(|key| !keys.contains(key));
+    r.optional_limits.retain(|key, _| !keys.contains(key));
+    let c = r.candidate();
+    let budget = quality::budget(tx, c.run).await.map_err(storage)?;
+    keys.retain(|key| budget.attempts.contains_key(key));
     if !keys.is_empty() {
         quality::record_verification(tx, c.run, r.job.id, c.sequence, &c.vector, &keys)
             .await
@@ -184,7 +197,12 @@ pub(super) async fn exhausted(
     let keys: BTreeSet<_> = review
         .findings
         .iter()
-        .filter(|f| review.eligible(f))
+        // An existing stop rules out a grant, but a newly confirmed blocker
+        // still needs a decision. A queued batch cannot change severity.
+        .filter(|f| {
+            review.eligible(f)
+                || (!charged && f.disposition == Disposition::Confirmed && f.blocking())
+        })
         .map(|f| f.key.clone())
         .collect();
     if keys.is_empty() && (charged || review.stopped.is_empty()) {
@@ -194,27 +212,48 @@ pub(super) async fn exhausted(
     let cycles_spent = over(spent.cycles, limits.cycles);
     let previously_stopped = review.stopped.len();
     let mut denied = BTreeSet::new();
+    let mut promotions = BTreeMap::<(u16, u16), BTreeSet<ProblemId>>::new();
     for key in keys {
         let used = spent.attempts.get(&key).copied().unwrap_or_default();
         let held = quality::prior_stop(tx, run, None, &BTreeSet::from([key.clone()]))
             .await
             .map_err(storage)?
             .is_some();
+        if review.stopped.contains(&key) {
+            if !held {
+                // Older snapshots only recorded the number already spent.
+                let maximum = review.optional_limits.get(&key).copied().unwrap_or(used);
+                if maximum == limits.attempts && !cycles_spent && used >= maximum {
+                    // Share a receipt with matching new denials in this batch.
+                    denied.insert(key);
+                } else {
+                    promotions.entry((maximum, used)).or_default().insert(key);
+                }
+            }
+            continue;
+        }
         if held || cycles_spent || over(used, limits.attempts) {
             review.stopped.insert(key.clone());
             // Preserve a previously answered stop. Keep unequal streaks in
             // separate receipts so partial resolution cannot misstate usage.
             if !held && review.findings.iter().any(|f| f.key == key && f.blocking()) {
                 denied.insert(key);
+            } else if !held && !cycles_spent {
+                review.optional_limits.insert(key, limits.attempts);
             }
         }
+    }
+    for ((maximum, used), problems) in promotions {
+        quality::promote_stop(tx, run, problems, maximum, used)
+            .await
+            .map_err(storage)?;
     }
     if !denied.is_empty() {
         deny(tx, run, denied).await?
     }
     if !review.stopped.is_empty()
         && ((charged && review.stopped.len() > previously_stopped)
-            || (!charged && !review.disputed() && !review.repairable()))
+            || (!charged && !review.clear() && !review.disputed() && !review.repairable()))
     {
         review.stage = Stage::Exhausted;
     }
