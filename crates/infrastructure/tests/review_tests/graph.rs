@@ -1,5 +1,6 @@
 //! Approved M4 graph, production SQLite journal and disposable Git checkouts.
 //! The only simulated boundary is the T3 worker.
+mod alpha;
 mod inspection;
 use super::{
     scheduler::{provider, view},
@@ -148,15 +149,23 @@ async fn enqueue_with_review(
         .request(&project, request, Model::SolMedium, settings)
         .await
         .unwrap();
-    let mut contract = task(&g, "contract", &[]);
+    let approved = propose(&planner, &g, fork_tasks(&g), &[]).await;
+    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    (planner.journal, approved, source, base)
+}
+
+fn fork_tasks(g: &Generation) -> Vec<Task> {
+    let mut contract = task(g, "contract", &[]);
     contract.checks[0].command = CONTRACT_CHECK.into();
-    let mut backend = task(&g, "backend", &["contract"]);
+    let mut backend = task(g, "backend", &["contract"]);
     backend.scopes[0].read.push(CONTRACT.into());
     backend.checks[0].command = BACKEND_CHECK.into();
-    let mut ui = task(&g, "ui", &["contract"]);
+    let mut ui = task(g, "ui", &["contract"]);
     ui.scopes[0].read.push(CONTRACT.into());
     ui.checks[0].command = UI_CHECK.into();
-    let mut integration = task(&g, "integration", &["backend", "ui"]);
+    let mut integration = task(g, "integration", &["backend", "ui"]);
     integration.role = Role::Verifier;
     integration
         .capabilities
@@ -170,11 +179,7 @@ async fn enqueue_with_review(
             ..integration.checks[0].clone()
         })
         .collect();
-    let approved = propose(&planner, &g, vec![contract, backend, ui, integration], &[]).await;
-    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
-        .await
-        .unwrap();
-    (planner.journal, approved, source, base)
+    vec![contract, backend, ui, integration]
 }
 
 async fn reserve(db: &SqliteJournal, expected: &str) -> Launch {
@@ -246,6 +251,21 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
     let backend = finish(&db, &b, &backend).await;
     assert_ne!(backend.path, ui.path);
     assert_ne!(backend.check_path(), ui.check_path());
+    // The inspector uses the same durable attempt as the scheduler, even
+    // when the two siblings finish in the opposite order.
+    let reader = SqliteJournal::open_read_only(dir.path()).await.unwrap();
+    let elapsed = reader.durations(approved.input.project).await.unwrap();
+    assert!(elapsed.contains_key(&run));
+    for (task, file) in [(&b.task.id, BACKEND), (&c.task.id, UI)] {
+        let details = reader.task_details(run, task).await.unwrap();
+        assert_eq!(details.attempts, 1);
+        assert!(details.seconds.is_some());
+        assert_eq!(details.files, [file]);
+        assert!(details.diff.unwrap().contains(file));
+        assert_eq!(details.events.first().unwrap().1, "Succeeded");
+        assert_eq!(details.events.last().unwrap().1, "Grant");
+    }
+    reader.close().await;
     let backend_output = Resources::for_run(&backend, None).output;
     let ui_output = Resources::for_run(&ui, None).output;
     assert_ne!(backend_output, ui_output);
@@ -315,9 +335,12 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
         db.revalidate_worker(run, operation).await,
         Err(feature::Error::Stale)
     );
+    let backend_task = b.task.id.clone();
     db.control(RequestId::new(), &snapshot, Control::Retry(b.task.id))
         .await
         .unwrap();
+    let queued = db.task_details(run, &backend_task).await.unwrap();
+    assert!(queued.operation.is_none() && queued.files.is_empty() && queued.diff.is_none());
     let updated_backend = reserve(&db, "backend").await;
     assert_ne!(updated_backend.lease.operation, b.lease.operation);
     let updated_threads = Threads {
@@ -330,6 +353,20 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
     );
     let updated = finish(&db, &updated_backend, &updated_threads).await;
     assert_ne!(candidate(&updated), candidate(&backend));
+    let details = db
+        .task_details(run, &updated_backend.task.id)
+        .await
+        .unwrap();
+    assert_eq!(details.attempts, 2);
+    assert!(details.diff.unwrap().contains(updated_threads.value));
+    assert_eq!(
+        details
+            .events
+            .iter()
+            .filter(|(_, kind)| kind == "Grant")
+            .count(),
+        1
+    );
 
     let snapshot = view(&db, &approved).await;
     db.control(RequestId::new(), &snapshot, Control::Retry(d.task.id))

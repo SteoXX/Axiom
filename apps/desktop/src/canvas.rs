@@ -68,6 +68,8 @@ pub(crate) enum WorkspaceView {
     Overview,
     Request,
     Runs,
+    Pipeline,
+    Changes,
     Review,
     History,
     Settings,
@@ -197,6 +199,7 @@ pub fn Canvas(
     let discovery = crate::discovery::use_report();
     let view = use_signal(View::default);
     let mut selected = use_signal(|| WorkspaceView::Overview);
+    workspace::use_selection(catalog, selected, &sessions);
     let mut targets = use_signal(Targets::default);
     let mut implementation = use_signal(implementation::View::default);
     let implementation_draft = use_signal(implementation::Draft::default);
@@ -254,6 +257,7 @@ pub fn Canvas(
     let navigate = EventHandler::new(select);
     let content = match current {
         WorkspaceView::Inbox => {
+            let focus = active.as_ref().map(|p| sessions.for_project(p).focus);
             let initial = active
                 .as_ref()
                 .and_then(|p| sessions.for_project(p).focus.read().decision);
@@ -277,11 +281,11 @@ pub fn Canvas(
                 let run = entry.run;
                 focus.write().run = Some(run);
                 focus.write().task = entry.task.map(|task| (run, task));
-                navigate.call(WorkspaceView::Runs);
+                navigate.call(WorkspaceView::Pipeline);
             });
             rsx! {
                 for key in [project_id] {
-                    workspace::ProjectInbox { key: "{key:?}", language, discovery, project: key, initial, open_run }
+                    workspace::ProjectInbox { key: "{key:?}", language, discovery, project: key, initial, focus, open_run }
                 }
             }
         }
@@ -310,6 +314,8 @@ pub fn Canvas(
         WorkspaceView::Overview
         | WorkspaceView::Request
         | WorkspaceView::Runs
+        | WorkspaceView::Pipeline
+        | WorkspaceView::Changes
         | WorkspaceView::Review
         | WorkspaceView::History
         | WorkspaceView::Settings => {

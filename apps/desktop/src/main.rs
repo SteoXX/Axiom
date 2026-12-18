@@ -12,6 +12,7 @@ mod messages;
 mod pipeline;
 mod plan_graph;
 mod planning;
+mod projection;
 mod workspace;
 
 use std::env::{self, consts};

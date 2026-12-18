@@ -497,6 +497,51 @@ fn RequestForm(
     }
 }
 
+// The activity feed never receives raw streams. In the private evidence
+// viewer, withhold an entire transcript on assignments, credentials or opaque
+// tokens, including continuation lines and provider-specific formats.
+fn private_output(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    output.contains('=')
+        || output.chars().any(|c| c.is_control() && !c.is_whitespace())
+        || [
+            "authorization",
+            "password",
+            "passwd",
+            "_pass",
+            "pass:",
+            "secret",
+            "private key",
+            "api_key",
+            "api-key",
+            "apikey",
+            "access_key",
+            "token",
+            "bearer ",
+            "cookie:",
+            "ghp_",
+            "github_pat_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "xoxb-",
+            "akia",
+        ]
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+        || output.split_whitespace().any(|word| {
+            word.trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
+                .starts_with("sk-")
+                || word.split_once('@').is_some_and(|(user, host)| {
+                    !user.is_empty() && (host.contains('.') || user.contains(':'))
+                })
+                || word
+                    .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+                    .any(|value| value.len() >= 32)
+        })
+}
+
 fn details(language: Language, task: &Implementation) -> Element {
     let text = language.implementation_messages();
     let empty_output = text.empty_output;
@@ -527,10 +572,12 @@ fn details(language: Language, task: &Implementation) -> Element {
                         "{no_exit} · {evidence.duration_ms} ms"
                     }
                 }
-                details { open: true,
+                details {
                     summary { "{text.test_output}" }
                     if evidence.output.is_empty() {
                         p { "{empty_output}" }
+                    } else if private_output(&evidence.output) {
+                        p { "{text.protected_output}" }
                     } else {
                         pre { id: "implementation-test-output", tabindex: "0", "{evidence.output}" }
                     }
@@ -696,6 +743,29 @@ fn cancellation_warning(language: Language, kind: Cancellation) -> Option<&'stat
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn private_transcripts_are_hidden_as_a_unit() {
+        for text in [
+            "ok\nAuthorization: Basic dummy",
+            "ghp_example",
+            "API_KEY=dummy",
+            "DB_PASS=example",
+            "OTHER_VALUE=example",
+            "0123456789abcdef0123456789abcdef",
+            "db_pass: example",
+            "user@example.invalid",
+            "sk-example",
+            "-----BEGIN PRIVATE KEY-----\nexample",
+            "https://user:pass@example.invalid",
+        ] {
+            assert!(super::private_output(text));
+        }
+        assert!(!super::private_output(
+            "test result: ok. 4 passed, 0 failed"
+        ));
+        assert!(!super::private_output("task-1 @ noon"));
+    }
+
     use super::*;
     use axiom_engine::{
         clarification::{ProjectId, TurnId},

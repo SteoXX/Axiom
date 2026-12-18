@@ -166,10 +166,13 @@ pub(crate) fn use_snapshot(
                 }
                 verified.set(Some(key));
             }
-            let operation = schedule
-                .as_ref()
-                .and_then(|s| s.tasks.iter().find(|t| Some(&t.id) == id.as_ref()))
-                .and_then(|t| t.operation);
+            let operation = match (&schedule, &id) {
+                (Some(schedule), Some(id)) => db
+                    .displayed_operation(schedule, id)
+                    .await
+                    .map_err(|_| Error::Storage)?,
+                _ => None,
+            };
             let worker = match operation {
                 Some(op) => db.worker_run(op).await.map_err(worker_error)?,
                 None => None,

@@ -450,6 +450,28 @@ const savedTask = await waitFor('[data-task="step-2"]');
 if (!savedTask.textContent.includes("Project 4 task 2") || shell.querySelectorAll(".run-row").length !== 2) {
     throw new Error("Run or task selection crossed project boundaries");
 }
+// Inspect the saved task through Canvas. The missing provider cannot supply
+// a price. Refresh and switch presentation without replacing the graph.
+(await waitFor("#open-pipeline:enabled")).click();
+const currentTask = await waitFor('.live-inspector[data-task="step-2"]');
+const cost = shell.lang === "it" ? "Costo rilevato" : "Observed cost";
+const unknown = shell.lang === "it" ? "Sconosciuto" : "Unknown";
+if (!Array.from(currentTask.querySelectorAll("dt")).some(term =>
+    term.textContent === cost && term.nextElementSibling?.textContent === unknown)) {
+    throw new Error("Missing usage was presented as an observed price");
+}
+const list = await waitFor(".map-tools button:nth-child(2)");
+list.click();
+const second = await waitFor('.map-list [data-node="step-2"][aria-pressed=true]');
+second.focus();
+second.dispatchEvent(new KeyboardEvent("keydown", {key: "Home", bubbles: true}));
+await waitFor('.live-inspector[data-task="step-1"]');
+(await waitFor("#refresh-project")).click();
+(await waitFor(".map-tools button:first-child")).click();
+await waitFor('.map-window [data-node="step-1"][aria-pressed=true]');
+if (!second.isConnected) throw new Error("Refreshing replaced the focused graph");
+(await waitFor("#changes")).click();
+await waitFor('.changes-layout [data-task="step-1"]');
 // A proposal created before registration stays inspectable offline. The
 // linked registration must not confer permission to approve an old plan.
 (await waitFor("#open-review:enabled")).click();

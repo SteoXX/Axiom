@@ -47,6 +47,7 @@ pub(super) fn NewRequest(
     mut draft: Signal<RequestDraft>,
     language: Language,
     discovery: Report,
+    navigate: EventHandler<WorkspaceView>,
     review: EventHandler<RunId>,
 ) -> Element {
     let copy = language.workspace();
@@ -90,7 +91,9 @@ pub(super) fn NewRequest(
                             Some(Ok(settings)) => rsx! {
                                 dl {
                                     dt { "{language.history().autonomy}" }
-                                    dd { "{language.autonomy(settings.autonomy.value)}" }
+                                    dd {button { class:"text-link", onclick:move |_|navigate.call(WorkspaceView::Settings),
+                                        "{language.autonomy(settings.autonomy.value)} →"
+                                    }}
                                     dt { "{language.history().policy}" }
                                     dd { "{settings.revision}" }
                                 }

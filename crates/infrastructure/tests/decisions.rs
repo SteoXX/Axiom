@@ -8,7 +8,7 @@ use axiom_engine::{
         Role, Scope, State, Task,
     },
 };
-use axiom_infrastructure::SqliteJournal;
+use axiom_infrastructure::{SqliteJournal, timeline::Disposition};
 use std::num::NonZeroU64;
 
 fn options() -> Question {
@@ -214,6 +214,10 @@ async fn a_native_turn_never_accepts_a_local_answer() {
     db.append(&g).await.unwrap();
     assert!(db.inbox(None).await.unwrap().is_empty());
     assert_eq!(
+        db.decision_archive(None).await.unwrap()[0].1,
+        Disposition::Resolved
+    );
+    assert_eq!(
         decisions::answer(&db, &ctx, reply()).await,
         Err(Error::Replaced)
     );
@@ -271,6 +275,10 @@ async fn task_question_expires_on_a_new_head_even_if_the_question_text_is_unchan
     db.append(&g).await.unwrap();
     let latest = g.ask_task(&id, Some(head("b")), options()).unwrap();
     db.append(&latest).await.unwrap();
+    let expired = db.decision_archive(Some(g.input.project)).await.unwrap();
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].0.context, original);
+    assert_eq!(expired[0].1, Disposition::Revised);
     assert_eq!(
         decisions::answer(&db, &original, reply()).await,
         Err(Error::PlanChanged)
@@ -323,4 +331,39 @@ async fn upgrade_v7_restores_original_prompt_and_existing_text_question() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn archive_and_elapsed_time_survive_reopening_without_reoffering_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let first = generation(State::Options(options()));
+    let project = first.input.project;
+    db.append(&first).await.unwrap();
+    let question = first.decision().unwrap().unwrap();
+    assert!(db.decision_archive(None).await.unwrap().is_empty());
+    decisions::answer(&db, &question.context, reply())
+        .await
+        .unwrap();
+    db.close().await;
+    let read = SqliteJournal::open_read_only(dir.path()).await.unwrap();
+    assert_eq!(
+        read.decision_archive(Some(project)).await.unwrap(),
+        vec![(question, Disposition::Answered(reply()))]
+    );
+    assert!(read.inbox(None).await.unwrap().is_empty());
+    assert!(
+        read.durations(project)
+            .await
+            .unwrap()
+            .contains_key(&first.input.run)
+    );
+    assert!(
+        read.decision_archive(Some(
+            ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap()
+        ))
+        .await
+        .unwrap()
+        .is_empty()
+    );
 }

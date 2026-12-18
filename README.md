@@ -2,9 +2,9 @@
 
 **A desktop software factory for Linux, Windows and macOS.** Give Axiom a brief, answer the decisions that matter and inspect the tested change before delivery.
 
-**Desktop preview.** Register multiple local repositories in a project, keep separate request drafts while switching projects and inspect saved history and settings offline. The interface supports English and Italian.
+**Desktop alpha.** Register repositories, draft requests, follow scheduled tasks in Pipeline and answer decisions in Inbox. Changes & delivery groups the selected attempt's patch, checks, review and publication state. [See the running desktop in English and Italian](docs/design/alpha/README.md).
 
-With a registered local T3 Code project and an authorized Codex account, [generate a plan](docs/WORKFLOWS.md#review-a-local-plan), resolve questions in Inbox, edit task dependencies and review the exact revision. Approval stops at the plan. To deliver a change, use the separate [local implementation workflow](docs/WORKFLOWS.md#one-local-implementation) and explicitly authorize any draft pull request. The [M3 and M4 qualification report](docs/qualification-m3-m4.md) includes native screenshots, a real plan and the limits of the checks.
+With a registered local T3 Code project and an authorized Codex account, [generate a plan](docs/WORKFLOWS.md#review-a-local-plan), resolve questions in Inbox, edit task dependencies and review the exact revision. Plan approval and execution consent are separate. Start a supported schedule from Plan review or use the [local implementation workflow](docs/WORKFLOWS.md#one-local-implementation). Review the exact candidate before authorizing publication. The [M3 and M4 qualification report](docs/qualification-m3-m4.md) includes native screenshots, a real plan and the limits of the checks.
 
 [Install the native prerequisites](docs/TESTING.md#prerequisites), then run these commands from the repository root.
 
