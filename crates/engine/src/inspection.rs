@@ -60,6 +60,8 @@ pub struct Packet {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Box<crate::profiles::Pin>>,
     pub id: OperationId,
     pub project: ProjectId,
     pub packet: Packet,
@@ -81,7 +83,7 @@ pub enum ReviewResult {
 pub trait ReviewThreads {
     /// A fixed route requested at launch and checked on every successful
     /// inspection. Adapters without that guarantee supply no route evidence.
-    fn review_route(&self) -> Option<clarification::Profile> {
+    fn review_route(&self, _job: &Job) -> Option<clarification::Profile> {
         None
     }
 

@@ -73,8 +73,11 @@ pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
         .iter()
         .find(|r| r.id == scope.repository)
         .ok_or(Error::InvalidInput)?;
+    let guidance = g
+        .agent(crate::profiles::Slot::Worker)?
+        .map_or_else(String::new, |p| p.guidance());
     let brief = format!(
-        "Request context: {}\nTask {}: {}\n{}\nExpected output: {}\nConventions: {}\nRead only within: {}\nWrite only within: {}\nLeave all changes in the checkout. Axiom runs the checks independently.",
+        "{guidance}Request context: {}\nTask {}: {}\n{}\nExpected output: {}\nConventions: {}\nRead only within: {}\nWrite only within: {}\nLeave all changes in the checkout. Axiom runs the checks independently.",
         if g.plan().is_some_and(|p| p.tasks.len() == 1) {
             g.input.brief.as_str()
         } else {
@@ -118,11 +121,21 @@ pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
     })
 }
 
+fn check_route(g: &Generation, threads: &impl FeatureThreads) -> Result<(), Error> {
+    if let Some(pin) = g.agent(crate::profiles::Slot::Worker)?
+        && pin.route().ok() != Some(threads.route())
+    {
+        return Err(Error::Provider(crate::clarification::Error::Denied));
+    }
+    Ok(())
+}
+
 pub async fn start<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads>(
     worker: &Feature<J, G, P>,
     launch: &Launch,
     root: &Path,
 ) -> Result<Run, Error> {
+    check_route(&launch.generation, &worker.threads)?;
     let (task, repo) = local_writer(&launch.generation).ok_or(Error::InvalidInput)?;
     let Target::Local(path) = &repo.target else {
         return Err(Error::InvalidInput);
@@ -143,6 +156,7 @@ pub async fn start_pinned<J: Journal, G: Worktrees + CandidateOps, P: FeatureThr
     root: &Path,
     suite: &Suite,
 ) -> Result<Run, Error> {
+    check_route(&launch.generation, &worker.threads)?;
     let task = &launch.task;
     let scope = writer(task).ok_or(Error::InvalidInput)?;
     if !supported(&launch.generation) || launch.lease.cancel_requested || launch.lease.slots != 1 {

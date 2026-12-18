@@ -53,7 +53,14 @@ impl Job {
         } else {
             ""
         };
-        let value = format!("{}\n{INSTRUCTIONS}{groups}\nPacket:\n{data}", self.title());
+        let guidance = self
+            .agent
+            .as_ref()
+            .map_or_else(String::new, |p| p.guidance());
+        let value = format!(
+            "{}\n{guidance}{INSTRUCTIONS}{groups}\nPacket:\n{data}",
+            self.title()
+        );
         if value.len() > 16 * 1024 {
             return Err(Error::InvalidInput);
         }

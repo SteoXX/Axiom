@@ -61,6 +61,7 @@ identity!(RequestId);
 identity!(RunId);
 identity!(PlanId);
 identity!(OperationId);
+identity!(ProfileId);
 
 #[cfg(test)]
 mod tests {

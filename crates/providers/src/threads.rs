@@ -65,6 +65,13 @@ fn diagnostic(args: &[&str], error: &str) -> Error {
     }
 }
 
+fn route(profile: Profile) -> (&'static str, &'static str) {
+    match profile {
+        Profile::LocalCodex => (Profile::MODEL, "medium"),
+        Profile::TerraHigh => ("gpt-6.1-terra", "high"),
+    }
+}
+
 impl LocalCli {
     async fn call<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
@@ -120,8 +127,9 @@ impl LocalCli {
         prompt: cli::Input<'_>,
         model: &str,
         effort: &str,
+        timeout_secs: u32,
     ) -> Result<(ThreadId, TurnId), Error> {
-        self.start_turn_tracked(project, title, prompt, model, effort)
+        self.start_turn_tracked(project, title, prompt, model, effort, timeout_secs)
             .await
             .map_err(|failure| match failure {
                 LaunchError::Unsent(error) | LaunchError::PossiblySent(error) => error,
@@ -135,6 +143,7 @@ impl LocalCli {
         prompt: cli::Input<'_>,
         model: &str,
         effort: &str,
+        timeout_secs: u32,
     ) -> Result<(ThreadId, TurnId), LaunchError> {
         let args = [
             "thread",
@@ -151,7 +160,7 @@ impl LocalCli {
             title,
             "--json",
         ];
-        let result = cli::execute_start(&self.0, &args, prompt).await;
+        let result = cli::execute_start(&self.0, &args, prompt, timeout_secs).await;
         let unsent = matches!(result, Err(cli::InvocationError::NotStarted(_)));
         let reply: Receipt = Self::decode_reply(&args, result.map_err(cli::InvocationError::cause))
             .await
@@ -285,8 +294,9 @@ impl Report {
         project: ProjectId,
         thread: ThreadId,
         expected_title: &str,
+        profile: Profile,
     ) -> Result<TurnId, Error> {
-        let turn = self.identity(project, thread, expected_title, Profile::MODEL)?;
+        let turn = self.identity(project, thread, expected_title, route(profile).0)?;
         if self.pending() {
             return Err(Error::NativeRequest);
         }
@@ -325,7 +335,7 @@ impl Report {
     }
 
     fn observe(&self, run: &Run, thread: ThreadId) -> Result<Observation, Error> {
-        let turn = self.check(run.project, thread, &title(run))?;
+        let turn = self.check(run.project, thread, &title(run), Profile::LocalCodex)?;
         let t = &self.thread;
         let answering = run.answer_key.is_some();
         let expected = if answering { &run.second } else { &run.first };
@@ -439,6 +449,7 @@ impl LocalThreads for LocalCli {
             cli::Input::Standard(&prompt),
             Profile::MODEL,
             "reasoningEffort=medium",
+            30,
         )
         .await
     }
@@ -497,6 +508,7 @@ mod launch_tests {
             cli::Input::Standard(text),
             Profile::MODEL,
             "reasoningEffort=medium",
+            30,
         )
         .await
     }

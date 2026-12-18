@@ -165,6 +165,10 @@ pub enum LaunchError {
 /// Only a dedicated local project at the recorded worktree may receive this turn.
 /// `find` must attest the original launch marker, working directory and identities.
 pub trait FeatureThreads {
+    fn route(&self) -> Profile {
+        Profile::LocalCodex
+    }
+
     fn preflight(&self, _run: &Run) -> impl Future<Output = Result<(), clarification::Error>> {
         std::future::ready(Ok(()))
     }
@@ -251,7 +255,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         let id = Uuid::new_v4();
         let mut run = Run {
             id,
-            profile: Profile::LocalCodex,
+            profile: self.threads.route(),
             revision: expected,
             repository: location.repository,
             base: location.base,

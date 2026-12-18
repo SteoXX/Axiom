@@ -265,6 +265,10 @@ impl SqliteJournal {
             })
             .unwrap_or_default();
         let job = Job {
+            agent: g
+                .agent(axiom_engine::profiles::Slot::Reviewer)?
+                .cloned()
+                .map(Box::new),
             id: OperationId::new(),
             project: g.t3_project,
             packet: Packet {
@@ -273,6 +277,13 @@ impl SqliteJournal {
                 prior_changes,
             },
         };
+        let requested_route = cli.review_route(&job);
+        if let Some(pin) = &job.agent
+            && pin.profile.definition.preferred.is_some()
+            && pin.route().ok() != requested_route
+        {
+            return Err(Error::Provider(axiom_engine::clarification::Error::Denied));
+        }
         let provider = cli.preflight(&job).await?;
         if !provider.controlled
             || !provider.permitted
@@ -289,8 +300,22 @@ impl SqliteJournal {
         let mut tx = self.review_tx(run, revision).await?;
         journal::check_limits(&mut tx, run, consent.limits).await?;
         let current = journal::guard(&mut tx, &job.packet.candidate).await?;
-        if current.t3_project != job.project {
+        if current.t3_project != job.project
+            || current.agent(axiom_engine::profiles::Slot::Reviewer)? != job.agent.as_deref()
+        {
             return Err(Error::Stale);
+        }
+        if let Some(pin) = &job.agent {
+            let spent: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT operation) FROM review_events WHERE run_id=?",
+            )
+            .bind(run.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(storage)?;
+            if spent >= i64::from(pin.profile.definition.budget) {
+                return Err(Error::Provider(axiom_engine::clarification::Error::Limit));
+            }
         }
         let cosmetics = current
             .workspace
@@ -304,7 +329,7 @@ impl SqliteJournal {
             revision,
             stage: Stage::Launching,
             binding: None,
-            requested_route: cli.review_route(),
+            requested_route,
             observed_route: None,
             report: None,
             findings: job.packet.prior.clone(),
@@ -361,7 +386,7 @@ impl SqliteJournal {
             .await?
             .filter(|r| r.pending() && r.revision == revision)
             .ok_or(Error::Stale)?;
-        let route = cli.review_route();
+        let route = cli.review_route(&review.job);
         if review.requested_route.is_some_and(|r| Some(r) != route)
             || review.observed_route.is_some_and(|r| Some(r) != route)
         {

@@ -107,11 +107,13 @@ impl Phase {
     }
 }
 
-/// Single qualified execution profile for the v1 journal.
+/// Recorded execution route. Standalone v1 runs still use LocalCodex.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Profile {
     #[serde(rename = "local/t3@0.1.16/codex/gpt-6.2-sol/medium")]
     LocalCodex,
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-6.1-terra/high")]
+    TerraHigh,
 }
 
 impl Profile {

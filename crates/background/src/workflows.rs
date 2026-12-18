@@ -14,6 +14,7 @@ use axiom_engine::{
     implementation::{CommitId, Request},
     linked::{Inventory, LinkError, LinkedEnvironments},
     planning::{self, Generation, Model, Planner, review as plan},
+    profiles,
     provider::{Discovery, DiscoveryError},
     quality::{Exhaustion, ProblemId, Resolution},
     scheduler,
@@ -63,6 +64,7 @@ pub enum Command {
     Catalog(i64, Change),
     Filter(ProjectId, history::Filter, history::Filter),
     Preferences(ProjectId, i64, Scope, Overrides),
+    Profiles(ProjectId, i64, Box<profiles::Change>),
     Clarify(i64, Clarify),
     Implement(i64, Implementation),
     Plan(Box<NewPlan>),
@@ -121,6 +123,7 @@ pub enum Reply {
     Catalog(Result<(), catalog::Error>),
     Filter(Result<(), history::Error>),
     Preferences(Box<Result<Settings, history::Error>>),
+    Profiles(Box<Result<profiles::Catalog, profiles::Error>>),
     Clarification(Box<Result<Clarification, clarification::Error>>),
     Implementation(Box<Result<Option<feature::Run>, feature::Error>>),
     Plan(Result<(), planning::Error>),
@@ -197,6 +200,9 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
         Command::Filter(project, expected, filter) => {
             Reply::Filter(db.save_filter(project, expected, filter).await)
         }
+        Command::Profiles(project, expected, change) => Reply::Profiles(Box::new(
+            db.change_profiles(project, expected, *change).await,
+        )),
         Command::Preferences(project, expected, scope, patch) => Reply::Preferences(Box::new(
             db.save_settings(project, expected, scope, patch).await,
         )),

@@ -166,6 +166,15 @@ impl Journal for SqliteJournal {
             .await
             .map_err(|_| Error::Storage)?;
         guard(&mut tx, next).await?;
+        if next.state == State::Launching
+            && let Some(pin) = next.agent(axiom_engine::profiles::Slot::Planner)?
+        {
+            let launches: i64 = sqlx::query_scalar("SELECT count(*) FROM planning WHERE run_id=? AND json_extract(state,'$.state')='Launching'")
+                .bind(next.input.run.to_string()).fetch_one(&mut *tx).await.map_err(|_| Error::Storage)?;
+            if launches > i64::from(pin.profile.definition.budget) {
+                return Err(Error::Limit);
+            }
+        }
         if let Some(profile) = profile
             && !crate::history::within_capacity(&mut tx, next.input.run, &profile)
                 .await
