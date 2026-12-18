@@ -312,6 +312,8 @@ cargo test --locked -p axiom-infrastructure --test planning restart_
 cargo test --locked -p axiom-infrastructure --test planning publication
 ```
 
+The [worker process tests](../crates/background/tests/active/mod.rs) hold a foreground check while a second client tries to recover the same worker. The second observation is refused and the original check completes once. Another fixture reopens a paused engine with a completed turn and verifies that the pending local verification retains its lease and Inbox guidance.
+
 The Unix process fixture kills the background engine after T3 records a start and before Axiom receives its receipt. It delays the original lookup and checks that new admission waits. After reconnect, temporary outage and duplicate matching threads keep the same operation in the Inbox. A separate case loses the receipt without killing the engine and checks that the Inbox updates during normal operation. In both cases a matching original reply settles the intent, and the fixture verifies a single start.
 
 The lost review receipt fixture in [pinned checks](../crates/infrastructure/tests/review_tests/graph/inspection/pinned.rs) uses a real two-parent merge. Inspect the saved commit, history, worker inputs and patch. Recovery must not run `merge-tree`, `commit-tree` or `update-ref`. The [missing checkout test](../crates/infrastructure/tests/review_tests/worker.rs) rejects dismissal during an outage, observes the original completed turn and then dismisses only the diagnostic. The failed receipt and relocated files remain available.

@@ -358,6 +358,17 @@ def check_desktop(app):
     app.key("space")
     wait_for("the selected answer", lambda: state(choice(), Atspi.StateType.CHECKED))
     wait_for("Save while connected", lambda: state(app.button("^Save answer$"), Atspi.StateType.SENSITIVE))
+
+    def answer_field():
+        return app.find("free text draft", lambda node: node.get_role() == Atspi.Role.ENTRY
+                        and "Your answer" in name(node))
+
+    def answer_value():
+        return Atspi.Text.get_text(answer_field(), 0, -1)
+
+    app.focus(answer_field())
+    xdotool("type", "--clearmodifiers", "--delay", "20", "Year first")
+    wait_for("Free text before outage", lambda: answer_value() == "Year first")
     app.stop_engine()
     app.button(r"^Engine disconnected · Reconnect$")
     assert not state(app.button("^Save answer$"), Atspi.StateType.SENSITIVE)
@@ -365,6 +376,8 @@ def check_desktop(app):
     app.activate(r"^Engine disconnected · Reconnect$")
     wait_for("Save after reconnect", lambda: state(app.button("^Save answer$"), Atspi.StateType.SENSITIVE))
     assert state(choice(), Atspi.StateType.CHECKED)
+    assert answer_value() == "Year first", answer_value()
+    print("PASS selected option and typed draft survived disconnection")
     app.activate(REFRESH)
     assert_inbox(app)
     app.activate(r"^Open task in Pipeline")

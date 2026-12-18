@@ -65,6 +65,10 @@ fn Item(language: Language, notice: Notice, open_run: EventHandler<RunTarget>) -
                 strong { "{title}" }
                 code { "{run}" }
             }
+            if let Target::Publication(_, repository, operation) = target {
+                code { "{language.implementation_messages().repository} · {repository}" }
+                code { "{copy.operation} · {operation}" }
+            }
             if let Some(task) = task {
                 code { "{language.inbox().task} · {task}" }
             }

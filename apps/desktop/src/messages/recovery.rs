@@ -7,6 +7,7 @@ pub(crate) struct Recovery {
     pub failed: &'static str,
     pub check: &'static str,
     pub dismiss: &'static str,
+    pub operation: &'static str,
     pub terminal: &'static str,
     pub cancel: &'static str,
 }
@@ -25,6 +26,7 @@ impl Language {
             ),
             check: self.translated("Check original status", "Controlla lo stato originale"),
             dismiss: self.translated("Dismiss notice", "Nascondi avviso"),
+            operation: self.translated("Operation", "Operazione"),
             terminal: self.translated(
                 "This attempt has ended. Dismissing the notice keeps the work and its recorded result.",
                 "Il tentativo è terminato. Nascondere l’avviso conserva il lavoro e l’esito registrato.",
@@ -87,6 +89,10 @@ impl Language {
             Cause::UnconfirmedCommit => tr(
                 "Inspect the original branch for the candidate commit, then check its recorded status.",
                 "Cerca il commit candidato nel branch originale, poi verifica lo stato registrato.",
+            ),
+            Cause::WorkerReady => tr(
+                "The original turn finished. Its slot stays reserved. Open the run and choose Reconcile and continue to finish local verification.",
+                "Il turno originale è terminato. Lo slot resta riservato. Apri l’esecuzione e scegli Riconcilia e continua per completare la verifica locale.",
             ),
             Cause::VerificationReady => tr(
                 "The original turn has stopped. Open Implementation to verify its candidate.",

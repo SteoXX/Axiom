@@ -233,6 +233,17 @@ async fn active_check_survives_all_windows_and_new_clients_cannot_duplicate_it()
     let reopened = connect(dir).await;
     contender.stopped().await;
     assert_eq!(reopened.status().await.unwrap().instance, initial.instance);
+    // A second client cannot inspect an operation while its original
+    // scheduler transition still owns the foreground checker.
+    let target = axiom_infrastructure::recovery::Target::Worker(run, lease.operation);
+    assert!(matches!(
+        reopened
+            .workflow(axiom_background::workflows::Command::Recover(target))
+            .await,
+        Ok(axiom_background::workflows::Reply::Recovery(Err(
+            axiom_engine::scheduler::Error::Stale
+        )))
+    ));
     assert_eq!(
         db.active().await.unwrap()[0].lease.operation,
         lease.operation
@@ -374,6 +385,23 @@ async fn admission_waits_for_the_first_outstanding_lease_scan() {
     .expect("no receipt scan");
     let client = Client::attach(dir).await.unwrap();
     assert!(client.status().await.unwrap().reconciling);
+    let operation = db.active().await.unwrap()[0].lease.operation;
+    let target = axiom_infrastructure::recovery::Target::Worker(generation.input.run, operation);
+    assert!(matches!(
+        client
+            .workflow(axiom_background::workflows::Command::Recover(target))
+            .await,
+        Err(axiom_background::Error::Reconciling)
+    ));
+    assert!(matches!(
+        client
+            .workflow(axiom_background::workflows::Command::Clarify(
+                0,
+                axiom_background::workflows::Clarify::Inspect
+            ))
+            .await,
+        Err(axiom_background::Error::Reconciling)
+    ));
     assert_eq!(
         client
             .schedule(ScheduleCommand::Enqueue(
@@ -391,55 +419,120 @@ async fn admission_waits_for_the_first_outstanding_lease_scan() {
     assert!(!dir.join("unexpected").exists());
 }
 
-#[tokio::test]
-async fn a_discovery_timeout_stays_distinct_after_the_scheduler_scan() {
+mod receipt {
+    use super::*;
+    pub(super) enum LaunchReceipt {
+        Lost,
+        Completed,
+    }
+
     use axiom_engine::{
         execution::WorkerThreads,
         feature::{self, FeatureThreads, LaunchError},
-        scheduler::{Error as ScheduleError, Launch},
+        scheduler::{Launch, Observation},
     };
     use axiom_infrastructure::{
-        recovery::{Cause, Target},
         worker::{Step, drive},
         worktree_root,
     };
 
-    struct LostStart;
-
-    impl WorkerThreads for LostStart {
+    impl WorkerThreads for LaunchReceipt {
         fn for_grant(self, _: &Launch) -> Self {
             self
         }
     }
 
-    impl FeatureThreads for LostStart {
+    impl FeatureThreads for LaunchReceipt {
         async fn register(&self, run: &feature::Run) -> Result<ProjectId, ProviderError> {
             ProjectId::parse(&run.id.to_string())
         }
 
-        async fn launch(&self, _: &feature::Run, _: &str) -> Result<feature::Binding, LaunchError> {
-            Err(LaunchError::PossiblySent(ProviderError::Unavailable))
+        async fn launch(
+            &self,
+            run: &feature::Run,
+            _: &str,
+        ) -> Result<feature::Binding, LaunchError> {
+            match self {
+                LaunchReceipt::Lost => Err(LaunchError::PossiblySent(ProviderError::Unavailable)),
+                LaunchReceipt::Completed => {
+                    fs::write(run.path.join("verify.sh"), "exit 0").unwrap();
+                    Ok(feature::Binding {
+                        project: run.project.unwrap(),
+                        thread: ThreadId::try_from(run.id.to_string()).unwrap(),
+                        turn: TurnId("original".into()),
+                        status: feature::AgentStatus::Completed,
+                    })
+                }
+            }
         }
 
         async fn find(&self, _: &feature::Run) -> Result<Option<feature::Binding>, ProviderError> {
-            unreachable!("the fixture only establishes a lost launch receipt")
+            unreachable!("the fixture only establishes the launch receipt")
         }
     }
+    pub(super) async fn scheduled_writer(
+        dir: &Path,
+        receipt: LaunchReceipt,
+    ) -> (SqliteJournal, Launch) {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        cli(dir);
+        let (db, generation) = approved_plan(dir, true).await;
+        db.enqueue_local(RequestId::new(), &generation, Default::default(), true)
+            .await
+            .unwrap();
+        let launch = db.reserve(&Provider::local(1)).await.unwrap().unwrap();
+        let root = worktree_root(dir).await.unwrap();
+        let expected = match receipt {
+            LaunchReceipt::Lost => Err(feature::Error::Provider(ProviderError::Unavailable)),
+            LaunchReceipt::Completed => Ok(Observation::Running),
+        };
+        assert_eq!(
+            drive(&db, &launch, receipt, Step::Start(&root)).await,
+            expected
+        );
+        (db, launch)
+    }
+}
+use receipt::{LaunchReceipt, scheduled_writer};
 
+#[tokio::test]
+async fn paused_recovery_keeps_the_completed_worker_visible_until_verification() {
+    use axiom_infrastructure::recovery::Cause;
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    cli(dir);
-    let (db, generation) = approved_plan(dir, true).await;
-    db.enqueue_local(RequestId::new(), &generation, Default::default(), true)
+    let (db, launch) = scheduled_writer(dir, LaunchReceipt::Completed).await;
+    db.pause_engine(db.engine_control().await.unwrap().0, true)
         .await
         .unwrap();
-    let launch = db.reserve(&Provider::local(1)).await.unwrap().unwrap();
-    let root = worktree_root(dir).await.unwrap();
+    let mut host = Host::start(dir);
+    let client = connect(dir).await;
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].cause, Cause::WorkerReady);
+    assert!(!notices[0].terminal);
     assert_eq!(
-        drive(&db, &launch, LostStart, Step::Start(&root)).await,
-        Err(feature::Error::Provider(ProviderError::Unavailable))
+        db.active().await.unwrap()[0].lease.operation,
+        launch.lease.operation
     );
+    let saved = db
+        .worker_run(launch.lease.operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.implementation.unwrap().candidate.is_none());
+    assert!(!dir.join("checks").exists());
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
+}
+
+#[tokio::test]
+async fn a_discovery_timeout_stays_distinct_after_the_scheduler_scan() {
+    use axiom_engine::{feature, scheduler::Error as ScheduleError};
+    use axiom_infrastructure::recovery::{Cause, Target};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let (db, launch) = scheduled_writer(dir, LaunchReceipt::Lost).await;
+    let generation = &launch.generation;
     let operation = launch.lease.operation;
     assert_eq!(
         db.worker_run(operation).await.unwrap().unwrap().phase,

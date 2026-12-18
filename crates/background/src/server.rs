@@ -41,6 +41,7 @@ pub struct Context {
     // The standalone implementation journal has a single current run.
     // Its owner retains the permit across the initial reply and continuation.
     pub(crate) implementation: Arc<tokio::sync::Semaphore>,
+    pub(crate) clarification: Arc<tokio::sync::Semaphore>,
     pub(crate) runs: workflows::Owners,
     state: Arc<State>,
 }
@@ -169,13 +170,35 @@ impl Context {
             Command::Schedule(op) => matches!(**op, crate::ScheduleCommand::Enqueue(..)),
             _ => false,
         };
-        if needs_admission {
-            if self.state.reconciling.load(SeqCst) {
+        // A boot probe can take longer than an IPC request. Do not let a
+        // newer observation of the same revision race its confidence write.
+        // Status, pause, cancellation and controlled shutdown stay available.
+        if self.state.reconciling.load(SeqCst) {
+            use axiom_engine::scheduler::Control;
+            use workflows::Command as Workflow;
+            let allowed = match &request.command {
+                Command::Status | Command::Pause { .. } | Command::Quit { .. } => true,
+                Command::Schedule(op) => matches!(
+                    **op,
+                    crate::ScheduleCommand::Control(_, Control::Pause | Control::Cancel)
+                ),
+                Command::Workflow(op) => {
+                    !changes
+                        || matches!(
+                            **op,
+                            Workflow::Implement(_, workflows::Implementation::Cancel)
+                                | Workflow::Catalog(..)
+                                | Workflow::Filter(..)
+                                | Workflow::Preferences(..)
+                        )
+                }
+            };
+            if !allowed {
                 return Err(Error::Reconciling);
             }
-            if self.paused().await {
-                return Err(Error::Paused);
-            }
+        }
+        if needs_admission && self.paused().await {
+            return Err(Error::Paused);
         }
         if self.stopping() {
             return Err(Error::Stopping);
@@ -243,6 +266,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
         db,
         profile,
         implementation: Arc::new(tokio::sync::Semaphore::new(1)),
+        clarification: Arc::new(tokio::sync::Semaphore::new(1)),
         runs: Default::default(),
         state: Arc::new(State {
             instance: RequestId::new(),

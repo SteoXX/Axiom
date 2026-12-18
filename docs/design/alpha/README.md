@@ -32,7 +32,7 @@ At `ef272e0352e1c30a207a4b980f48ccb243d0b8b7` the same fixture also surfaces the
 | --- | --- |
 | Fork and join | Pass. Native keyboard navigation reached all four tasks. The graph placed both branches on one row, and the compact list named both dependencies. |
 | Task selection | Pass. The selected task showed its local target, model or requested profile, unknown observed cost and available controls. The scheduled fixture retained its passing check and disabled reconciliation while T3 was absent. |
-| Reconnect and reopen | Pass. The test stopped the engine and verified a different process acquired the profile lock after keyboard reconnect. The selected task was retained and Inbox contained one matching question after refresh and reconnect. The selected answer survived the outage, with Save disabled until reconnection. Reopening the window preserved the task selection. |
+| Reconnect and reopen | Pass. The test stopped the engine and verified a different process acquired the profile lock after keyboard reconnect. The selected task was retained and Inbox contained one matching question after refresh and reconnect. The selected option and typed draft survived the outage, with Save disabled until reconnection. Reopening the window preserved the task selection. |
 | Recovery | Pass. After the original status check, refresh and engine restart, the unresolved worker and the question each appeared exactly once. |
 | Locale and scale | Pass. English, Italian, compact widths and GTK 200% scale ran with reduced motion requested. WebKitGTK reported that preference in a separate probe. |
 

@@ -3,11 +3,11 @@
 #![cfg(unix)]
 use axiom_background::{
     Client, Error,
-    workflows::{Clarify, Command, Implementation, Reply},
+    workflows::{Clarify, Command, Implementation, Reply, Revision},
 };
 use axiom_engine::{
     catalog::Change,
-    clarification::{Journal, Phase, ProjectId},
+    clarification::{self, Journal, Phase, ProjectId, ThreadId, TurnId},
     feature,
     ids::RunId,
     implementation::{Request, Stage},
@@ -330,6 +330,161 @@ fn launch_engine(path: &Path) -> Host {
             .spawn()
             .unwrap(),
     )
+}
+
+fn confidence(path: &Path, run: RunId) -> Option<bool> {
+    let output = Process::new(path.join("fixture"))
+        .args(["fixture-confidence", &run.to_string()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    match String::from_utf8(output.stdout).unwrap().trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        "unknown" => None,
+        other => panic!("unexpected observation: {other}"),
+    }
+}
+
+#[tokio::test]
+async fn discovery_failure_invalidates_only_confirmed_original_turns() {
+    use axiom_engine::{planning, planning::Generation};
+
+    let dir = profile();
+    let path = dir.path();
+    let mut engine = launch_engine(path);
+    let client = connect(path).await;
+    let project = create_project(&client).await;
+    let db = SqliteJournal::open(path).await.unwrap();
+    let observed: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("clarification-0.1.16.json")).unwrap()).unwrap();
+    let thread: ThreadId = serde_json::from_value(observed["thread"]["threadId"].clone()).unwrap();
+    let turn: TurnId = serde_json::from_value(observed["thread"]["latestRunId"].clone()).unwrap();
+    let id = RunId::new();
+    let run = clarification::Run {
+        id: id.to_string().parse().unwrap(),
+        profile: clarification::Profile::LocalCodex,
+        revision: 1,
+        project,
+        thread: Some(thread),
+        first: Some(turn.clone()),
+        answer_key: None,
+        second: None,
+        phase: Phase::Asking,
+    };
+    db.append(&run).await.unwrap();
+    fs::write(path.join("starts"), format!("Axiom {id}\n")).unwrap();
+    fs::write(path.join("deny-discovery"), "").unwrap();
+    let inspect = || Command::Clarify(run.revision, Clarify::Inspect);
+    assert!(matches!(
+        client.workflow(inspect()).await,
+        Ok(Reply::Clarification(result)) if *result == Err(clarification::Error::Denied)
+    ));
+    assert_eq!(confidence(path, id), Some(false));
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(run.clone()));
+    assert!(
+        db.catalog()
+            .await
+            .unwrap()
+            .active
+            .iter()
+            .any(|entry| entry.run == id)
+    );
+
+    fs::remove_file(path.join("deny-discovery")).unwrap();
+    fs::write(path.join("hold-inspection"), "").unwrap();
+    fs::write(path.join("running-inspection"), "").unwrap();
+    let command = inspect();
+    let inspector = client.clone();
+    let observation = tokio::spawn(async move { inspector.workflow(command).await });
+    wait_for(path.join("inspecting")).await;
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), client.workflow(inspect())).await.unwrap(),
+        Ok(Reply::Clarification(result)) if *result == Err(clarification::Error::Stale)
+    ));
+    fs::remove_file(path.join("hold-inspection")).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while confidence(path, id) != Some(true) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(run));
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    fs::remove_file(path.join("running-inspection")).unwrap();
+    assert!(matches!(
+        observation.await.unwrap(),
+        Ok(Reply::Clarification(result)) if result.as_ref().as_ref().is_ok_and(
+            |state| state.as_ref().is_some_and(|(run, _)| run.phase == Phase::Waiting)
+        )
+    ));
+
+    let plan = Generation {
+        id: planning::PlanId::new(),
+        revision: planning::Revision::FIRST,
+        sequence: 1,
+        input: serde_json::from_str(include_str!(
+            "../../infrastructure/examples/planning/simple.json"
+        ))
+        .unwrap(),
+        t3_project: project,
+        model: planning::Model::SolMedium,
+        protocol: planning::Protocol::V2,
+        workspace: None,
+        binding: Some(planning::Binding {
+            thread,
+            turn: turn.clone(),
+        }),
+        state: planning::State::Running,
+    };
+    planning::Journal::append(&db, &plan).await.unwrap();
+    let worker_id = RunId::new();
+    let worker = feature::Run {
+        id: worker_id.to_string().parse().unwrap(),
+        profile: clarification::Profile::LocalCodex,
+        revision: 1,
+        repository: path.to_owned(),
+        base: "a".repeat(40),
+        branch: format!("axiom/{worker_id}"),
+        path: path.join("original-worktree"),
+        phase: feature::Phase::Bound,
+        cancelled: false,
+        project: Some(project),
+        binding: Some(feature::Binding {
+            project,
+            thread,
+            turn,
+            status: feature::AgentStatus::Running,
+        }),
+        implementation: None,
+        delivery: None,
+    };
+    feature::Journal::append(&db, &worker).await.unwrap();
+    fs::write(path.join("deny-discovery"), "").unwrap();
+    assert!(matches!(
+        client
+            .workflow(Command::Revise(Box::new(plan.clone()), Revision::Inspect))
+            .await,
+        Ok(Reply::Plan(Err(planning::Error::Provider(
+            clarification::Error::Denied
+        ))))
+    ));
+    assert_eq!(
+        implement(&client, worker.revision, Implementation::Inspect).await,
+        Ok(Some(worker.clone()))
+    );
+    assert_eq!(confidence(path, plan.input.run), Some(false));
+    assert_eq!(confidence(path, worker_id), Some(false));
+    assert_eq!(
+        planning::Journal::generation(&db, plan.input.run)
+            .await
+            .unwrap(),
+        Some(plan)
+    );
+    assert_eq!(feature::Journal::current(&db).await.unwrap(), Some(worker));
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    assert!(engine.0.wait().unwrap().success());
 }
 
 async fn create_project(client: &Client) -> ProjectId {

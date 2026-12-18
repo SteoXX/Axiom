@@ -49,6 +49,16 @@ pub async fn startup(ctx: &Context) -> Result<(), Error> {
 }
 
 pub async fn refresh(ctx: &Context, target: Target) -> Result<(), Error> {
+    let _worker = if let Target::Worker(_, operation) = target {
+        Some(ctx.driver().claim_inspection(operation).await?)
+    } else {
+        None
+    };
+    let _clarification = if matches!(target, Target::Clarification(..)) {
+        Some(ctx.clarification.try_acquire().map_err(|_| Error::Stale)?)
+    } else {
+        None
+    };
     let _run = if let Target::Review(run, _) | Target::Planning(run, _, _) = target {
         Some(ctx.runs.claim(run).map_err(|_| Error::Stale)?)
     } else {
@@ -137,6 +147,11 @@ pub(crate) async fn offline_workers(ctx: &Context, error: ProviderError) -> Resu
         if ctx.stopping() {
             return Ok(());
         }
+        let _worker = ctx
+            .driver()
+            .worker_lock(launch.lease.operation)
+            .lock_owned()
+            .await;
         observe(&ctx.db, Pending::Worker(Box::new(launch)), Err(error)).await?;
     }
     Ok(())
@@ -449,7 +464,14 @@ pub(crate) async fn worker_result(
                     Some(Cause::UnconfirmedPreparation)
                 }
                 _ => match worker {
-                    Some(run) if run.completed() => checkout_cause(&run),
+                    Some(run) if run.completed() => checkout_cause(&run).or_else(|| {
+                        run.implementation
+                            .as_ref()
+                            .is_some_and(|work| {
+                                matches!(work.stage, Stage::Worker | Stage::Committed)
+                            })
+                            .then_some(Cause::WorkerReady)
+                    }),
                     Some(run) if run.phase == feature::Phase::Launching => {
                         Some(Cause::OriginalSession)
                     }

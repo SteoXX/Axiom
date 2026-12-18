@@ -11,6 +11,17 @@ discovery = json.loads((root / "t3-0.1.16.json").read_text())
 report = json.loads((root / "clarification-0.1.16.json").read_text())
 thread = report["thread"]
 key = " ".join(args)
+if args[:1] == ["fixture-confidence"]:
+    import sqlite3
+    with sqlite3.connect(root / "clarifications.sqlite3") as db:
+        row = db.execute(
+            "SELECT confirmed FROM turn_observations WHERE run_id=? ORDER BY id DESC LIMIT 1",
+            (args[1],),
+        ).fetchone()
+    print(row[0] if row is not None else "unknown")
+    sys.exit(0)
+if key == "--version" and (root / "deny-discovery").is_file():
+    sys.exit("Permission denied")
 if key == "--version" and (root / "timeout-discovery").is_file():
     time.sleep(120)
 if key in discovery:
@@ -82,6 +93,8 @@ elif args[:2] == ["thread", "show"]:
         sys.exit(1)
     thread["title"] = (root / "starts").read_text().strip()
     report["messages"][0]["text"] = thread["title"] + "\nfixture"
+    if (root / "running-inspection").is_file():
+        thread.update(status="running", activeRunId=thread["latestRunId"])
     if (root / "answer").exists():
         (root / "answer-inspected").touch()
         turn = thread["latestRunId"].removesuffix("1") + "2"

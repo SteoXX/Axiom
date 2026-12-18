@@ -201,59 +201,10 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
             db.save_settings(project, expected, scope, patch).await,
         )),
         Command::Clarify(rev, action) => {
-            let inspecting = matches!(action, Clarify::Inspect);
-            let result = standalone::clarify(ctx, rev, action).await;
-            if let Err(error) = &result
-                && let Some(cause) = recovery::provider_problem(*error)
-            {
-                recovery::note(ctx, |item| {
-                    matches!(item, Pending::Clarification(run)
-                        if inspecting || (run.revision > rev && run.revision <= rev.saturating_add(2)))
-                }, cause).await;
-            }
-            Reply::Clarification(Box::new(result))
+            Reply::Clarification(Box::new(standalone::clarify(ctx, rev, action).await))
         }
         Command::Implement(rev, action) => {
-            let draft = matches!(
-                action,
-                Implementation::Publish(..) | Implementation::Reconcile
-            );
-            let inspect = matches!(action, Implementation::Inspect);
-            let cancel = matches!(action, Implementation::Cancel);
-            let result = standalone::implement(ctx, rev, action).await;
-            if let Err(error) = &result
-                && let Some(cause) = recovery::feature_problem(*error)
-            {
-                recovery::note(
-                    ctx,
-                    |item| match item {
-                        Pending::Draft(run) if draft => run.revision >= rev,
-                        Pending::Implementation(run) if !draft => inspect || run.revision > rev,
-                        _ => false,
-                    },
-                    cause,
-                )
-                .await;
-            }
-            if cancel
-                && let Ok(Some(run)) = &result
-                && (run.phase == feature::Phase::Launching
-                    || run
-                        .binding
-                        .as_ref()
-                        .is_some_and(|binding| binding.status == feature::AgentStatus::Running))
-            {
-                recovery::note(
-                    ctx,
-                    |item| {
-                        matches!(item, Pending::Implementation(current)
-                    if current.id == run.id)
-                    },
-                    Cause::CancelRequested,
-                )
-                .await;
-            }
-            Reply::Implementation(Box::new(result))
+            Reply::Implementation(Box::new(standalone::implement(ctx, rev, action).await))
         }
         Command::Plan(input) => {
             let run = input.request.run;
@@ -264,9 +215,8 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
         Command::Revise(expected, action) => {
             let run = expected.input.run;
             let revision = match &action {
-                Revision::Inspect => Some(expected.revision),
                 Revision::Resume => expected.revision.0.checked_add(1).map(planning::Revision),
-                Revision::Edit(_) => None,
+                Revision::Edit(_) | Revision::Inspect => None,
             };
             let result = standalone::revise(ctx, *expected, action).await;
             if let Some(revision) = revision {

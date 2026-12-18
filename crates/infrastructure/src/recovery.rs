@@ -50,6 +50,7 @@ pub enum Cause {
     InterruptedCheck,
     UnconfirmedCommit,
     VerificationReady,
+    WorkerReady,
     UnconfirmedPreparation,
     UnconfirmedDelivery,
     DeliveryReady,
