@@ -24,6 +24,7 @@ struct Reviewer {
     path: &'static str,
     backend: bool,
     starts: Cell<usize>,
+    lookup_error: Cell<Option<ProviderError>>,
 }
 
 impl Reviewer {
@@ -39,6 +40,7 @@ impl Reviewer {
             path: CONTRACT,
             backend: false,
             starts: Cell::new(0),
+            lookup_error: Cell::new(None),
         }
     }
 
@@ -75,6 +77,9 @@ impl ReviewThreads for Reviewer {
     ) -> Result<(Binding, ReviewResult), ProviderError> {
         let c = &job.packet.candidate;
         assert_eq!(saved.is_none(), self.lost);
+        if let Some(error) = self.lookup_error.get() {
+            return Err(error);
+        }
         let mut report = Report {
             vector: c.vector.clone(),
             criteria: vec![Decision {
@@ -182,17 +187,28 @@ async fn lost_review_receipt_recovers_without_relaunch_and_one_clean_verificatio
     reviewer.lost = true;
     reviewer.dispute = true;
     assert!(db.start_review(run, &reviewer).await.is_err());
-    assert_eq!(
-        db.review(run).await.unwrap().unwrap().stage,
-        Stage::Launching
-    );
+    let intent = db.review(run).await.unwrap().unwrap();
+    assert_eq!(intent.stage, Stage::Launching);
+    let charged = db.repair_budget(run).await.unwrap();
     db.close().await;
     let db = SqliteJournal::open(dir.path()).await.unwrap();
     assert_eq!(
         db.start_review(run, &reviewer).await,
         Err(feature::Error::Busy)
     );
+    for error in [ProviderError::Unavailable, ProviderError::Timeout] {
+        reviewer.lookup_error.set(Some(error));
+        assert_eq!(
+            db.inspect_review(run, &reviewer).await,
+            Err(feature::Error::Provider(error))
+        );
+        assert_eq!(db.review(run).await.unwrap(), Some(intent.clone()));
+        assert_eq!(db.repair_budget(run).await.unwrap(), charged);
+    }
+    reviewer.lookup_error.set(None);
     let disputed = db.inspect_review(run, &reviewer).await.unwrap();
+    assert_eq!(disputed.job.id, intent.job.id);
+    assert_eq!(db.repair_budget(run).await.unwrap(), charged);
     assert!(disputed.disputed());
     assert_eq!(
         db.disputed_reviews(None).await.unwrap(),

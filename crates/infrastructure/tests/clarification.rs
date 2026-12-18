@@ -166,9 +166,18 @@ async fn lost_launch_and_answer_acks_survive_restart_without_replay() {
     );
     let launched = reopen().await.journal.current().await.unwrap().unwrap();
     assert_eq!(launched.phase, Phase::Launching);
-    for failure in [Error::Missing, Error::Unavailable, Error::Uncertain] {
+    for failure in [
+        Error::Missing,
+        Error::Unavailable,
+        Error::Timeout,
+        Error::Uncertain,
+    ] {
         fake.failure.set(Some(failure));
         assert_eq!(reopen().await.inspect().await, Err(failure));
+        assert_eq!(
+            reopen().await.journal.current().await.unwrap(),
+            Some(launched.clone())
+        );
         assert_eq!(
             reopen()
                 .await
@@ -192,6 +201,13 @@ async fn lost_launch_and_answer_acks_survive_restart_without_replay() {
     let sending = reopen().await.journal.current().await.unwrap().unwrap();
     assert_eq!(sending.phase, Phase::Sending);
     assert!(sending.answer_key.is_some());
+    fake.failure.set(Some(Error::Unavailable));
+    assert_eq!(reopen().await.inspect().await, Err(Error::Unavailable));
+    assert_eq!(
+        reopen().await.journal.current().await.unwrap(),
+        Some(sending.clone())
+    );
+    fake.failure.set(None);
     assert_eq!(
         reopen()
             .await

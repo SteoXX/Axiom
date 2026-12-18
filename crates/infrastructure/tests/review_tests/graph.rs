@@ -416,6 +416,90 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
 }
 
 #[tokio::test]
+async fn restart_keeps_an_interrupted_join_and_never_repeats_its_check() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (db, approved, source, base) = enqueue(dir.path()).await;
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    let mut prerequisite = None;
+    for (task, file) in [("contract", CONTRACT), ("backend", BACKEND), ("ui", UI)] {
+        let launch = reserve(&db, task).await;
+        let threads = Threads::new(Some(file), prerequisite.as_deref());
+        assert_eq!(
+            drive(&db, &launch, &threads, Step::Start(&root)).await,
+            Ok(Observation::Running)
+        );
+        let run = finish(&db, &launch, &threads).await;
+        if prerequisite.is_none() {
+            prerequisite = Some(candidate(&run).to_owned());
+        }
+    }
+
+    let launch = reserve(&db, "integration").await;
+    let operation = launch.lease.operation;
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER lose_join_receipt BEFORE INSERT ON integration_steps
+         WHEN EXISTS (SELECT 1 FROM current_integrations
+           WHERE operation=NEW.operation AND json_extract(state,'$.phase')='Checking')
+         BEGIN SELECT RAISE(FAIL, 'lost check receipt'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let threads = Threads::new(None, None);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Err(feature::Error::Storage)
+    );
+    let pending = db.integration(operation).await.unwrap().unwrap();
+    assert_eq!(pending.phase, Phase::Checking);
+    let suite = pending.suite.as_ref().unwrap();
+    assert!(suite.evidence.is_empty());
+    let repo = approved.input.repositories[0].id;
+    let copy = suite.copies[&repo].check_path();
+    let head = git(&copy, &["rev-parse", "HEAD"]);
+    assert_eq!(head, suite.vector[&repo].as_str());
+    sqlx::query("DROP TRIGGER lose_join_receipt")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let held = db.active().await.unwrap().pop().unwrap();
+    assert_eq!(held.lease.operation, operation);
+    assert_eq!(
+        drive(&db, &held, &threads, Step::Recover).await,
+        Ok(Observation::Unknown)
+    );
+    assert_eq!(db.integration(operation).await.unwrap(), Some(pending));
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&source, &["rev-parse", "HEAD"]), base);
+    assert_eq!(threads.starts.get(), 0);
+    assert!(
+        !db.recover_prelaunch(RequestId::new(), operation)
+            .await
+            .unwrap()
+    );
+    let snapshot = view(&db, &approved).await;
+    let join = snapshot
+        .tasks
+        .iter()
+        .find(|t| t.id == launch.task.id)
+        .unwrap();
+    assert_eq!(join.attempts, 1);
+    assert!(matches!(join.state, TaskState::Active(l) if l.unknown));
+}
+
+#[tokio::test]
 async fn cancelling_a_queued_graph_never_creates_a_writer_or_an_integration_attempt() {
     let dir = tempfile::tempdir().unwrap();
     let (db, approved, source, base) = enqueue(dir.path()).await;
