@@ -95,10 +95,7 @@ pub(crate) fn Frame(
         ("", &[Settings]),
     ];
     let disabled = |view| {
-        let needs_project = matches!(
-            view,
-            Request | Runs | Pipeline | Changes | History
-        );
+        let needs_project = matches!(view, Request | Runs | Pipeline | Changes | History);
         locked
             || (needs_project && active.is_none())
             || (view == Request && active.is_some_and(|p| p.archived))

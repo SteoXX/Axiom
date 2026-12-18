@@ -397,7 +397,7 @@ fn Facts(
         if let Some(d)=meta && !d.events.is_empty(){
             div {class:"fact-section",
                 small {"{l.events}"}
-                for event in &d.events {code {"{event}"}}
+                for (time,kind) in &d.events {code {"{time} UTC · {language.activity(kind)}"}}
             }
         }
     }

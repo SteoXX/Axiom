@@ -324,3 +324,38 @@ async fn upgrade_v7_restores_original_prompt_and_existing_text_question() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn archive_and_elapsed_time_survive_reopening_without_reoffering_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let first = generation(State::Options(options()));
+    let project = first.input.project;
+    db.append(&first).await.unwrap();
+    let question = first.decision().unwrap().unwrap();
+    assert!(db.decision_archive(None).await.unwrap().is_empty());
+    decisions::answer(&db, &question.context, reply())
+        .await
+        .unwrap();
+    db.close().await;
+    let read = SqliteJournal::open_read_only(dir.path()).await.unwrap();
+    assert_eq!(
+        read.decision_archive(Some(project)).await.unwrap(),
+        vec![(question, true)]
+    );
+    assert!(read.inbox(None).await.unwrap().is_empty());
+    assert!(
+        read.durations(project)
+            .await
+            .unwrap()
+            .contains_key(&first.input.run)
+    );
+    assert!(
+        read.decision_archive(Some(
+            ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap()
+        ))
+        .await
+        .unwrap()
+        .is_empty()
+    );
+}

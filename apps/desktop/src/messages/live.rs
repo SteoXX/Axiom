@@ -64,3 +64,22 @@ impl Language {
         }
     }
 }
+
+impl Language {
+    /// Never render provider output or an arbitrary journal payload in the log.
+    pub(crate) fn activity(self, kind: &str) -> &'static str {
+        let tr = |en, it| self.translated(en, it);
+        match kind {
+            "Grant" => tr("Attempt reserved", "Tentativo prenotato"),
+            "Running" => tr("Running", "In esecuzione"),
+            "Succeeded" => tr("Verified", "Verificata"),
+            "Failed" => tr("Failed", "Non riuscita"),
+            "Cancelled" => tr("Cancelled", "Annullata"),
+            "RecoverPrelaunch" => tr("Reservation reconciled", "Prenotazione riconciliata"),
+            "InvalidateWorker" => tr("Evidence invalidated", "Verifica invalidata"),
+            "ExhaustedRetry" => tr("Attempt limit reached", "Limite tentativi raggiunto"),
+            "Retry" => tr("Retry requested", "Nuovo tentativo richiesto"),
+            _ => tr("Outcome unconfirmed", "Esito da confermare"),
+        }
+    }
+}

@@ -196,3 +196,44 @@ mod tests {
         assert!(db.generation(RunId::new()).await.unwrap().is_none());
     }
 }
+
+impl SqliteJournal {
+    /// An earlier question is resolved only by an exact answer on the
+    /// next immutable row. Replacements and stale heads remain read-only.
+    pub async fn decision_archive(
+        &self,
+        project: Option<ProjectId>,
+    ) -> Result<Vec<(Decision, bool)>, DecisionError> {
+        let rows: Vec<(String, String, i64, String, String, String)> = sqlx::query_as(
+            "SELECT p.project_id,p.run_id,p.sequence,p.plan_id,p.state,n.state
+             FROM planning p JOIN planning n ON n.run_id=p.run_id AND n.sequence=p.sequence+1
+             WHERE (?1 IS NULL OR p.project_id=?1)
+             AND (json_type(p.state,'$.state.Options') IS NOT NULL
+                  OR json_type(p.state,'$.state.NeedsInput') IS NOT NULL
+                  OR json_type(p.state,'$.state.TaskQuestion') IS NOT NULL
+                  OR json_extract(p.state,'$.state')='NativePending')
+             ORDER BY p.recorded_at DESC,p.rowid DESC",
+        )
+        .bind(project.map(|id| id.to_string()))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| DecisionError::Storage)?;
+        tokio::task::spawn_blocking(move || {
+            let mut archive = Vec::new();
+            for (project, run, sequence, id, state, next) in rows {
+                let previous = decode((project, run, sequence, id, state))?;
+                let Some(decision) = previous.decision()? else {
+                    continue;
+                };
+                let after: Generation =
+                    serde_json::from_str(&next).map_err(|_| DecisionError::Storage)?;
+                let resolved =
+                    matches!(after.state,State::Clarified(answer) if answer.decision==decision);
+                archive.push((decision, resolved));
+            }
+            Ok(archive)
+        })
+        .await
+        .map_err(|_| DecisionError::Storage)?
+    }
+}

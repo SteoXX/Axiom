@@ -16,6 +16,7 @@ mod reader;
 mod repair;
 mod scheduler;
 mod settings;
+pub mod timeline;
 pub mod worker;
 pub use git::Git;
 
