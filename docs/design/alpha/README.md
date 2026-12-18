@@ -5,7 +5,7 @@ The Linux acceptance fixture builds a real SQLite journal and creates temporary 
 
 ## Screenshots
 
-Axiom `d3095e0494f6189542320e4b84f40de957b1e54a` running on Ubuntu 26.04 x64 with GTK 3.24.52 and WebKitGTK 2.52.6. Images show the native window's client area under Xvfb.
+Axiom `bfeb322bc564a1951abfea7449c1f64066e93a7c` running on Ubuntu 26.04 x64 with GTK 3.24.52 and WebKitGTK 2.52.6. Images show the native window's client area under Xvfb.
 
 ![Pipeline with a vertical fork and join and the selected task inspector on the right](pipeline-en-1920x1080.png)
 
