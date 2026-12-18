@@ -655,6 +655,29 @@ async fn only_current_independent_test_evidence_survives_restart_as_passed() {
         let repo = Repo::new();
         let fake = Fake::default();
         let engine = repo.feature(&fake).await;
+        use axiom_engine::catalog::{Change, Registration, Target};
+        let owner = engine
+            .journal
+            .change_catalog(0, Change::Create("Checks".into(), None))
+            .await
+            .unwrap()
+            .projects[0]
+            .id;
+        engine
+            .journal
+            .change_catalog(
+                1,
+                Change::Attach(
+                    owner,
+                    Registration {
+                        target: Target::Local(dunce::canonicalize(&repo.main).unwrap()),
+                        base: "main".into(),
+                        checks: vec!["cargo test".into()],
+                    },
+                ),
+            )
+            .await
+            .unwrap();
         let worker = engine
             .implement(0, &repo.main, &repo.root, request(script))
             .await
@@ -687,6 +710,15 @@ async fn only_current_independent_test_evidence_survives_restart_as_passed() {
             let again = inspect_local(&engine.journal, &Git).await.unwrap().unwrap();
             assert_eq!(again.implementation.unwrap().stage, Stage::Stale);
         }
+        let totals = engine.journal.analytics(owner).await.unwrap().totals();
+        assert_eq!(
+            (totals.checks_passed, totals.checks_failed),
+            if stage == Stage::Passed {
+                (1, 0)
+            } else {
+                (0, 1)
+            }
+        );
         assert_eq!(fake.launches.get(), 1);
         assert!(!repo.main.join("feature.txt").exists());
     }

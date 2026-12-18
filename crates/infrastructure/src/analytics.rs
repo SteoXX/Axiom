@@ -1,5 +1,6 @@
 //! Project-owned analytics. Only edits to the operator's active-time entry
 //! write rows. Querying the report never reads a checkout or contacts T3.
+mod starts;
 use crate::SqliteJournal;
 use axiom_engine::{
     analytics::{ActiveTime, Error, Method, Provider, Report, Run, Usage, Work},
@@ -144,30 +145,8 @@ impl SqliteJournal {
         if by_id.len() != rows_count {
             return Err(Error::Storage);
         }
-        let starts: Vec<(String, String, i64, i64, Option<i64>)> =
-            sqlx::query_as(include_str!("analytics/starts.sql"))
-                .bind(project.to_string())
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(storage)?;
-        for (id, model, reservations, turns, estimate) in starts {
-            let model = serde_json::from_str::<Option<axiom_engine::planning::Model>>(&model)
-                .map_err(storage)?;
-            let run = by_id.get_mut(&id).ok_or(Error::Storage)?;
-            Usage {
-                provider: if model.is_some() {
-                    Provider::T3Codex
-                } else {
-                    Provider::Unknown
-                },
-                model,
-                reservations: reservations.try_into().map_err(storage)?,
-                confirmed_turns: turns.try_into().map_err(storage)?,
-                tokens: None,
-                charged_micros: None,
-                estimated_micros: estimate.map(u64::try_from).transpose().map_err(storage)?,
-            }
-            .include(&mut run.providers);
+        for (id, usage) in starts::read(&mut tx, project).await? {
+            usage.include(&mut by_id.get_mut(&id).ok_or(Error::Storage)?.providers);
         }
         let checks: Vec<(String, i64, i64)> = sqlx::query_as(include_str!("analytics/checks.sql"))
             .bind(project.to_string())

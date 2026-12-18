@@ -330,6 +330,7 @@ async fn lost_review_receipt_recovers_without_relaunch_and_one_clean_verificatio
     assert_eq!(clean.starts.get(), 1);
     let report = db.analytics(project).await.unwrap();
     let totals = report.totals();
+    assert!(totals.providers.iter().all(|u| u.model.is_some()));
     assert_eq!(
         totals
             .providers

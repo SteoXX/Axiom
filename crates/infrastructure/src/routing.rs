@@ -43,7 +43,7 @@ async fn project_policy(db: &mut SqliteConnection, project: ProjectId) -> Result
     read(db, project).await
 }
 
-fn decode(point: &str, decision: &str) -> Result<Record, Error> {
+pub(super) fn decode(point: &str, decision: &str) -> Result<Record, Error> {
     let decision: Decision = serde_json::from_str(decision).map_err(storage)?;
     if decision.chosen.is_none() || decision != decision.replay() {
         return Err(Error::Storage);

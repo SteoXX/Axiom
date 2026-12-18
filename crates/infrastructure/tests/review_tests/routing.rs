@@ -16,6 +16,83 @@ async fn open(dir: &Path) -> SqliteConnection {
 }
 
 #[tokio::test]
+async fn missing_or_corrupt_writer_evidence_preserves_unattributed_reservations() {
+    use axiom_engine::analytics::Provider;
+    let dir = tempfile::tempdir().unwrap();
+    let (planner, project, request) = setup(dir.path()).await;
+    let db = &planner.journal;
+    let g = scheduler::graph(&planner, &project, &request, &["src"]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let grant = db.reserve(&scheduler::provider()).await.unwrap().unwrap();
+    let operation = grant.lease.operation;
+    assert!(db.worker_run(operation).await.unwrap().is_none());
+    let mut conn = open(dir.path()).await;
+    let chosen = serde_json::to_value(Model::TerraHigh).unwrap();
+    let original = serde_json::to_value(grant.routing.unwrap()).unwrap();
+    let mut changed = original.clone();
+    changed["chosen"] = chosen;
+    changed["alternatives"][1]["candidate"]["cost_micros"] = serde_json::json!({
+        "value":12345,"age_secs":0,"source":"Provider"
+    });
+    let mut invalid = original.clone();
+    invalid["chosen"] = serde_json::json!("untrusted");
+    let mut price = original;
+    price["alternatives"][0]["candidate"]["cost_micros"] = serde_json::json!({
+        "value":12345,"age_secs":0,"source":"Provider"
+    });
+    sqlx::query("UPDATE route_decisions SET decision=? WHERE operation=?")
+        .bind(price.to_string())
+        .bind(operation.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert!(
+        db.analytics(project.id)
+            .await
+            .unwrap()
+            .totals()
+            .providers
+            .iter()
+            .all(|u| u.estimated_micros.is_none())
+    );
+    for corruption in [Some(changed), Some(invalid), None] {
+        if let Some(value) = corruption {
+            sqlx::query("UPDATE route_decisions SET decision=? WHERE operation=?")
+                .bind(value.to_string())
+                .bind(operation.to_string())
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            assert!(db.routes(g.input.run).await.is_err());
+        } else {
+            sqlx::query("DELETE FROM route_decisions WHERE operation=?")
+                .bind(operation.to_string())
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        let totals = db.analytics(project.id).await.unwrap().totals();
+        assert_eq!(totals.providers.len(), 2);
+        let unknown = totals
+            .providers
+            .iter()
+            .find(|u| u.provider == Provider::Unknown)
+            .unwrap();
+        assert_eq!((unknown.reservations, unknown.confirmed_turns), (1, 0));
+        assert_eq!((unknown.model, unknown.estimated_micros), (None, None));
+        let known = totals
+            .providers
+            .iter()
+            .find(|u| u.provider == Provider::T3Codex)
+            .unwrap();
+        assert_eq!((known.reservations, known.confirmed_turns), (1, 1));
+        assert_eq!(known.model, Some(Model::SolMedium));
+    }
+}
+
+#[tokio::test]
 async fn stale_policy_rejects_planning_and_custom_route_survives_policy_edits_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let (p, a, request) = setup(dir.path()).await;
@@ -89,6 +166,13 @@ async fn stale_policy_rejects_planning_and_custom_route_survives_policy_edits_an
     assert_eq!(held.routing, launch.routing);
     assert_eq!(held.worker_profile(), launch.worker_profile());
     assert_eq!(db.routes(run).await.unwrap(), records);
+    let totals = db.analytics(a.id).await.unwrap().totals();
+    let worker = totals
+        .providers
+        .iter()
+        .find(|u| u.model == Some(Model::TerraHigh))
+        .unwrap();
+    assert_eq!((worker.reservations, worker.confirmed_turns), (1, 0));
     assert!(db.reserve(&scheduler::provider()).await.unwrap().is_none());
 }
 

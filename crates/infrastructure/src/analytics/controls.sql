@@ -45,7 +45,7 @@ WITH scope AS (
     UNION ALL
     SELECT run,0,0,1,0 FROM grants WHERE attempt>1
     UNION ALL
-    SELECT b.run,0,0,count(*)-1,0 FROM plans b JOIN review_events r ON r.run_id=b.run
+    SELECT b.run,count(*)-1,0,count(*)-1,0 FROM plans b JOIN review_events r ON r.run_id=b.run
     WHERE json_extract(r.state,'$.stage')='Launching' GROUP BY b.run,r.schedule_sequence
     UNION ALL
     SELECT g.run,0,0,0,1 FROM grants g JOIN schedule_extensions x ON x.run_id=g.run

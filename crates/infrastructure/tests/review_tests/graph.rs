@@ -784,3 +784,62 @@ async fn failed_project_does_not_cancel_another_projects_original_worker_after_r
     assert_eq!((primary.starts.get(), unrelated.starts.get()), (1, 1));
     assert!(db.active().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn verification_counts_only_the_completion_verdict_for_each_exit() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let (planner, project, request) = setup(dir.path()).await;
+    let db = &planner.journal;
+    let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+    let generation = planner
+        .request(&project, request, Model::SolMedium, settings)
+        .await
+        .unwrap();
+    let mut check = task(&generation, "check", &[]);
+    check.role = Role::Verifier;
+    check.capabilities.retain(|c| *c != Capability::Write);
+    check.scopes[0].write.clear();
+    let approved = propose(&planner, &generation, vec![check], &[]).await;
+    db.enqueue(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    let grant = reserve(db, "check").await;
+    let op = grant.lease.operation;
+    assert!(grant.routing.is_none());
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    // Replay the suite journal: command one passed, then a dependency was
+    // revoked while command two was running. Both processes exited zero.
+    let receipt = serde_json::json!({"exit":0,"checkout_changed":false});
+    for (revision, (phase, n)) in [
+        ("Checking", 0),
+        ("Preparing", 1),
+        ("Checking", 1),
+        ("Failed", 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let state = serde_json::json!({
+            "operation":op,"phase":phase,"suite":{
+                "stale":phase=="Failed","evidence":vec![receipt.clone();n]
+            }
+        });
+        sqlx::query("INSERT INTO integration_steps(operation,revision,state) VALUES(?,?,?)")
+            .bind(op.to_string())
+            .bind((revision + 1) as i64)
+            .bind(state.to_string())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    let totals = db.analytics(project.id).await.unwrap().totals();
+    assert_eq!((totals.checks_passed, totals.checks_failed), (1, 1));
+    // Only the planner used a model. A verifier grant has no model reservation.
+    assert_eq!(totals.providers.len(), 1);
+    assert_eq!(totals.providers[0].reservations, 1);
+}
