@@ -100,10 +100,15 @@ impl ReviewThreads for Reviewer {
         };
         if self.value != "clean" {
             report.findings.push(defect.clone());
-        } else if let Some(first) = job.packet.prior.first() {
+        } else if let Some(first) = job.packet.prior.iter().find(|f| f.blocking()) {
             report.resolutions.push(Resolution {
                 key: first.key.clone(),
-                evidence: "+filter-v1 fixed".into(),
+                evidence: if first.kind == Kind::Contract {
+                    "+filter-v1 final"
+                } else {
+                    "+filter-v1 fixed"
+                }
+                .into(),
             });
         }
         for &severity in &self.notes {
@@ -117,7 +122,10 @@ impl ReviewThreads for Reviewer {
             });
         }
         if self.extra {
-            let mut item = report.findings[0].clone();
+            let mut item = defect.clone();
+            if self.value == "clean" {
+                item.evidence = "+filter-v1 fixed".into();
+            }
             item.kind = Kind::Contract;
             item.disputed = self.contested_extra;
             item.description = "Another regression in a public contract".into();
@@ -487,4 +495,46 @@ async fn optional_note_survives_a_verified_repair_without_another_attempt() {
         assert!(db.budget_inbox(None).await.unwrap().is_empty());
         assert_eq!(reviewer.starts.get(), 3);
     }
+}
+
+#[tokio::test]
+async fn relaxing_a_temporary_cap_cannot_revive_optional_work_after_an_independent_fix() {
+    use super::super::scheduler::set;
+    use axiom_engine::settings::Limit;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Overrides::default();
+    settings.flags.insert(Flag::CosmeticFixes, true);
+    let (db, run, _) = ready_with(dir.path(), "filter-v1\nspacing", settings).await;
+    let mut reviewer = Reviewer::reporting(VERSION);
+    reviewer.notes.push(Severity::Cosmetic);
+    db.start_review(run, &reviewer).await.unwrap();
+    let first = db.inspect_review(run, &reviewer).await.unwrap();
+    let project = first.candidate().input.project;
+    let key = &first.findings[0].key;
+    db.repair_review(run, first.revision).await.unwrap();
+    writer(dir.path(), &db, "filter-v1 fixed\nspacing", true).await;
+
+    set(&db, project, Layer::Ceilings, &[(Limit::Attempts, 1)]).await;
+    reviewer.value = "clean";
+    reviewer.extra = true;
+    db.start_review(run, &reviewer).await.unwrap();
+    let second = db.inspect_review(run, &reviewer).await.unwrap();
+    assert!(second.stopped.contains(key));
+    assert!(second.repairable());
+    set(&db, project, Layer::Ceilings, &[(Limit::Attempts, 2)]).await;
+    assert_eq!(db.review_limits(run).await.unwrap().attempts, 2);
+    db.repair_review(run, second.revision).await.unwrap();
+    writer(dir.path(), &db, "filter-v1 final\nspacing", true).await;
+    db.close().await;
+
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    reviewer.extra = false;
+    db.start_review(run, &reviewer).await.unwrap();
+    let result = db.inspect_review(run, &reviewer).await.unwrap();
+    assert!(result.clear());
+    assert_eq!(result.stage, Stage::Reviewed);
+    assert!(result.stopped.contains(key));
+    assert!(!result.repairable());
+    assert!(db.budget_inbox(None).await.unwrap().is_empty());
+    assert_eq!(db.repair_budget(run).await.unwrap().attempts[key], 1);
 }

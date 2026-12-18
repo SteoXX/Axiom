@@ -255,12 +255,12 @@ impl SqliteJournal {
             return Ok(None);
         }
         candidate.validate()?;
-        let (prior, prior_changes) = previous
+        let (prior, prior_changes, stopped) = previous
             .map(|p| {
                 if p.stage == Stage::Unsent {
-                    (p.job.packet.prior, p.job.packet.prior_changes)
+                    (p.job.packet.prior, p.job.packet.prior_changes, p.stopped)
                 } else {
-                    (p.findings, p.job.packet.candidate.changes)
+                    (p.findings, p.job.packet.candidate.changes, p.stopped)
                 }
             })
             .unwrap_or_default();
@@ -308,7 +308,9 @@ impl SqliteJournal {
             observed_route: None,
             report: None,
             findings: job.packet.prior.clone(),
-            stopped: BTreeSet::new(),
+            // An optional stop has no Inbox decision to reconstruct it from.
+            // Keep it through unrelated work, including unsent launches.
+            stopped,
             cycle: quality::budget(&mut tx, run).await.map_err(storage)?.cycles,
             job,
             capacity: provider.capacity,
@@ -398,7 +400,7 @@ impl SqliteJournal {
                     review.report = Some(report);
                     review.findings = findings;
                     review.stage = Stage::Reviewed;
-                    journal::verified(&mut tx, &review).await?;
+                    journal::verified(&mut tx, &mut review).await?;
                     journal::exhausted(&mut tx, &mut review, false).await?;
                 } else {
                     review.stage = Stage::Failed;

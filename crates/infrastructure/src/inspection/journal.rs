@@ -103,13 +103,14 @@ pub(super) async fn command(
     Ok(())
 }
 
-pub(super) async fn verified(tx: &mut Transaction<'_, Sqlite>, r: &Review) -> Result<(), Error> {
-    let c = r.candidate();
-    let budget = quality::budget(tx, c.run).await.map_err(storage)?;
+pub(super) async fn verified(
+    tx: &mut Transaction<'_, Sqlite>,
+    r: &mut Review,
+) -> Result<(), Error> {
     let mut keys: BTreeSet<_> = r
         .findings
         .iter()
-        .filter(|f| f.disposition == Disposition::Resolved && budget.attempts.contains_key(&f.key))
+        .filter(|f| f.disposition == Disposition::Resolved)
         .map(|f| f.key.clone())
         .collect();
     // A verified blocker can share its key with an opted-in cosmetic
@@ -119,6 +120,10 @@ pub(super) async fn verified(tx: &mut Transaction<'_, Sqlite>, r: &Review) -> Re
             keys.remove(&finding.key);
         }
     }
+    r.stopped.retain(|key| !keys.contains(key));
+    let c = r.candidate();
+    let budget = quality::budget(tx, c.run).await.map_err(storage)?;
+    keys.retain(|key| budget.attempts.contains_key(key));
     if !keys.is_empty() {
         quality::record_verification(tx, c.run, r.job.id, c.sequence, &c.vector, &keys)
             .await
@@ -208,7 +213,7 @@ pub(super) async fn exhausted(
     }
     if !review.stopped.is_empty()
         && ((charged && review.stopped.len() > previously_stopped)
-            || (!charged && !review.disputed() && !review.repairable()))
+            || (!charged && !review.clear() && !review.disputed() && !review.repairable()))
     {
         review.stage = Stage::Exhausted;
     }
