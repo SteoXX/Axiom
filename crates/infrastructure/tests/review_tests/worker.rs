@@ -1166,5 +1166,69 @@ esac
         current.instance.as_ref()
     );
     assert!(db.reserve(&current).await.unwrap().is_none());
+    check_only_without_worker_budget(worker).await;
     fs::write(home.join("verified"), "one slot").unwrap();
+}
+
+#[cfg(target_os = "linux")]
+async fn check_only_without_worker_budget(worker: axiom_providers::WorkerCli) {
+    use axiom_engine::profiles::{Change as Edit, Slot};
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let repo = &project.repositories[0];
+    let Target::Local(source) = &repo.registration.target else {
+        unreachable!()
+    };
+    git(source, &["commit", "--allow-empty", "-m", "base"]);
+    let mut registration = repo.registration.clone();
+    registration.checks = vec!["git diff --exit-code".into()];
+    let project = db
+        .change_catalog(2, Change::Update(project.id, repo.id, registration))
+        .await
+        .unwrap()
+        .projects
+        .remove(0);
+    let initial = db.profiles(project.id).await.unwrap();
+    let agent = initial.selected(Slot::Worker);
+    let mut disabled = agent.definition.clone();
+    disabled.budget = 0;
+    let updated = db
+        .change_profiles(project.id, 0, Edit::Create(agent.role, disabled))
+        .await
+        .unwrap();
+    db.change_profiles(
+        project.id,
+        updated.revision,
+        Edit::Select(Slot::Worker, updated.profiles.last().unwrap().id),
+    )
+    .await
+    .unwrap();
+    let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+    let g = p
+        .request(&project, request, Model::SolMedium, settings)
+        .await
+        .unwrap();
+    let mut check = task(&g, "src", &[]);
+    check.role = Role::Verifier;
+    check.capabilities.retain(|c| *c != Capability::Write);
+    check.scopes[0].write.clear();
+    check.checks[0].command = "git diff --exit-code".into();
+    let approved = propose(&p, &g, vec![check], &[]).await;
+    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    let grant = db
+        .reserve(&worker.pool().await.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    assert_eq!(
+        drive(db, &grant, worker, Step::Start(&root)).await,
+        Ok(Observation::Succeeded)
+    );
+    assert!(db.active().await.unwrap().is_empty());
 }
