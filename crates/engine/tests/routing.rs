@@ -13,7 +13,7 @@ fn measured(value: u64) -> Option<Measurement> {
     Some(Measurement {
         value,
         source: Source::Provider,
-        age_secs: 42,
+        age_secs: Some(42),
     })
 }
 

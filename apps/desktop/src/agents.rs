@@ -228,3 +228,17 @@ pub(crate) fn selection(
         Err(_) => language.agent_error(Error::Unsupported),
     }
 }
+
+pub(crate) fn task_choice(
+    l: Language,
+    g: &axiom_engine::planning::Generation,
+    task: &axiom_engine::planning::Task,
+) -> &'static str {
+    match g.routing(Slot::Worker, false) {
+        Ok(Some(preview)) => preview
+            .for_task(task)
+            .chosen
+            .map_or_else(|| l.agent_error(Error::Unsupported), |m| l.model(m)),
+        _ => selection(l, g, Slot::Worker, false),
+    }
+}

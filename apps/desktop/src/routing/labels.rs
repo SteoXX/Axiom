@@ -107,12 +107,14 @@ impl Language {
                     Source::History => self.translated("history", "cronologia"),
                     Source::Project => self.translated("project", "progetto"),
                 };
-                format!(
-                    "{} {unit} · {origin} · {} s {}",
-                    m.value,
-                    m.age_secs,
-                    self.translated("old at selection", "di età alla scelta")
-                )
+                let age = match m.age_secs {
+                    Some(age) => format!(
+                        "{age} s {}",
+                        self.translated("old at selection", "di età alla scelta")
+                    ),
+                    None => self.translated("Age unknown", "Età sconosciuta").to_owned(),
+                };
+                format!("{} {unit} · {origin} · {age}", m.value)
             }
             None => self.route_unknown().into(),
         }

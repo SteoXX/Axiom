@@ -87,6 +87,7 @@ pub(crate) fn Explanation(language: Language, decision: Decision) -> Element {
     rsx! {
         div {class:"route-decision",
             small {"{l.routing_mode(mode)} · r{decision.policy.revision} · {l.strategy(mode)}"}
+            if r.scoring==axiom_engine::routing::Scoring::Integration {small {{l.translated("Integration task · higher uncertainty","Attività di integrazione · incertezza maggiore")}}}
             if mode==Mode::Custom {small {"{order}"}}
             small {
                 {l.translated("Requested","Richiesto")}" · {as_label(r.explicit)}  / "
@@ -123,12 +124,15 @@ fn point(l: Language, record: &Record) -> String {
 
 #[component]
 pub(crate) fn Records(language: Language, run: RunId) -> Element {
-    let mut source = use_resource(move || async move {
-        journal()
-            .await
-            .map_err(|_| Error::Storage)?
-            .routes(run)
-            .await
+    let mut source = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            journal()
+                .await
+                .map_err(|_| Error::Storage)?
+                .routes(run)
+                .await
+        }
     });
     let l = language;
     rsx! {

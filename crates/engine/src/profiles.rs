@@ -227,14 +227,18 @@ impl Definition {
 
     /// The current local T3 CLI cannot install arbitrary skill, MCP, file or
     /// tool allowlists. A prompt asking it to comply is not enforcement.
-    pub fn supported(&self, slot: Slot) -> bool {
+    pub fn local_permissions(&self) -> bool {
         self.validate().is_ok()
-            && self.target == Target::Local
-            && self.billing == Billing::Subscription
             && self.skills.is_empty()
             && self.mcp.is_empty()
             && self.files.is_empty()
             && self.tools == Tool::ALL.into()
+    }
+
+    pub fn supported(&self, slot: Slot) -> bool {
+        self.local_permissions()
+            && self.target == Target::Local
+            && self.billing == Billing::Subscription
             && self.budget != 0
             && (slot == Slot::Planner
                 || matches!(

@@ -14,7 +14,7 @@ Store the selection in the transaction reserving each planning revision, writer 
 
 ## Consequences
 
-The set of adapters and their enforceable grants limits actual execution. Local subscription T3 exposes no per-model quota, price or entitlement receipt. Unknown dimensions do not improve scores. No fallback authorizes payment, adds a transport or changes the machine. Keep older data readable and reject incompatible clients. A change to scoring or ordering needs a versioned replay rule for prior evidence.
+The set of adapters and their enforceable grants limits actual execution. Local subscription T3 exposes no per-model quota, price or entitlement receipt. Unknown dimensions do not improve scores. No fallback authorizes payment, adds a transport or changes the machine. Keep older data readable and reject incompatible clients. Preserve the original scoring when reading decisions without a scoring field. Those early schema 20 receipts weight worker quality twice. New decisions record standard or integration scoring explicitly. Changing the scoring or ordering again requires retaining the earlier replay rules.
 
 ## Verification
 

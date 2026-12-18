@@ -61,11 +61,11 @@ All six modes use the same [eligibility checks and recording rules](adr/021-rout
 
 | Mode | Cost rank weight | Time rank weight | Quality rank weight |
 | --- | ---: | ---: | ---: |
-| Automatic, implementation | 1 | 1 | 2 |
-| Automatic, correction or review | 0 | 1 | 4 |
+| Automatic, single-scope implementation | 1 | 1 | 1 |
+| Automatic, integration, correction or review | 0 | 1 | 4 |
 | Economy | 16 | 1 | 4 |
 | Balanced | 1 | 1 | 1 |
 | Performance | 1 | 16 | 4 |
 | Maximum Quality | 1 | 4 | 16 |
 
-Custom uses the position in the ordered list. A configured preference takes precedence over weighted ranking. Ties follow Sol Medium, Terra High, Sol High and Astra High. Worker and review transports support the first two pairs. Stable ordering preserves Sol Medium in an empty project. A cost input uses millionths of a US dollar per task. Quota uses remaining turns. Each measure retains source and age at selection. An unavailable amount stays unknown.
+Automatic treats integration roles, multiple repositories and joins of more than one predecessor as higher uncertainty. Its quality weight increases on these tasks. The execution consent lists the choices by task. Custom uses the position in the ordered list. A configured preference takes precedence over weighted ranking. Ties follow Sol Medium, Terra High, Sol High and Astra High. Worker and review transports support the first two pairs. Stable ordering preserves Sol Medium in an empty project. A cost input uses millionths of a US dollar per task. Quota uses remaining turns. Each measure retains source and age at selection. An unavailable amount stays unknown.

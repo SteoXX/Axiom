@@ -284,7 +284,20 @@ pub(crate) fn Controls(
 ) -> Element {
     let l = language.pipeline();
     use axiom_engine::profiles::Slot;
-    let worker = crate::agents::selection(language, &g, Slot::Worker, false);
+    let worker = g
+        .plan()
+        .into_iter()
+        .flat_map(|plan| &plan.tasks)
+        .filter(|task| execution::writer(task).is_some())
+        .map(|task| {
+            format!(
+                "{} · {}",
+                task.id,
+                crate::agents::task_choice(language, &g, task)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
     let fix = crate::agents::selection(language, &g, Slot::Worker, true);
     let reviewer = crate::agents::selection(language, &g, Slot::Reviewer, false);
     let has_writer = g

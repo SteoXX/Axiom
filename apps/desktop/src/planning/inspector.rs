@@ -36,8 +36,7 @@ pub(super) fn Inspector(
     };
     let id = task.id.clone();
     let original = task.clone();
-    let worker =
-        crate::agents::selection(language, &g, axiom_engine::profiles::Slot::Worker, false);
+    let worker = crate::agents::task_choice(language, &g, &task);
     rsx! {
         div {class:"workspace-block plan-inspector","data-inspect":"{task.id}",
             div {
