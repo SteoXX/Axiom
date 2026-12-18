@@ -20,7 +20,9 @@ jobs:
             platform: linux/x86_64
           - name: Windows x64
             runner: windows-2025
-            timeout_minutes: 60
+            # Full worktree and recovery tests can exceed an hour on hosted
+            # Windows. Keep per-command and desktop smoke deadlines intact.
+            timeout_minutes: 90
             platform: windows/x86_64
           - name: macOS arm64
             runner: macos-15
