@@ -31,3 +31,5 @@ Compute reduction as 1 minus total capped Axiom active time divided by total cap
 Do not release on a failed or missing required gate. Explain failures, link repairs and repeat affected checks. Keep release publication separate from evaluation.
 
 The [M5 Catalog pilot](benchmarks/m5/results.md) compares one cross-repository feature against direct Codex. The [pre-registration](benchmarks/m5/protocol.md) defines the timed pair. Active human time remains unknown.
+
+The [M7C desktop trial](benchmarks/m7c/results.md) compares two projects, including a real engine interruption and a reviewed correction. Scripted delays provide an interaction estimate. Measured human time remains unknown.

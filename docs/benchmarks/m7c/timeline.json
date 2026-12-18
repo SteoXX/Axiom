@@ -1,0 +1,309 @@
+{
+  "client_utc": {
+    "inventory.start": "2026-12-18T13:19:36.415+00:00",
+    "inventory.end": "2026-12-18T13:20:31.698+00:00",
+    "expenses.start": "2026-12-18T13:20:54.636+00:00",
+    "expenses.end": "2026-12-18T13:21:24.961+00:00",
+    "axiom.start": "2026-12-18T13:21:31.137+00:00",
+    "enqueue.start": "2026-12-18T13:22:58.075+00:00",
+    "expense.start": "2026-12-18T13:23:01.555+00:00",
+    "crash": "2026-12-18T13:23:24.010+00:00",
+    "review.start": "2026-12-18T13:24:15.319+00:00",
+    "review.end": "2026-12-18T13:24:40.738+00:00",
+    "repair.start": "2026-12-18T13:25:00.283+00:00",
+    "repair.end": "2026-12-18T13:26:10.113+00:00"
+  },
+  "scheduler": [
+    {
+      "utc": "2026-12-18T13:23:00.000+00:00",
+      "revision": 1,
+      "event": "Enqueue"
+    },
+    {
+      "utc": "2026-12-18T13:23:03.000+00:00",
+      "revision": 2,
+      "event": "Grant"
+    },
+    {
+      "utc": "2026-12-18T13:23:03.000+00:00",
+      "revision": 3,
+      "event": "Grant"
+    },
+    {
+      "utc": "2026-12-18T13:23:07.000+00:00",
+      "revision": 4,
+      "event": "Running"
+    },
+    {
+      "utc": "2026-12-18T13:23:07.000+00:00",
+      "revision": 5,
+      "event": "Running"
+    },
+    {
+      "utc": "2026-12-18T13:23:29.000+00:00",
+      "revision": 6,
+      "event": "Unknown"
+    },
+    {
+      "utc": "2026-12-18T13:23:32.000+00:00",
+      "revision": 7,
+      "event": "Succeeded"
+    },
+    {
+      "utc": "2026-12-18T13:23:54.000+00:00",
+      "revision": 8,
+      "event": "Succeeded"
+    },
+    {
+      "utc": "2026-12-18T13:23:54.000+00:00",
+      "revision": 9,
+      "event": "Grant"
+    },
+    {
+      "utc": "2026-12-18T13:23:55.000+00:00",
+      "revision": 10,
+      "event": "Succeeded"
+    },
+    {
+      "utc": "2026-12-18T13:24:17.000+00:00",
+      "revision": 11,
+      "event": "Extend"
+    },
+    {
+      "utc": "2026-12-18T13:24:20.000+00:00",
+      "revision": 12,
+      "event": "Grant"
+    },
+    {
+      "utc": "2026-12-18T13:24:20.000+00:00",
+      "revision": 13,
+      "event": "Grant"
+    },
+    {
+      "utc": "2026-12-18T13:24:21.000+00:00",
+      "revision": 14,
+      "event": "Succeeded"
+    },
+    {
+      "utc": "2026-12-18T13:24:21.000+00:00",
+      "revision": 15,
+      "event": "Succeeded"
+    },
+    {
+      "utc": "2026-12-18T13:25:02.000+00:00",
+      "revision": 16,
+      "event": "Extend"
+    },
+    {
+      "utc": "2026-12-18T13:25:05.000+00:00",
+      "revision": 17,
+      "event": "Grant"
+    },
+    {
+      "utc": "2026-12-18T13:25:11.000+00:00",
+      "revision": 18,
+      "event": "Running"
+    },
+    {
+      "utc": "2026-12-18T13:25:49.000+00:00",
+      "revision": 19,
+      "event": "Succeeded"
+    },
+    {
+      "utc": "2026-12-18T13:25:49.000+00:00",
+      "revision": 20,
+      "event": "Grant"
+    },
+    {
+      "utc": "2026-12-18T13:25:49.000+00:00",
+      "revision": 21,
+      "event": "Grant"
+    },
+    {
+      "utc": "2026-12-18T13:25:50.000+00:00",
+      "revision": 22,
+      "event": "Succeeded"
+    },
+    {
+      "utc": "2026-12-18T13:25:51.000+00:00",
+      "revision": 23,
+      "event": "Succeeded"
+    }
+  ],
+  "expenses": [
+    {
+      "utc": "2026-12-18T13:23:06.000+00:00",
+      "revision": 1,
+      "event": "Worker"
+    },
+    {
+      "utc": "2026-12-18T13:23:06.000+00:00",
+      "revision": 2,
+      "event": "Worker"
+    },
+    {
+      "utc": "2026-12-18T13:23:07.000+00:00",
+      "revision": 3,
+      "event": "Worker"
+    },
+    {
+      "utc": "2026-12-18T13:23:08.000+00:00",
+      "revision": 4,
+      "event": "Worker"
+    },
+    {
+      "utc": "2026-12-18T13:23:11.000+00:00",
+      "revision": 5,
+      "event": "Worker"
+    },
+    {
+      "utc": "2026-12-18T13:23:12.000+00:00",
+      "revision": 6,
+      "event": "Worker"
+    },
+    {
+      "utc": "2026-12-18T13:23:46.000+00:00",
+      "revision": 7,
+      "event": "Worker"
+    },
+    {
+      "utc": "2026-12-18T13:24:00.000+00:00",
+      "revision": 8,
+      "event": "Committing"
+    },
+    {
+      "utc": "2026-12-18T13:24:00.000+00:00",
+      "revision": 9,
+      "event": "Committed"
+    },
+    {
+      "utc": "2026-12-18T13:24:00.000+00:00",
+      "revision": 10,
+      "event": "Testing"
+    },
+    {
+      "utc": "2026-12-18T13:24:01.000+00:00",
+      "revision": 11,
+      "event": "Passed"
+    }
+  ],
+  "review": [
+    {
+      "utc": "2026-12-18T13:24:23.000+00:00",
+      "revision": 1,
+      "event": "Launching"
+    },
+    {
+      "utc": "2026-12-18T13:24:26.000+00:00",
+      "revision": 2,
+      "event": "Running"
+    },
+    {
+      "utc": "2026-12-18T13:24:28.000+00:00",
+      "revision": 3,
+      "event": "Running"
+    },
+    {
+      "utc": "2026-12-18T13:24:40.000+00:00",
+      "revision": 4,
+      "event": "Reviewed"
+    },
+    {
+      "utc": "2026-12-18T13:25:02.000+00:00",
+      "revision": 5,
+      "event": "Repairing"
+    },
+    {
+      "utc": "2026-12-18T13:25:55.000+00:00",
+      "revision": 6,
+      "event": "Launching"
+    },
+    {
+      "utc": "2026-12-18T13:25:57.000+00:00",
+      "revision": 7,
+      "event": "Running"
+    },
+    {
+      "utc": "2026-12-18T13:26:00.000+00:00",
+      "revision": 8,
+      "event": "Running"
+    },
+    {
+      "utc": "2026-12-18T13:26:10.000+00:00",
+      "revision": 9,
+      "event": "Reviewed"
+    }
+  ],
+  "reservations": [
+    {
+      "n": 1,
+      "role": "inventory",
+      "effort": "medium",
+      "utc": "2026-12-18T13:19:37.608+00:00"
+    },
+    {
+      "n": 2,
+      "role": "expenses",
+      "effort": "medium",
+      "utc": "2026-12-18T13:20:55.837+00:00"
+    },
+    {
+      "n": 3,
+      "role": "plan",
+      "effort": "high",
+      "utc": "2026-12-18T13:21:41.076+00:00"
+    },
+    {
+      "n": 4,
+      "role": "feature",
+      "effort": "medium",
+      "utc": "2026-12-18T13:23:07.293+00:00"
+    },
+    {
+      "n": 5,
+      "role": "feature",
+      "effort": "medium",
+      "utc": "2026-12-18T13:23:07.300+00:00"
+    },
+    {
+      "n": 6,
+      "role": "feature",
+      "effort": "medium",
+      "utc": "2026-12-18T13:23:12.525+00:00"
+    },
+    {
+      "n": 7,
+      "role": "review",
+      "effort": "medium",
+      "utc": "2026-12-18T13:24:25.798+00:00"
+    },
+    {
+      "n": 8,
+      "role": "feature",
+      "effort": "medium",
+      "utc": "2026-12-18T13:25:10.712+00:00"
+    },
+    {
+      "n": 9,
+      "role": "review",
+      "effort": "medium",
+      "utc": "2026-12-18T13:25:57.169+00:00"
+    }
+  ],
+  "direct_usage": {
+    "inventory": {
+      "input_tokens": 108525,
+      "cached_input_tokens": 88897,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 2085,
+      "reasoning_output_tokens": 223
+    },
+    "expenses": {
+      "input_tokens": 77915,
+      "cached_input_tokens": 61382,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 804,
+      "reasoning_output_tokens": 0
+    }
+  }
+}

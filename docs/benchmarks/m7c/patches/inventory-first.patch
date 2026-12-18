@@ -1,0 +1,53 @@
+diff --git a/catalog.py b/catalog.py
+index 11f99738a76e5e0173093951cdc54608c7406f2c..49b6b8911e464bfb3033feb673ea03b560ea4e03 100644
+--- a/catalog.py
++++ b/catalog.py
+@@ -10 +10,14 @@ def select(rows, category=None, available=None, low=None, high=None):
+-    return list(rows)
++    if (low is not None and low < 0) or (high is not None and high < 0):
++        raise ValueError("Price bounds must be non-negative")
++    if low is not None and high is not None and low > high:
++        raise ValueError("Lower price bound must not exceed upper bound")
++
++    return [
++        row
++        for row in rows
++        if (category is None or row["category"] == category)
++        and (available is not True or row["stock"] > 0)
++        and (available is not False or row["stock"] == 0)
++        and (low is None or row["price"] >= low)
++        and (high is None or row["price"] <= high)
++    ]
+diff --git a/view.py b/view.py
+index 2d120192251de9c4f00ddb240e603b0ed0d046c1..d82b15a052cbb411ad71e4d353f3f921ffcccc87 100644
+--- a/view.py
++++ b/view.py
+@@ -4,0 +5,8 @@ from html import escape
++def _parse_bound(value):
++    if not value:
++        return None
++    if not (value.isascii() and value.isdecimal()):
++        raise ValueError('Expected ASCII decimal digits')
++    return int(value)
++
++
+@@ -6,2 +14,17 @@ def render(select, rows, params):
+-    items = select(rows)
+-    return '<ul>' + ''.join('<li>' + escape(row['name']) + '</li>' for row in items) + '</ul>'
++    category = params.get('category') or None
++    available = params.get('available') or None
++    if available not in (None, 'yes', 'no'):
++        return '<p>Invalid filters</p>'
++    if available is not None:
++        available = available == 'yes'
++
++    try:
++        low = _parse_bound(params.get('low'))
++        high = _parse_bound(params.get('high'))
++        if low is not None and high is not None and low > high:
++            return '<p>Invalid filters</p>'
++
++        items = select(rows, category=category, available=available, low=low, high=high)
++        return '<ul>' + ''.join('<li>' + escape(row['name']) + '</li>' for row in items) + '</ul>'
++    except ValueError:
++        return '<p>Invalid filters</p>'

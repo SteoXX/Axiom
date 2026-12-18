@@ -1,0 +1,131 @@
+{
+  "before_kill": [
+    {
+      "status": "running",
+      "thread_matched": true,
+      "turn_matched": true,
+      "model": "gpt-6.2-sol",
+      "start": "2026-12-18T13:23:23.658+00:00",
+      "end": "2026-12-18T13:23:23.994+00:00"
+    },
+    {
+      "status": "running",
+      "thread_matched": true,
+      "turn_matched": true,
+      "model": "gpt-6.2-sol",
+      "start": "2026-12-18T13:23:23.658+00:00",
+      "end": "2026-12-18T13:23:23.942+00:00"
+    },
+    {
+      "status": "running",
+      "thread_matched": true,
+      "turn_matched": true,
+      "model": "gpt-6.2-sol",
+      "start": "2026-12-18T13:23:23.658+00:00",
+      "end": "2026-12-18T13:23:23.993+00:00"
+    }
+  ],
+  "kill": "2026-12-18T13:23:24.010+00:00",
+  "after_reopen": [
+    {
+      "status": "running",
+      "thread_matched": true,
+      "turn_matched": true,
+      "model": "gpt-6.2-sol",
+      "start": "2026-12-18T13:23:31.443+00:00",
+      "end": "2026-12-18T13:23:31.802+00:00"
+    },
+    {
+      "status": "completed",
+      "thread_matched": true,
+      "turn_matched": true,
+      "model": "gpt-6.2-sol",
+      "start": "2026-12-18T13:23:31.444+00:00",
+      "end": "2026-12-18T13:23:31.814+00:00"
+    },
+    {
+      "status": "running",
+      "thread_matched": true,
+      "turn_matched": true,
+      "model": "gpt-6.2-sol",
+      "start": "2026-12-18T13:23:31.444+00:00",
+      "end": "2026-12-18T13:23:31.808+00:00"
+    }
+  ],
+  "same_bytes_after_controlled_restart": {
+    "schedule": "26174ed655b81dc1fa13824ed8c831900b1ed1129c7f997d91d9fa2ed86ae4ed",
+    "generation": "51a7c232834830a040f433c7b53666733787b974456abb6e54fc92e649518344",
+    "expense": "2cad35718ef3df309cdcbfbdc752dde024b3a7b93d54949ad61748cf3239a122",
+    "reviewed": "19c08ba4c5cabc42bedbf71ce2b8d43101ebd653667aee51f237403067c31e8c"
+  },
+  "attempts": [
+    {
+      "stage": "A",
+      "attempts": 1,
+      "status": "Succeeded"
+    },
+    {
+      "stage": "B",
+      "attempts": 1,
+      "status": "Succeeded"
+    },
+    {
+      "stage": "C",
+      "attempts": 1,
+      "status": "Succeeded"
+    },
+    {
+      "stage": "check",
+      "attempts": 1,
+      "status": "Succeeded"
+    },
+    {
+      "stage": "check",
+      "attempts": 1,
+      "status": "Succeeded"
+    },
+    {
+      "stage": "fix",
+      "attempts": 1,
+      "status": "Succeeded"
+    },
+    {
+      "stage": "check",
+      "attempts": 1,
+      "status": "Succeeded"
+    },
+    {
+      "stage": "check",
+      "attempts": 1,
+      "status": "Succeeded"
+    }
+  ],
+  "reviews": [
+    {
+      "head": "2fb6a174e42218facc18000ff8bc9259af8012a7",
+      "criteria": [
+        true,
+        false,
+        true
+      ],
+      "cycle": 0,
+      "status": "Confirmed"
+    },
+    {
+      "head": "cd652fe44cabed2d4dfa9becb4ddd04ad359b89b",
+      "criteria": [
+        true,
+        true,
+        true
+      ],
+      "cycle": 1,
+      "status": "Resolved"
+    }
+  ],
+  "database": {
+    "integrity": "ok",
+    "foreign_key_violations": 0,
+    "recovery_notices": 0,
+    "publication_events": 0
+  }
+}
