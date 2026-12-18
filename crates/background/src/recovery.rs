@@ -488,8 +488,8 @@ pub(crate) async fn worker_result(
 struct Offline(ProviderError);
 
 impl WorkerThreads for Offline {
-    fn for_grant(self, _: &Launch) -> Self {
-        self
+    fn for_grant(self, _: &Launch) -> Result<Self, axiom_engine::clarification::Error> {
+        Ok(self)
     }
 }
 

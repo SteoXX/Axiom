@@ -29,6 +29,7 @@ pub mod inspection;
 pub mod linked;
 pub mod parallel;
 pub mod planning;
+pub mod profiles;
 pub mod quality;
 pub mod scheduler;
 pub mod settings;

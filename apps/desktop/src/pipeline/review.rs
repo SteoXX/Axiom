@@ -64,6 +64,8 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, request: Request, act
 pub(super) fn Panel(
     schedule: Schedule,
     view: View,
+    reviewer: &'static str,
+    worker: &'static str,
     language: Language,
     discovery: Report,
     disabled: bool,
@@ -114,6 +116,9 @@ pub(super) fn Panel(
                 if let Some(owner)=schedule.derived.get(&task.id) {
                     small { "{task.id} · {l.owner} {owner} · {super::label(language,task.state)}" }
                 }
+            }
+            if start || current.is_some_and(|r| fresh && r.repairable()) {
+                small {"{l.review} · {reviewer} / {l.repair} · {worker}"}
             }
             if start {
                 if current.is_none() {

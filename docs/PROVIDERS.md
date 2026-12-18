@@ -1,5 +1,7 @@
 # Provider integration contract
 
+New live tests follow the [qualification policy](TESTING.md#live-qualification-budget), including the exact role, model, effort and shared counter. Capability examples and historical receipts below do not authorize a new launch.
+
 ## Two routes
 
 | Route | Local target | Linked target | First qualification |
@@ -42,9 +44,9 @@ The live checks below used Ubuntu x64 with npm `t3@0.1.16` and an isolated profi
 
 ## Planning selection
 
-The desktop offers local Codex planning on `gpt-6.2-sol` with Medium or High effort and `gpt-6.3-astra` with High effort. New drafts still start at Sol Medium. The [planning journal](adr/009-planning.md) stores the explicit pair. An answer retains that pair through restart and an authorized continuation. The projected worker remains Sol Medium. The [qualification budget](TESTING.md#live-qualification-budget) applies only to tests.
+The desktop offers local Codex planning on `gpt-6.2-sol` with Medium or High effort and `gpt-6.3-astra` or `gpt-6.1-terra` with High effort. New drafts still start at Sol Medium. The [planning journal](adr/009-planning.md) stores the explicit pair. An answer retains that pair through restart and an authorized continuation. Workers and reviewers default to Sol Medium. A [profile copy](AGENTS.md#using-project-profiles) can request Terra High. The [qualification budget](TESTING.md#live-qualification-budget) applies only to tests.
 
-For Sol High, preflight also requires JSON support for `thread configure`. On inspection the [adapter](../crates/providers/src/threads/planning.rs) checks the original project, title, thread, turn, request, provider and model. T3 0.1.16 omits effort from `thread show`. A separate `thread configure THREAD --json` with no selection flags reads the current selection. Require instance `codex`, model `gpt-6.2-sol` and exactly one `reasoningEffort` option set to `high`. Missing or contradictory data leaves the operation unresolved. This confirms T3 configuration only. Provider execution, usage, quota and billing can remain unverified. Earlier profiles retain their original inspection requirements.
+Every new project plan with a profile snapshot requires the [dedicated local policy](TESTING.md#scheduled-workers), including built-ins at zero delegation depth. A missing policy blocks a new launch while inspection of existing threads remains available. For Sol High, Terra High and custom planning profiles, preflight also requires JSON support for `thread configure`. On inspection the [adapter](../crates/providers/src/threads/planning.rs) checks the original project, title, thread, turn, request, provider and model. T3 0.1.16 omits effort from `thread show`. A separate `thread configure THREAD --json` with no selection flags reads the current selection. Require instance `codex`, the exact selected model and exactly one matching `reasoningEffort` option. Missing or contradictory data leaves the operation unresolved. This confirms T3 configuration only. Provider execution, usage, quota and billing can remain unverified. Earlier profiles retain their original inspection requirements.
 
 ## Local clarification
 
@@ -129,13 +131,7 @@ A lost project registration receipt blocks launch. The CLI has no project lookup
 
 ### Live isolation check
 
-Start a fresh local T3 server as described under [local discovery](#local-discovery). Use an isolated non-production Git repository with a committed file, staged and unstaged edits and a separate untracked file. Register the source with T3 and create a second dirty checkout. Save the original HEADs, branch names, index digests, status, diffs and file digests. Supply three absolute paths below, with an empty Axiom profile and a pre-existing worktree parent outside any Git repository.
-
-```sh
-cargo run --locked -p axiom-desktop --example isolation -- "$PROFILE" "$SOURCE" "$WORKTREE_PARENT"
-```
-
-Reopening the same profile inspects the original operation. Check that only the assigned worktree contains the new `isolation.txt`, with the physical working directory, branch and base SHA. Compare those values with Git and the local journal. Check the original snapshots again and count worktrees and T3 turns. The example uses a POSIX shell in the live worker. Native CI only runs offline tests.
+The historical isolation example now inspects an existing operation only. With the original T3 environment available, run `cargo run --locked -p axiom-desktop --example isolation -- "$PROFILE"` to check the original working directory, branch and base SHA. A fresh profile cannot start a turn. Use the [offline fixture](TESTING.md#local-feature-isolation) for regression checks.
 
 On Ubuntu x64 with T3 0.1.16, Codex CLI 0.178.0 and `gpt-6.2-sol` medium, the [engine qualification at 90f5254](https://github.com/SteoXX/Axiom/commit/90f5254469c55dcfca8a68bb669f0d8c2e2973d9) used fixture base `2f1f4efe81ac6ea64b42634dbf4473ea49ebfe14`. An earlier development build rejected an empty ancestor metadata directory before any intent. On the corrected revision, one turn produced one untracked receipt only in the assigned checkout. The command's physical path, branch and SHA matched Git. The original source and unrelated checkout had identical before and after snapshots including both index digests, staged and unstaged diffs, status and file digests. See the [issue](https://github.com/SteoXX/Axiom/issues/7) for final candidate checks. Live T3 on macOS and Windows remains untested.
 

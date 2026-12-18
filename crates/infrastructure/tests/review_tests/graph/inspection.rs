@@ -179,16 +179,35 @@ async fn writer(dir: &Path, db: &SqliteJournal, value: &'static str, success: bo
 }
 
 async fn ready(dir: &Path) -> (SqliteJournal, RunId, Run) {
-    ready_with(dir, VERSION, Overrides::default()).await
+    ready_with(dir, VERSION, Overrides::default(), None).await
 }
 
 async fn ready_with(
     dir: &Path,
     initial: &'static str,
     settings: Overrides,
+    reviewer: Option<axiom_engine::profiles::Definition>,
 ) -> (SqliteJournal, RunId, Run) {
     let (planner, project, request) = setup(dir).await;
     let db = &planner.journal;
+    if let Some(definition) = reviewer {
+        use axiom_engine::profiles::{Change as Edit, Role as AgentRole, Slot};
+        let catalog = db
+            .change_profiles(
+                project.id,
+                0,
+                Edit::Create(AgentRole::CodeReviewer, definition),
+            )
+            .await
+            .unwrap();
+        db.change_profiles(
+            project.id,
+            1,
+            Edit::Select(Slot::Reviewer, catalog.profiles.last().unwrap().id),
+        )
+        .await
+        .unwrap();
+    }
     let repo = &project.repositories[0];
     let mut registration = repo.registration.clone();
     let Target::Local(source) = &registration.target else {
@@ -515,7 +534,7 @@ async fn optional_note_survives_a_verified_repair_without_another_attempt() {
         if opted_in {
             settings.flags.insert(Flag::CosmeticFixes, true);
         }
-        let (db, run, _) = ready_with(dir.path(), "filter-v1\nspacing", settings).await;
+        let (db, run, _) = ready_with(dir.path(), "filter-v1\nspacing", settings, None).await;
         let mut reviewer = Reviewer::reporting(VERSION);
         reviewer.notes.push(Severity::Cosmetic);
         for (index, next) in ["filter-v1 first\nspacing", "filter-v1 fixed\nspacing"]
@@ -582,7 +601,7 @@ async fn after_independent_fix(
     use axiom_engine::settings::Limit;
     let mut settings = Overrides::default();
     settings.flags.insert(Flag::CosmeticFixes, true);
-    let (db, run, _) = ready_with(dir, "filter-v1\nspacing", settings).await;
+    let (db, run, _) = ready_with(dir, "filter-v1\nspacing", settings, None).await;
     let mut reviewer = Reviewer::reporting(VERSION);
     reviewer.notes.push(Severity::Cosmetic);
     reviewer.style_note = pair;

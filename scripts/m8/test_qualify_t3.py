@@ -14,7 +14,7 @@ PROJECT = str(uuid4())
 THREAD = "mcp:" + str(uuid4())
 
 
-def start(role="plan", effort="high", model="gpt-6.2-sol", provider="codex"):
+def start(role="plan", effort="medium", model="gpt-6.2-sol", provider="codex"):
     title = f"Axiom {role} {uuid4()}" + (" v1" if role == "plan" else "")
     return ["thread", "start", PROJECT, "-", "--provider", provider, "--model", model,
             "--option", f"reasoningEffort={effort}", "--title", title, "--json"]
@@ -27,8 +27,13 @@ class Gate(unittest.TestCase):
         self.root = Path(dir_.name)
         self.ledger = self.root / "turns"
         t3 = self.root / "fake t3"
-        self.env = dict(os.environ, AXIOM_M6_T3=str(t3), AXIOM_M6_LEDGER=str(self.ledger),
-                        T3CODE_HOME=str(self.root))
+        self.env = dict(os.environ, AXIOM_M8_T3=str(t3), AXIOM_M8_LEDGER=str(self.ledger),
+                        T3CODE_HOME=str(self.root), CODEX_HOME=str(self.root))
+        self.catalog = self.root / "models_cache.json"
+        self.catalog.write_text(json.dumps({"models": [
+            {"slug": model, "visibility": "list", "supported_reasoning_levels": [{"effort": effort}]}
+            for model, effort in [("gpt-6.2-sol", "medium"), ("gpt-6.1-terra", "high")]
+        ]}))
         t3.write_text("""#!/bin/sh
 set -eu
 case "$1" in
@@ -68,19 +73,21 @@ esac
 
     def test_only_exact_test_routes_reach_the_provider(self):
         valid = start()
-        for args in [start(model="gpt-6.3-astra"), start(effort="medium"), start("feature"),
+        for args in [start(model="gpt-6.3-astra"), start(effort="high"), start("feature"),
                      start("review"), start("unknown"), start(provider="api"),
                      valid + ["--option", "reasoningEffort=low"], ["thread", "send", THREAD, "-", "--json"],
                      ["thread", "configure", THREAD, "--provider", "codex", "--model", "other"]]:
             self.assertNotEqual(self.invoke(args).returncode, 0)
         self.assertFalse((self.root / "launches").read_text())
         self.assertEqual(self.invoke(valid).returncode, 0)
-        self.assertEqual(self.invoke(start("review", "medium")).returncode, 0)
-        self.assertEqual(self.invoke(start("feature", "medium")).returncode, 0)
+        self.assertEqual(self.invoke(start("review", "high", "gpt-6.1-terra")).returncode, 0)
+        self.assertEqual(self.invoke(start("feature", "high", "gpt-6.1-terra")).returncode, 0)
+        self.assertEqual(self.invoke(start("fix", "high", "gpt-6.1-terra")).returncode, 0)
         log = self.ledger.read_text()
-        self.assertIn("1 plan gpt-6.2-sol high", log)
-        self.assertIn("2 review gpt-6.2-sol medium", log)
-        self.assertIn("3 feature gpt-6.2-sol medium", log)
+        self.assertIn("4 fix gpt-6.1-terra high", log)
+        self.assertIn("1 plan gpt-6.2-sol medium", log)
+        self.assertIn("2 review gpt-6.1-terra high", log)
+        self.assertIn("3 feature gpt-6.1-terra high", log)
         self.assertNotIn("private-marker", log)
         self.assertNotIn(PROJECT, log)
 
@@ -92,7 +99,7 @@ esac
         self.assertNotEqual(self.invoke(first).returncode, 0)
         self.assertNotEqual(self.invoke(["init"]).returncode, 0)
         with ThreadPoolExecutor(8) as pool:
-            outcomes = list(pool.map(self.invoke, [start("feature", "medium") for _ in range(8)]))
+            outcomes = list(pool.map(self.invoke, [start("feature", "high", "gpt-6.1-terra") for _ in range(8)]))
         self.assertEqual(sum(r.returncode == 0 for r in outcomes), 4)
         self.assertEqual((self.root / "launches").read_text().splitlines(), ["start"] * 5)
 
@@ -107,19 +114,29 @@ esac
         self.assertNotEqual(self.invoke(start()).returncode, 0)
         self.assertFalse((self.root / "launches").read_text())
 
+    def test_missing_model_or_wrong_effort_stops_only_affected_launch(self):
+        models = json.loads(self.catalog.read_text())["models"]
+        for disabled in [[], [dict(models[1], visibility="hide")],
+                         [dict(models[1], supported_reasoning_levels=[{"effort": "low"}])]]:
+            self.catalog.write_text(json.dumps({"models": models[:1] + disabled}))
+            self.assertNotEqual(self.invoke(start("review", "high", "gpt-6.1-terra")).returncode, 0)
+        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
+        self.assertEqual(self.invoke(start()).returncode, 0)
+        self.assertEqual((self.root / "launches").read_text().splitlines(), ["start"])
+
     def test_all_required_controls_are_checked_before_each_role(self):
         for command in ["configure", "show", "list", "start"]:
             self.env["MISSING"] = command
-            for role, effort in [("plan", "high"), ("feature", "medium"), ("review", "medium")]:
-                self.assertNotEqual(self.invoke(start(role, effort)).returncode, 0)
-        self.assertEqual(self.ledger.read_text(), "axiom-m6-v1\n")
+            for role in ["plan", "feature", "review", "fix"]:
+                self.assertNotEqual(self.invoke(start() if role == "plan" else start(role, "high", "gpt-6.1-terra")).returncode, 0)
+        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
         self.assertFalse((self.root / "launches").read_text())
 
     def test_description_and_global_flags_cannot_advertise_json(self):
         self.env["WRAPPED"] = "configure"
-        for role, effort in [("plan", "high"), ("feature", "medium"), ("review", "medium")]:
-            self.assertNotEqual(self.invoke(start(role, effort)).returncode, 0)
-        self.assertEqual(self.ledger.read_text(), "axiom-m6-v1\n")
+        for role in ["plan", "feature", "review", "fix"]:
+            self.assertNotEqual(self.invoke(start() if role == "plan" else start(role, "high", "gpt-6.1-terra")).returncode, 0)
+        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
         self.assertFalse((self.root / "launches").read_text())
 
     def test_customized_profile_never_reserves_a_planning_turn(self):
@@ -133,7 +150,7 @@ esac
         settings.unlink()
         settings.symlink_to(self.root / "absent")
         self.assertNotEqual(self.invoke(start()).returncode, 0)
-        self.assertEqual(self.ledger.read_text(), "axiom-m6-v1\n")
+        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
         self.assertFalse((self.root / "launches").read_text())
         settings.unlink()
         settings.write_bytes(migration)
@@ -142,10 +159,10 @@ esac
     def test_show_requires_matching_model_and_one_configured_effort(self):
         args = ["thread", "show", THREAD, "--messages", "100", "--json"]
         report = {"thread": {"threadId": THREAD, "providerInstanceId": "codex",
-                             "title": start("feature", "medium")[-2], "model": "gpt-6.2-sol"}}
+                             "title": start("feature", "high", "gpt-6.1-terra")[-2], "model": "gpt-6.1-terra"}}
         (self.root / "show").write_text(json.dumps(report))
-        selection = {"instanceId": "codex", "model": "gpt-6.2-sol",
-                     "options": [{"id": "reasoningEffort", "value": "medium"}]}
+        selection = {"instanceId": "codex", "model": "gpt-6.1-terra",
+                     "options": [{"id": "reasoningEffort", "value": "high"}]}
         path = self.root / "selection"
         path.write_text(json.dumps(selection))
         self.assertEqual(json.loads(self.invoke(args).stdout), report)
@@ -155,12 +172,12 @@ esac
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
         for override in [{"instanceId": "other"}, {"model": "gpt-6.3-astra"}, {"options": []},
-                         {"options": [{"id": "reasoningEffort", "value": "high"}]}]:
+                         {"options": [{"id": "reasoningEffort", "value": "low"}]}]:
             path.write_text(json.dumps(selection | override))
             result = self.invoke(args)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
-        self.assertEqual(self.ledger.read_text(), "axiom-m6-v1\n")
+        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
 
 
 if __name__ == "__main__":

@@ -283,6 +283,9 @@ pub(crate) fn Controls(
     disabled: bool,
 ) -> Element {
     let l = language.pipeline();
+    use axiom_engine::profiles::Slot;
+    let worker = crate::agents::selection(language, &g, Slot::Worker);
+    let reviewer = crate::agents::selection(language, &g, Slot::Reviewer);
     let has_writer = g
         .plan()
         .is_some_and(|p| p.tasks.iter().any(|t| execution::writer(t).is_some()));
@@ -306,7 +309,7 @@ pub(crate) fn Controls(
                     let revision=view.current.as_ref().map_or(0,|r|r.revision);
                     let reviewing=driver.read().reviewing.contains(&run);
                     rsx!{
-                        review::Panel { schedule:s, view, language, discovery, disabled:disabled || !online }
+                        review::Panel { schedule:s, view, language, discovery, reviewer, worker, disabled:disabled || !online }
                         for key in [(run,sequence,revision)] {
                             publication::Panel {
                                 key:"{key:?}", run, sequence, finished, language,
@@ -325,7 +328,7 @@ pub(crate) fn Controls(
             div{class:"plan-actions pipeline-bar",
                 label{{l.resources} input{r#type:"text",id:"worker-resources",placeholder:"B=port:8101, C=port:8102",disabled,value:resources(),oninput:move|e|{consent.set(false);resources.set(e.value())}}}
                 label{class:"plan-check",input{r#type:"checkbox",id:"worker-consent",checked:consent(),disabled,onchange:move|e|consent.set(e.checked())}
-                    if has_writer {{l.consent}} else {{l.checks_consent}} }
+                    if has_writer {{l.consent}" · {worker}"} else {{l.checks_consent}} }
                 button{id:"start-schedule",class:"primary",disabled:disabled||!online||!consent(),onclick:move|_|{
                     if *consent.peek(){consent.set(false);send.call(Command::Enqueue(Box::new(g.clone()),resources()));}
                 },{l.run}}

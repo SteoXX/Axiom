@@ -55,7 +55,7 @@ impl PlanningThreads for Plan {
     async fn preflight(&self, _: &Generation) -> Result<(), ProviderError> {
         Ok(())
     }
-    async fn launch(&self, _: &Generation) -> Result<Binding, ProviderError> {
+    async fn launch(&self, _: &Generation) -> Result<Binding, axiom_engine::feature::LaunchError> {
         Ok(Binding {
             thread: ThreadId::try_from("mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28".to_owned())
                 .unwrap(),
@@ -97,7 +97,7 @@ impl PlanningThreads for Plan {
             }],
         };
         Ok((
-            self.launch(g).await?,
+            self.launch(g).await.expect("infallible fixture"),
             Response::Proposed(Proposal::Assessed {
                 rationale: "Single independent check".into(),
                 tasks: vec![task],
@@ -437,8 +437,8 @@ mod receipt {
     };
 
     impl WorkerThreads for LaunchReceipt {
-        fn for_grant(self, _: &Launch) -> Self {
-            self
+        fn for_grant(self, _: &Launch) -> Result<Self, axiom_engine::clarification::Error> {
+            Ok(self)
         }
     }
 

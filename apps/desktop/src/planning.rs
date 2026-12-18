@@ -52,7 +52,7 @@ impl Drop for Pending {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Options {
-    model: Model,
+    pub(crate) model: Model,
     grants: BTreeMap<RepositoryId, Grant>,
     impacts: BTreeSet<Impact>,
     last_run: Option<RunId>,
@@ -263,7 +263,19 @@ pub(crate) fn Generate(
         || project.repositories.iter().any(|r| {
             text.repositories.contains(&r.id) && !matches!(r.registration.target, Target::Local(_))
         });
+    let invalid_agent = settings.profiles.as_ref().is_some_and(|pins| {
+        let slot = axiom_engine::profiles::Slot::Planner;
+        pins.agents.get(&slot).is_none_or(|pin| {
+            pin.require(slot).is_err()
+                || pin
+                    .profile
+                    .definition
+                    .preferred
+                    .is_some_and(|m| m != options.model)
+        })
+    });
     let blocked = busy()
+        || invalid_agent
         || !confirmed
         || project.archived
         || invalid_target
@@ -283,6 +295,7 @@ pub(crate) fn Generate(
             select {id:"planning-model", disabled:busy(), value:match options.model {
                     Model::SolMedium=>"sol",
                     Model::SolHigh=>"sol-high",
+                    Model::TerraHigh=>"terra",
                     Model::AstraHigh=>"astra",
                 },
                 onchange:move |e| {
@@ -290,6 +303,7 @@ pub(crate) fn Generate(
                     let model=match e.value().as_str(){
                         "sol"=>Model::SolMedium,
                         "sol-high"=>Model::SolHigh,
+                        "terra"=>Model::TerraHigh,
                         "astra"=>Model::AstraHigh,
                         _=>return,
                     };
@@ -297,8 +311,12 @@ pub(crate) fn Generate(
                 },
                 option {value:"sol","{language.model(Model::SolMedium)}"}
                 option {value:"sol-high","{language.model(Model::SolHigh)}"}
+                option {value:"terra","{language.model(Model::TerraHigh)}"}
                 option {value:"astra","{language.model(Model::AstraHigh)}"}
             }
+            if invalid_agent {p {role:"alert",class:"notice",
+                {language.translated("Check the planning profile’s model and permissions in Agents.","Controlla il modello e i permessi del profilo di pianificazione in Agenti.")}
+            }}
             details {
                 summary {"{l.grants}"}
                 small {"{l.scope_hint}"}

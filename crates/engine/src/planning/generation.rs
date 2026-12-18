@@ -1,5 +1,6 @@
 use super::*;
 use crate::clarification::{Error as ProviderError, ThreadId, TurnId};
+use crate::feature::LaunchError;
 use crate::{
     decisions::{self, Context, Owner, Question, Resolution},
     implementation::CommitId,
@@ -14,6 +15,8 @@ pub enum Model {
     SolHigh,
     #[serde(rename = "local/t3@0.1.16/codex/gpt-6.3-astra/high")]
     AstraHigh,
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-6.1-terra/high")]
+    TerraHigh,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +96,33 @@ pub struct Generation {
 }
 
 impl Generation {
+    /// No pin exists for legacy snapshots. An incomplete new snapshot must
+    /// never be treated as permission to use provider defaults.
+    pub fn agent(
+        &self,
+        slot: crate::profiles::Slot,
+    ) -> Result<Option<&crate::profiles::Pin>, ProviderError> {
+        let Some(pins) = self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.settings.profiles.as_ref())
+        else {
+            return Ok(None);
+        };
+        let pin = pins.agents.get(&slot).ok_or(ProviderError::Denied)?;
+        pin.require(slot).map_err(|_| ProviderError::Denied)?;
+        if slot == crate::profiles::Slot::Planner
+            && pin
+                .profile
+                .definition
+                .preferred
+                .is_some_and(|model| model != self.model)
+        {
+            return Err(ProviderError::ModelUnavailable);
+        }
+        Ok(Some(pin))
+    }
+
     /// Correlation marker for the active turn. Reviewed edits have no turn.
     pub fn thread_title(&self) -> String {
         if self.protocol == Protocol::V3 {
@@ -146,10 +176,8 @@ pub trait Journal {
 pub trait PlanningThreads {
     fn preflight(&self, generation: &Generation)
     -> impl Future<Output = Result<(), ProviderError>>;
-    fn launch(
-        &self,
-        generation: &Generation,
-    ) -> impl Future<Output = Result<Binding, ProviderError>>;
+    fn launch(&self, generation: &Generation)
+    -> impl Future<Output = Result<Binding, LaunchError>>;
     /// Only a complete listing scoped to the original project may prove absence.
     fn launch_absent(
         &self,
@@ -208,12 +236,19 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
     }
 
     pub(super) async fn launch(&self, mut generation: Generation) -> Result<Generation, Error> {
+        generation.agent(crate::profiles::Slot::Planner)?;
         self.threads.preflight(&generation).await?;
         // Reserve the run atomically before any provider mutation. A cancelled
         // future or lost receipt leaves only inspection available.
         self.journal.append(&generation).await?;
         match self.threads.launch(&generation).await {
-            Err(ProviderError::ModelUnavailable) => {
+            Err(LaunchError::Unsent(error)) => {
+                generation.state = State::Failed;
+                generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;
+                self.journal.append(&generation).await?;
+                return Err(error.into());
+            }
+            Err(LaunchError::PossiblySent(ProviderError::ModelUnavailable)) => {
                 if !self.threads.launch_absent(&generation).await? {
                     return Err(ProviderError::Uncertain.into());
                 }
@@ -222,8 +257,9 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
                 self.journal.append(&generation).await?;
                 return Err(ProviderError::ModelUnavailable.into());
             }
-            result => {
-                generation.binding = Some(result?);
+            Err(LaunchError::PossiblySent(error)) => return Err(error.into()),
+            Ok(binding) => {
+                generation.binding = Some(binding);
                 generation.state = State::Running;
             }
         }

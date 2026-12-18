@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
-"""Opt-in Linux M7C launcher. One shared private counter for both arms."""
+"""Archived M7C counter. No live launches."""
 import fcntl
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import stat
-import subprocess
 import sys
 import time
 
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'm6'))
-import qualify_t3 as controls
-
-MODEL = controls.MODEL
-ROLES = {**controls.EFFORT, 'inventory': 'medium', 'expenses': 'medium', 'baseline-review': 'medium'}
+# Retained solely for offline validation of the historical reservation format.
+ROLES = {"plan": "high", "feature": "medium", "review": "medium",
+         "inventory": "medium", "expenses": "medium", "baseline-review": "medium"}
 MAX_TURNS = 14
 HEADER = 'AXIOM-M7C-v1\n'
 
@@ -68,38 +63,5 @@ def reserve(path, role=None, label=None):
             os.close(fd)
 
 
-def main(args):
-    path = Path(os.environ['AXIOM_M7_LEDGER'])
-    t3 = Path(os.environ['AXIOM_M7_T3'])
-    if args == ['init']:
-        return reserve(path)
-    if args[:1] == ['direct']:
-        _, role = args
-        require(role in ('inventory', 'expenses', 'baseline-review'))
-        codex = os.environ['AXIOM_M7_CODEX']
-        require(Path(codex).is_absolute())
-        require(subprocess.check_output([codex, '--version']).strip() == b'codex-cli 0.178.0')
-        require(subprocess.check_output([codex, 'login', 'status'], stderr=subprocess.STDOUT)
-                .splitlines()[-1] == b'Logged in using ChatGPT')
-        reserve(path, role, 'direct-' + role)
-        os.execv(codex, [codex, 'exec', '--ephemeral', '--ignore-user-config', '--json',
-                         '--model', MODEL, '-c', 'model_reasoning_effort="medium"',
-                         '-c', 'agents.enabled=false', '-c', 'features.multi_agent=false',
-                         '-c', 'features.multi_agent_v2=false', '--sandbox',
-                         'read-only' if role == 'baseline-review' else 'workspace-write', '-'])
-    if args == ['preflight']:
-        return controls.worker(t3)
-    # Reuse M6's exact allowlist, T3 receipt and read-only effort checks.
-    # Route all charges into the M7C file. Never open the prior milestone's ledger.
-    os.environ['AXIOM_M6_LEDGER'] = str(path)
-    os.environ['AXIOM_M6_T3'] = str(t3)
-    controls.ledger = lambda p, title: reserve(path, controls.route(title), title)
-    controls.main(args)
-
-
 if __name__ == '__main__':
-    os.environ.pop('OPENAI_API_KEY', None)
-    try:
-        main(sys.argv[1:])
-    except (OSError, KeyError, ValueError, TypeError, RecursionError):
-        sys.exit('M7C refused. Reconcile any reserved start before proceeding.')
+    sys.exit('M7C is closed. Use the current qualification procedure in docs/TESTING.md.')

@@ -7,7 +7,17 @@ use axiom_engine::{
     scheduler::{self, Provider},
 };
 
+fn selected(job: &Job) -> Result<Profile, Error> {
+    let Some(pin) = &job.agent else {
+        return Ok(Profile::LocalCodex);
+    };
+    pin.require(axiom_engine::profiles::Slot::Reviewer)
+        .map_err(|_| Error::Denied)?;
+    pin.route().map_err(|_| Error::ModelUnavailable)
+}
+
 fn prompt(job: &Job) -> Result<String, Error> {
+    selected(job)?;
     let text = job.prompt().map_err(|_| Error::InvalidInput)?;
     if text.len() > cli::MAX_REVIEW_INPUT {
         return Err(Error::InvalidInput);
@@ -46,7 +56,7 @@ fn observe(
     thread: ThreadId,
     expected: Option<&Binding>,
 ) -> Result<(Binding, ReviewResult), Error> {
-    let turn = report.check(job.project, thread, &job.title())?;
+    let turn = report.check(job.project, thread, &job.title(), selected(job)?)?;
     let binding = Binding { thread, turn };
     let mut users = report.messages.iter().filter(|m| m.role == "user");
     let user = users.next().ok_or(Error::Uncertain)?;
@@ -84,8 +94,8 @@ fn observe(
 }
 
 impl ReviewThreads for LocalCli {
-    fn review_route(&self) -> Option<Profile> {
-        Some(Profile::LocalCodex)
+    fn review_route(&self, job: &Job) -> Option<Profile> {
+        selected(job).ok()
     }
 
     async fn preflight(&self, job: &Job) -> Result<Provider, Error> {
@@ -121,13 +131,17 @@ impl ReviewThreads for LocalCli {
         if current.instance != provider.instance || current.capacity != provider.capacity {
             return Err(LaunchError::Unsent(Error::ProjectAmbiguous));
         }
+        let (model, effort) = super::route(selected(job).map_err(LaunchError::Unsent)?);
         let (thread, turn) = self
             .start_turn_tracked(
                 job.project,
                 &title,
                 cli::Input::Review(&text),
-                Profile::MODEL,
-                "reasoningEffort=medium",
+                model,
+                &format!("reasoningEffort={effort}"),
+                job.agent
+                    .as_ref()
+                    .map_or(30, |p| p.profile.definition.timeout_secs),
             )
             .await?;
         if history.iter().any(|entry| entry.thread_id == thread) {
@@ -158,8 +172,8 @@ impl ReviewThreads for LocalCli {
         let reply = cli::inspect_plan(&self.0, &id).await;
         let report = Self::decode_reply(&["thread", "show", &id, "--json"], reply).await?;
         let result = observe(report, job, thread, binding)?;
-        self.check_selection(thread, Profile::MODEL, "medium")
-            .await?;
+        let (model, effort) = super::route(selected(job)?);
+        self.check_selection(thread, model, effort).await?;
         Ok(result)
     }
 }
@@ -204,6 +218,41 @@ mod tests {
             .to_string()
         );
         (job, report, binding)
+    }
+
+    #[test]
+    fn reviewer_uses_the_pinned_route_and_instructions_without_sending_the_catalog() {
+        use axiom_engine::{
+            planning::Model,
+            profiles::{Catalog, Slot},
+        };
+        let (mut job, mut report, binding) = fixture();
+        let mut pin = Catalog::default().pins().agents[&Slot::Reviewer].clone();
+        pin.profile.definition.preferred = Some(Model::TerraHigh);
+        pin.profile.definition.instructions = "Check regression assertions".into();
+        pin.profile.definition.name = "PRIVATE-NAME".into();
+        job.agent = Some(Box::new(pin));
+        let text = prompt(&job).unwrap();
+        assert!(text.contains("Check regression assertions"));
+        assert!(!text.contains("PRIVATE-NAME"));
+        assert_eq!(selected(&job), Ok(Profile::TerraHigh));
+        report["messages"][0]["text"] = json!(text);
+        let check = |value: &Value| {
+            observe(
+                serde_json::from_value(value.clone()).unwrap(),
+                &job,
+                binding.thread,
+                Some(&binding),
+            )
+        };
+        assert_eq!(check(&report), Err(Error::Stale));
+        report["thread"]["model"] = json!("gpt-6.1-terra");
+        assert!(matches!(
+            check(&report),
+            Ok((_, ReviewResult::Completed(_)))
+        ));
+        job.agent.as_mut().unwrap().profile.definition.tools.clear();
+        assert_eq!(prompt(&job), Err(Error::Denied));
     }
 
     #[test]
@@ -338,7 +387,7 @@ esac
         selection("medium");
         let pool = cli.preflight(&job).await.unwrap();
         assert_eq!(
-            json!(cli.review_route()),
+            json!(cli.review_route(&job)),
             "local/t3@0.1.16/codex/gpt-6.2-sol/medium"
         );
         for changed in [

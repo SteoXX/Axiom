@@ -162,3 +162,43 @@ async fn only_proven_unsent_review_can_be_explicitly_requested_again_on_the_same
     assert_eq!(reviewer.starts.get(), 1);
     assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
 }
+
+#[tokio::test]
+async fn reviewer_budget_counts_a_lost_receipt_across_repair_and_catalog_reset() {
+    use axiom_engine::profiles::{Change as AgentChange, Role as AgentRole};
+    let dir = tempfile::tempdir().unwrap();
+    let mut definition = AgentRole::CodeReviewer.definition();
+    definition.instructions = "Check boundary cases".into();
+    definition.budget = 1;
+    let (db, run, _) =
+        ready_with(dir.path(), VERSION, Overrides::default(), Some(definition)).await;
+    let mut reviewer = Reviewer::reporting(VERSION);
+    reviewer.lost = true;
+    assert_eq!(
+        db.start_review(run, &reviewer).await,
+        Err(feature::Error::Provider(ProviderError::Timeout))
+    );
+    let pending = db.review(run).await.unwrap().unwrap();
+    let project = pending.candidate().input.project;
+    let id = pending.job.agent.as_ref().unwrap().profile.id;
+    db.change_profiles(project, 2, AgentChange::Reset(id))
+        .await
+        .unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let review = db.inspect_review(run, &reviewer).await.unwrap();
+    assert!(
+        review
+            .job
+            .prompt()
+            .unwrap()
+            .contains("Check boundary cases")
+    );
+    db.repair_review(run, review.revision).await.unwrap();
+    writer(dir.path(), &db, "filter-v1 repaired", true).await;
+    assert_eq!(
+        db.start_review(run, &reviewer).await,
+        Err(feature::Error::Provider(ProviderError::Limit))
+    );
+    assert_eq!(reviewer.starts.get(), 1);
+}

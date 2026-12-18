@@ -15,9 +15,9 @@ Start from the issue criteria, [quality policy](../../../docs/QUALITY.md) and [t
 
 ## Live model budget
 
-Developing Axiom may use GPT-6.3 Astra High or Extra High. From M6 onward, live Axiom qualification including T3 requires GPT-6.2 Sol High for planning and GPT-6.2 Sol Medium for implementation, fixes and independent review. Do not change ordinary preferences or historical records. Stop on an unsupported route or mismatched selection. No fallback to Astra, a paid API or another effort.
+For every new live qualification that launches agents through Axiom, including T3 Code, require GPT-6.2 Sol Medium (`gpt-6.2-sol`, `medium`) for planning and GPT-6.1 Terra High (`gpt-6.1-terra`, `high`) for implementation, review, fixes and every other role. Verify the exact pair in the available catalog without probe turns. Stop only the affected check on a mismatch, unsupported route or uncertain billing. Never substitute a model, effort or paid API. Keep product preferences, development agents and historical evidence independent of this test policy. Do not compare with direct Codex unless essential to diagnose a specific problem. Explain the need before starting.
 
-For M6 use [one shared ledger](../../../docs/TESTING.md#live-qualification-budget) and at most five live AI turns in total. Count every start including continuations and uncertain launches. Reuse the required integrated scenario. No benchmark or extra turns. Use offline fixtures for CI, fault injection, retries and stress. Report requested and observed model and effort, session and turn counts, missing provider attestations and unknown usage explicitly.
+M8 has at most five live AI turns total across all issues, retries, restarts and revisions. Use deterministic fixtures, mocks and replay first. Skip unnecessary turns and previously verified scenarios. Count continuations and uncertain starts. Record roles, requested and observed models, reasoning and available usage with units. Mark missing data unknown. Follow the [shared ledger procedure](../../../docs/TESTING.md#live-qualification-budget).
 
 ## Handoff
 

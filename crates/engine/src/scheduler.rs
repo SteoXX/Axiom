@@ -731,6 +731,7 @@ impl Schedule {
         t: &ScheduledTask,
         task: &Task,
         a: &Admission<'_>,
+        spent: u64,
     ) -> Option<Blocked> {
         use Blocked::*;
         if self.state != State::Running {
@@ -772,6 +773,32 @@ impl Schedule {
         {
             return Some(Depth);
         }
+        if let Some(scope) = crate::execution::writer(task) {
+            use crate::profiles::{Error as ProfileError, Grant, Slot};
+            let pin = match g.agent(Slot::Worker) {
+                Err(_) => return Some(Permission),
+                Ok(pin) => pin,
+            };
+            if let Some(pin) = pin {
+                if let Delegation::Managed { descendants, depth } = t.requirements.delegation {
+                    match Grant::reserve_tree(
+                        pin,
+                        &scope.write,
+                        a.budget.depth,
+                        spent,
+                        descendants,
+                        depth,
+                    ) {
+                        Err(ProfileError::Depth) => return Some(Depth),
+                        Err(ProfileError::Budget) => return Some(Attempts),
+                        Err(_) => return Some(Permission),
+                        Ok(()) => {}
+                    }
+                } else if spent >= u64::from(pin.profile.definition.budget) {
+                    return Some(Attempts);
+                }
+            }
+        }
         if t.retry_exhausted(a.budget.attempts) {
             return Some(Attempts);
         }
@@ -798,13 +825,22 @@ impl Schedule {
         {
             return Err(Error::Storage);
         }
+        // Each writer reservation spends the pinned slot budget, including
+        // corrections and retries. Pure local checks consume no model turns.
+        let spent = self
+            .tasks
+            .iter()
+            .zip(tasks)
+            .filter(|(_, task)| crate::execution::writer(task).is_some())
+            .map(|(entry, _)| u64::from(entry.attempts) * u64::from(entry.requirements.slots()))
+            .sum();
         for (i, task) in tasks.iter().enumerate() {
             let t = &self.tasks[i];
             if task.id != t.id {
                 return Err(Error::Storage);
             }
             if matches!(t.state, TaskState::Queued(_)) {
-                self.tasks[i].state = TaskState::Queued(self.blocked(g, t, task, admission));
+                self.tasks[i].state = TaskState::Queued(self.blocked(g, t, task, admission, spent));
             } else if let TaskState::Active(mut lease) = t.state {
                 lease.invalid_scope = self.scope_status(g, task) == ScopeStatus::Invalid;
                 self.tasks[i].state = TaskState::Active(lease);

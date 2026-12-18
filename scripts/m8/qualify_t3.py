@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux-only AXIOM_T3_PATH for the authorized M6 test. Never a production route."""
+"""Linux-only AXIOM_T3_PATH for the authorized M8 test. Never a production route."""
 import fcntl
 import hashlib
 import json
@@ -10,20 +10,21 @@ import stat
 import subprocess
 import sys
 
-MODEL = "gpt-6.2-sol"
-EFFORT = {"plan": "high", "feature": "medium", "review": "medium"}
+PLANNING = ("gpt-6.2-sol", "medium")
+WORK = ("gpt-6.1-terra", "high")
+ROUTES = {"plan": PLANNING, "feature": WORK, "review": WORK, "fix": WORK}
 LIMIT = 5
-HEADER = "axiom-m6-v1\n"
+HEADER = "axiom-m8-v1\n"
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 
 
 def require(ok):
     if not ok:
-        sys.exit("M6 qualification refused. Check route, worker profile and turn ledger.")
+        sys.exit("M8 qualification refused. Check route, worker profile and turn ledger.")
 
 
 def route(title):
-    match = re.fullmatch(rf"Axiom (plan|feature|review) {UUID}( v[1-9][0-9]*)?", title)
+    match = re.fullmatch(rf"Axiom (plan|feature|review|fix) {UUID}( v[1-9][0-9]*)?", title)
     require(match and (not match[2] or match[1] == "plan"))
     return match[1]
 
@@ -48,13 +49,15 @@ def ledger(path, *, init=False, title=None):
             require(len(data) <= 1024 and data.startswith(HEADER) and data.endswith("\n"))
             seen = set()
             for index, row in enumerate(data.splitlines()[1:], 1):
-                match = re.fullmatch(rf"{index} (plan|feature|review) {re.escape(MODEL)} (high|medium) ([0-9a-f]{{64}})", row)
-                require(match and EFFORT[match[1]] == match[2] and match[3] not in seen)
-                seen.add(match[3])
+                number, role, model, effort, key = row.split(" ")
+                require(number == str(index) and ROUTES.get(role) == (model, effort)
+                        and re.fullmatch("[0-9a-f]{64}", key) and key not in seen)
+                seen.add(key)
             key = hashlib.sha256(title.encode()).hexdigest()
             require(len(seen) < LIMIT and key not in seen)
             role = route(title)
-            file.write(f"{len(seen) + 1} {role} {MODEL} {EFFORT[role]} {key}\n")
+            model, effort = ROUTES[role]
+            file.write(f"{len(seen) + 1} {role} {model} {effort} {key}\n")
         file.flush()
         os.fsync(file.fileno())
     if init:
@@ -96,11 +99,25 @@ def unique_object(pairs):
     return result
 
 
+def supported(model, effort):
+    # Read the active Codex catalogue. Never start a turn to probe support.
+    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    catalogue = home / "models_cache.json"
+    require(home.is_absolute() and catalogue.is_file() and catalogue.stat().st_size <= 8_388_608)
+    items = json.loads(catalogue.read_bytes(), object_pairs_hook=unique_object)["models"]
+    matches = [item for item in items if item["slug"] == model]
+    require(len(matches) == 1 and matches[0]["visibility"] == "list"
+            and any(level["effort"] == effort for level in matches[0]["supported_reasoning_levels"]))
+
+
 def selection(t3, thread):
     data = read(t3, ["thread", "configure", thread, "--json"])
     selected = json.loads(data, object_pairs_hook=unique_object)
-    require(selected["instanceId"] == "codex" and selected["model"] == MODEL)
-    return data, [o["value"] for o in selected["options"] if o["id"] == "reasoningEffort"]
+    efforts = [o["value"] for o in selected["options"] if o["id"] == "reasoningEffort"]
+    require(selected["instanceId"] == "codex" and len(efforts) == 1)
+    pair = selected["model"], efforts[0]
+    require(pair in ROUTES.values())
+    return data, pair
 
 
 def worker(t3):
@@ -135,28 +152,32 @@ def worker(t3):
 def show(t3, args):
     data = read(t3, args, 512 * 1024)
     thread = json.loads(data, object_pairs_hook=unique_object)["thread"]
+    expected = ROUTES[route(thread["title"])]
     require(thread["threadId"] == args[2] and thread["providerInstanceId"] == "codex"
-            and thread["model"] == MODEL)
-    effort = EFFORT[route(thread["title"])]
+            and thread["model"] == expected[0])
     # No model flags. This reads the selection without changing the thread.
-    _, efforts = selection(t3, args[2])
-    require(efforts == [effort])
+    _, pair = selection(t3, args[2])
+    require(pair == expected)
     sys.stdout.buffer.write(data)
 
 
 def main(args):
-    path = Path(os.environ["AXIOM_M6_LEDGER"])
+    os.environ.pop("OPENAI_API_KEY", None)
+    if len(args) == 2 and args[0] == "catalog":
+        return supported(*ROUTES[args[1]])
+    path = Path(os.environ["AXIOM_M8_LEDGER"])
     if args == ["init"]:
         ledger(path, init=True)
         return
-    t3 = Path(os.environ["AXIOM_M6_T3"])
+    t3 = Path(os.environ["AXIOM_M8_T3"])
     require(t3.is_absolute() and t3.is_file() and not t3.samefile(__file__))
     match args:
         case ["thread", "start", project, "-", "--provider", "codex", "--model", model, \
               "--option", option, "--title", title, "--json"]:
-            effort = EFFORT[route(title)]
+            expected, effort = ROUTES[route(title)]
             require(re.fullmatch(UUID, project) and int(project.replace("-", ""), 16) != 0
-                    and model == MODEL and option == f"reasoningEffort={effort}")
+                    and model == expected and option == f"reasoningEffort={effort}")
+            supported(model, effort)
             worker(t3)
             ledger(path, title=title)
         case ["thread", "show", thread, "--messages", "100", "--json"] | ["thread", "show", thread, "--json"]:
@@ -164,8 +185,7 @@ def main(args):
             return show(t3, args)
         case ["thread", "configure", thread, "--json"]:
             require(re.fullmatch(rf"(mcp:)?{UUID}", thread))
-            data, efforts = selection(t3, thread)
-            require(len(efforts) == 1 and efforts[0] in EFFORT.values())
+            data, _ = selection(t3, thread)
             return sys.stdout.buffer.write(data)
         case ["thread", "list", "--project", project, "--json"]:
             require(re.fullmatch(rf"(\./)?{UUID}", project))
@@ -186,4 +206,4 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1:])
     except (OSError, KeyError, ValueError, TypeError, RecursionError):
-        sys.exit("M6 qualification unavailable. Check the original operation before continuing.")
+        sys.exit("M8 qualification unavailable. Check the original operation before continuing.")

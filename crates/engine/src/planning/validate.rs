@@ -30,7 +30,7 @@ fn unique<T: Ord>(items: &[T]) -> bool {
 
 // A scope is a portable repository-relative prefix, never a host path or
 // glob. At execution time a worker still needs real checkout containment.
-fn area(path: &str) -> bool {
+pub(crate) fn area(path: &str) -> bool {
     path == "."
         || (valid_input(path)
             && path.split('/').all(|part| {

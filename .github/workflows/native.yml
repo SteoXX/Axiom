@@ -20,7 +20,9 @@ jobs:
             platform: linux/x86_64
           - name: Windows x64
             runner: windows-2025
-            timeout_minutes: 60
+            # Full worktree and recovery tests can exceed an hour on hosted
+            # Windows. Keep per-command and desktop smoke deadlines intact.
+            timeout_minutes: 90
             platform: windows/x86_64
           - name: macOS arm64
             runner: macos-15
@@ -47,9 +49,11 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test the offline M6 qualification gate
+      - name: Test the offline M8 qualification gate
         if: runner.os == 'Linux'
-        run: python3 -B scripts/m6/test_qualify_t3.py
+        run: python3 -B scripts/m8/test_qualify_t3.py
+      - name: Verify the scheduled qualification profiles
+        run: cargo test --locked -p axiom-infrastructure --example schedule
       - name: Test workspace
         run: cargo test --workspace --locked
       - name: Build workspace

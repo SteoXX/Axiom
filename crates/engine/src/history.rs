@@ -99,6 +99,7 @@ pub enum Origin {
 }
 
 pub struct Event {
+    pub pin_profiles: bool,
     pub request: Request,
     pub run: RunId,
     pub revision: i64,
@@ -111,6 +112,7 @@ impl Event {
     pub fn clarification(run: &clarification::Run) -> Result<Self, Error> {
         use clarification::Phase::*;
         Ok(Self {
+            pin_profiles: false,
             request: Request {
                 id: run.id.try_into().map_err(|_| Error::Storage)?,
                 workflow: Workflow::Clarification,
@@ -154,6 +156,7 @@ impl Event {
             Status::Finished
         };
         Ok(Self {
+            pin_profiles: false,
             request: Request {
                 id: run.id.try_into().map_err(|_| Error::Storage)?,
                 workflow: Workflow::Implementation,
@@ -173,6 +176,7 @@ impl Event {
     pub fn planning(plan: &planning::Generation) -> Self {
         use planning::State::*;
         Self {
+            pin_profiles: plan.workspace.is_some(),
             request: Request {
                 id: plan.input.request,
                 workflow: Workflow::Planning,

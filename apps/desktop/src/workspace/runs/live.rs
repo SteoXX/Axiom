@@ -262,6 +262,7 @@ fn Execution(
                     focus.write().select_task(run,counterpart.clone());
                     navigate.call(other);
                 },"{language.view(other)} →"}
+                crate::agents::Recorded {key:"{run}",run,language,planning:Some(generation.model)}
                 for selected in [task] {Facts {key:"{run}-{selected.id}-{operation:?}",language,details,task:selected.clone(),view:controls.clone(),scheduled:schedule.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
             }
         }
@@ -365,7 +366,14 @@ fn Facts(
             dt {"{l.agent}"} dd {"{language.graph_role(task.role)}"}
             dt {"{l.machine}"} dd {"{machine}"}
             dt {"{l.provider}"} dd {"{provider}"}
-            if writer {dt {"{l.profile}"} dd {"{language.model(axiom_engine::planning::Model::SolMedium)}"}}
+            if writer {dt {"{l.profile}"} dd {
+                if let Some(worker)=worker {
+                    {language.model(match worker.profile {
+                        axiom_engine::clarification::Profile::LocalCodex=>axiom_engine::planning::Model::SolMedium,
+                        axiom_engine::clarification::Profile::TerraHigh=>axiom_engine::planning::Model::TerraHigh,
+                    })}
+                }else{"{unknown}"}
+            }}
             else if !scheduled {dt {"{l.model}"} dd {"{unknown}"} dt {"{l.effort}"} dd {"{unknown}"}}
             dt {"{l.usage}"} dd {"{unknown}"}
             dt {"{l.cost}"} dd {"{unknown}"}

@@ -19,4 +19,4 @@ Read [repository instructions](../../../AGENTS.md), the selected issue and [arch
 
 Bootstrap only when the issue requests it. Pin a working Rust toolchain compatible with edition 2024 and commit the application lockfile. Prefer standard Rust data types, actionable errors at boundaries and focused dependencies. Explain any platform-specific behavior.
 
-Run the narrow test first, then the [workspace checks](../../../docs/TESTING.md). Use native CI for other systems. Summarize changed behavior, files, tests, untested targets and any unresolved operation. Never describe a mocked session as live validation.
+Run the narrow test first, then the [workspace checks](../../../docs/TESTING.md). Use native CI for other systems. Test agent choices offline. Keep [live qualification routes and limits](../../../docs/TESTING.md#live-qualification-budget) out of ordinary user defaults. Summarize changed behavior, files, tests, untested targets and any unresolved operation. Never describe a mocked session as live validation.

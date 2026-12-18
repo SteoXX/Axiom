@@ -2,6 +2,10 @@
 
 **Primary outcome** · active human minutes for a correct result, including setup attributed to the task, prompts, approvals, debugging, review and manual repair. Measure elapsed time and provider cost separately. The [M2 Fieldwork pilot](benchmarks/m2/results.md) records one restricted pair. Both candidates passed. Active human time remains unknown.
 
+## Scope of paired trials
+
+Ordinary qualification uses the [current live test policy](TESTING.md#live-qualification-budget). Direct Codex is reserved for a specific diagnostic need explained in advance. Previous paired studies remain historical evidence. The research design below grants no permission to launch agents or repeat those studies.
+
 ## Paired design
 
 At M2 collect one pilot pair. At M7 run a multi-module feature and a second independent project with an interruption. At M12 pre-register at least 30 real Axiom trials, each paired with a direct-harness baseline. A starting allocation is 12 scoped features, 6 reported bugs, 4 functional regression searches, 4 new small applications and 4 recovery or integration scenarios.

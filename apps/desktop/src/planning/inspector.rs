@@ -36,6 +36,7 @@ pub(super) fn Inspector(
     };
     let id = task.id.clone();
     let original = task.clone();
+    let worker = crate::agents::selection(language, &g, axiom_engine::profiles::Slot::Worker);
     rsx! {
         div {class:"workspace-block plan-inspector","data-inspect":"{task.id}",
             div {
@@ -53,7 +54,7 @@ pub(super) fn Inspector(
                     strong {"{crate::pipeline::label(language,t.state)}"}
                     if axiom_engine::execution::writer(&task).is_some() {
                         p {"{language.workspace().local} · T3 Code · Codex"}
-                        p {"{language.model(Model::SolMedium)}"}
+                        p {"{worker}"}
                     } else {
                         p {{language.pipeline().local_suite}}
                     }
@@ -118,7 +119,7 @@ pub(super) fn Inspector(
                         p {{language.pipeline().local_suite}}
                     } else if axiom_engine::execution::writer(&task).is_some(){
                         p {"{language.workspace().local} · T3 Code · Codex"}
-                        p {"{language.model(Model::SolMedium)}"}
+                        p {"{worker}"}
                         small {"{l.billing}"}
                     } else {
                         small {{language.pipeline().adapter}}

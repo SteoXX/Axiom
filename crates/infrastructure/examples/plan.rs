@@ -1,4 +1,7 @@
 //! Explicit live qualification only. The output belongs to the private profile.
+#[path = "planning/gate.rs"]
+mod gate;
+
 use axiom_engine::{
     clarification::ProjectId,
     planning::{Input, Journal, Model, Planner, State},
@@ -12,15 +15,15 @@ async fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [profile, project, path, action, model] = args.as_slice() else {
         return Err(
-            "Usage: plan ABSOLUTE_PROFILE T3_PROJECT_UUID INPUT_JSON start|inspect|read sol-high (inspect/read also accept sol or astra)"
+            "Usage: plan ABSOLUTE_PROFILE T3_PROJECT_UUID INPUT_JSON start|inspect|read sol (inspect/read also accept sol-high or astra)"
                 .into(),
         );
     };
     let project = ProjectId::parse(project).map_err(|_| "invalid T3 project")?;
     let model = match model.as_str() {
-        "sol-high" => Model::SolHigh,
-        _ if action == "start" => return Err("live planning requires sol-high".into()),
         "sol" => Model::SolMedium,
+        _ if action == "start" => return Err("live planning requires sol medium".into()),
+        "sol-high" => Model::SolHigh,
         "astra" => Model::AstraHigh,
         _ => return Err("select sol-high, sol or astra".into()),
     };
@@ -38,6 +41,7 @@ async fn main() -> Result<(), String> {
         .map_err(|e| format!("{e:?}"))?;
     let result = match (action.as_str(), stored) {
         ("start", None) => {
+            gate::require()?;
             let planner = Planner {
                 journal,
                 threads: local().await?,

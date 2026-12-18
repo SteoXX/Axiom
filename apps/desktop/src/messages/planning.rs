@@ -121,6 +121,7 @@ impl Language {
         match model {
             Model::SolMedium => self.translated("gpt-6.2-sol · Medium", "gpt-6.2-sol · Medio"),
             Model::SolHigh => self.translated("gpt-6.2-sol · High", "gpt-6.2-sol · Alto"),
+            Model::TerraHigh => self.translated("gpt-6.1-terra · High", "gpt-6.1-terra · Alto"),
             Model::AstraHigh => self.translated("gpt-6.3-astra · High", "gpt-6.3-astra · Alto"),
         }
     }

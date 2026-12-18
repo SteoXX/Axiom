@@ -31,22 +31,25 @@ Use Nextest for parallel suites once installed and retain doctest coverage separ
 
 ## Live qualification budget
 
-Development of Axiom may use GPT-6.3 Astra High or Extra High. From M6 onward, authorized live Axiom tests including T3 require GPT-6.2 Sol High for planning and GPT-6.2 Sol Medium for implementation, fixes and independent review. This policy leaves ordinary desktop preferences and historical evidence unchanged. Stop on an unavailable model, unsupported selection, uncertain billing route or mismatched identity. No substitute effort, Astra or paid API.
+For every new live qualification that launches agents through Axiom, including T3 Code, require GPT-6.2 Sol Medium (`gpt-6.2-sol`, `medium`) for planning and GPT-6.1 Terra High (`gpt-6.1-terra`, `high`) for implementation, review, fixes and every other role. Verify the exact pair in the available catalog without probe turns. Stop only the affected check on a mismatch, unsupported route or uncertain billing. Never substitute a model, effort or paid API. Keep product preferences, development agents and historical evidence independent of this test policy. Do not compare with direct Codex unless essential to diagnose a specific problem. Explain the need before starting.
 
-**Five live AI turns maximum across all of M6.** Reuse the required integrated scenario. No benchmark, extra model probes or separate live trials for individual issues. The procedures below describe available checks, never authorization for additional turns. Use deterministic fixtures for CI, retries, faults and stress. On Linux run `python3 -B scripts/m6/test_qualify_t3.py` for the [offline gate checks](../scripts/m6/test_qualify_t3.py).
+M8 has at most five live AI turns total across all issues, retries, restarts and revisions. Use deterministic fixtures, mocks and replay first. Skip unnecessary turns and previously verified scenarios. Count continuations and uncertain starts. Record roles, requested and observed models, reasoning and available usage with units. Mark missing data unknown.
 
-For M6 use one trusted Linux [worker server](#scheduled-workers), the authorized ChatGPT account and a private directory outside the checkouts for the entire milestone. Confirm model and effort availability in T3 before starting. Set `PRIVATE` to that directory (mode 0700). From the repository root, configure every Axiom client and harness with the same environment and ledger.
+On Linux run `python3 -B scripts/m8/test_qualify_t3.py` for the [offline gate checks](../scripts/m8/test_qualify_t3.py). The [launcher](../scripts/m8/qualify_t3.py) accepts only known T3 operations. It checks the active Codex model catalog and dedicated local server receipt before each launch. A catalog entry confirms advertised support only. Inspect the actual thread and read-only configuration to attest the selected model and reasoning. Confirm the subscription account separately. Never run direct Codex as a routine baseline.
+
+For any necessary M8 turn use one trusted Linux [worker server](#scheduled-workers), the authorized ChatGPT account and a private directory outside the checkouts for the entire milestone. Set `PRIVATE` to that directory (mode 0700). Configure all engines and clients before startup. Check just the needed role with `catalog` (`plan`, `feature`, `review` or `fix`). No probe turn is needed.
 
 ```sh
-export AXIOM_M6_T3="$(command -v t3)"
-export AXIOM_T3_PATH="$PWD/scripts/m6/qualify_t3.py"
-export AXIOM_M6_LEDGER="$PRIVATE/m6.turns"
-"$AXIOM_T3_PATH" init  # Once only, before the first M6 turn
+export AXIOM_M8_T3="$(command -v t3)"
+export AXIOM_T3_PATH="$PWD/scripts/m8/qualify_t3.py"
+export AXIOM_M8_LEDGER="$PRIVATE/m8.turns"
+"$AXIOM_T3_PATH" catalog plan
+"$AXIOM_T3_PATH" init  # Once only, before the first M8 turn
 ```
 
-The [test launcher](../scripts/m6/qualify_t3.py) accepts only the expected local T3 controls. Before each launch it checks the worker receipt and reserves one turn under a file lock. A continuation, fix or repeat review consumes another turn. Uncertain starts still count. Never recreate, replace or reset the ledger. Read-only inspection is free. Reconcile a lost acknowledgement against the original thread. The launcher blocks duplicate titles, unsupported routes and starts beyond five. Do not bypass it with manual sends or unguarded clients.
+Set the test project's worker and reviewer copies to Terra High before requesting the plan. Use Sol Medium for planning. Choose no fallback. The launcher checks the exact arguments and reserves a turn under a file lock before exec. Scheduled repairs share the feature transport. Use the recorded task type to report fixes separately. Never recreate, replace or reset the ledger. Read-only inspection is free. Reconcile a lost acknowledgement against the original thread. Duplicate titles, unrecognized operations, manual sends and starts beyond five are refused. Never bypass the gate. If an earlier procedure below cannot satisfy this policy, use its offline fixtures only.
 
-Report the tested SHA, versions, role, requested and [observed selection](PROVIDERS.md#planning-selection), session and turn counts, reservations without a confirmed result and any unverified provider metadata. Report unavailable usage as unknown. Do not publish the private ledger or conversations.
+Report the tested SHA, versions, session and turn counts, reservations without a confirmed result and any unverified provider metadata. Do not publish the private ledger or conversations.
 
 ## Native CI
 
@@ -98,7 +101,7 @@ The native smoke test also checks that a missing launcher leaves the linked view
 
 ## Local feature isolation
 
-Run `cargo test --locked -p axiom-infrastructure --test feature` with Git on PATH. The [fixture](../crates/infrastructure/tests/feature.rs) creates disposable repositories and SQLite databases, then substitutes a synthetic T3 provider. It compares staged index bytes, tracked and untracked files and HEAD in two dirty checkouts, exercises duplicate requests, collisions and a moving base, and simulates lost receipts. Cancellation, ignored files and replacement of a registered worktree must leave user work intact. Run the [live T3 check](PROVIDERS.md#live-isolation-check) separately.
+Run `cargo test --locked -p axiom-infrastructure --test feature` with Git on PATH. The [fixture](../crates/infrastructure/tests/feature.rs) creates disposable repositories and SQLite databases, then substitutes a synthetic T3 provider. It compares staged index bytes, tracked and untracked files and HEAD in two dirty checkouts, exercises duplicate requests, collisions and a moving base, and simulates lost receipts. Cancellation, ignored files and replacement of a registered worktree must leave user work intact. Only [inspection of previous T3 isolation evidence](PROVIDERS.md#live-isolation-check) remains available.
 
 ## Deterministic suite
 
@@ -143,7 +146,7 @@ Run `cargo test --locked -p axiom-engine --test planning`, `cargo test --locked 
 
 The Linux offline smoke checks the Sol Medium default, Sol High selection and isolation across project drafts. With the UI from `ec07178504b0374f67051cd37f731300882e78be` and the synthetic smoke fixture paused for capture, Space opened the picker and Escape retained Sol High in [English](images/planning-sol-high-en.png) and [Italian](images/planning-sol-high-it.png). Verify grants and launch consent separately with an eligible local project.
 
-For the single [authorized M6 scenario](#live-qualification-budget), use [Canvas or the schedule example](#scheduled-workers) to make an executable plan. The standalone example below produces a non-executable proposal. Do not start it during M6 qualification.
+Use [Canvas](#scheduled-workers) to make an executable plan under the [live policy](#live-qualification-budget). The standalone example below produces a non-executable proposal.
 
 ### Standalone planning reference
 
@@ -152,12 +155,12 @@ For a separately authorized standalone test, follow the [T3 setup and billing gu
 ```sh
 cargo build --locked -p axiom-infrastructure --example plan
 sample=crates/infrastructure/examples/planning/simple.json
-target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" start sol-high
-target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" inspect sol-high
-target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" read sol-high
+target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" start sol
+target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" inspect sol
+target/debug/examples/plan "$PROFILE" "$T3_PROJECT" "$sample" read sol
 ```
 
-New qualification launches require `sol-high`. The example accepts `sol` (Sol Medium) and `astra` (Astra High) only to inspect or read matching older sessions. There is no fallback. Repeat only `inspect` while running. The `read` command works offline. On `NativePending`, inspect the original thread in T3. After a lost receipt keep the same profile, sample, model and project. A duplicate start must fail. An absent or ambiguous thread requires reconciliation.
+New qualification launches require `sol` (Sol Medium). The example accepts `sol-high` (Sol High) and `astra` (Astra High) only to inspect or read matching older sessions. There is no fallback. Repeat only `inspect` while running. The `read` command works offline. On `NativePending`, inspect the original thread in T3. After a lost receipt keep the same profile, sample, model and project. A duplicate start must fail. An absent or ambiguous thread requires reconciliation.
 
 Expect one task for [simple](../crates/infrastructure/examples/planning/simple.json), a four-task fork and join for [complex](../crates/infrastructure/examples/planning/complex.json) and a blocking question for [ambiguous](../crates/infrastructure/examples/planning/ambiguous.json). Each sample has its own run ID. Confirm one planning turn per run, the same state after restart, coverage of every criterion and no checkout changes. Record the candidate SHA, platform, CLI version, model, result and failures without publishing raw output or identifiers.
 
@@ -215,7 +218,7 @@ The [English view at 1,500 px](images/decision-en.png), [Italian view at 650 px]
 
 Run `cargo test --locked -p axiom-infrastructure --test planning` and `cargo test --locked -p axiom-providers threads::planning`. The [journal tests](../crates/infrastructure/tests/planning.rs) use temporary local Git repositories and simulated model replies. Verify atomic settings capture, stale registrations, concurrent launches, invalid dependencies, transitive invalidation, retained independent evidence, decline and restored approval. Run `cargo test --locked -p axiom-desktop planning::tests` for late launch recovery after unmount, registration-specific permissions and queued task selection while editing. The [desktop smoke check](../apps/desktop/src/smoke.js) also verifies offline generation stays unavailable and a legacy proposal opens read-only.
 
-For an authorized live run choose Sol High explicitly. Follow [Review a local plan](WORKFLOWS.md#review-a-local-plan) with isolated checkouts and a dedicated T3 profile.
+For an authorized live run choose Sol Medium explicitly. Follow [Review a local plan](WORKFLOWS.md#review-a-local-plan) with isolated checkouts and a dedicated T3 profile.
 
 1. With default Autonomous settings, request a narrow formatter change. Verify a single task is accepted by policy. Enable **Always confirm plans** and verify a new run requires approval.
 2. Select two repositories for a shared contract change. Narrow the write path in one and clear write access in the other. Check the impact labels, task scopes, checks, projected models and unavailable cost. Compare keyboard selection in the graph and list. Attempt a cycle and verify the error appears next to **Save revision**. Cancel and verify the message clears and the saved revision stays unchanged.
@@ -230,7 +233,7 @@ The [limit checks](../crates/infrastructure/tests/review_tests/limits.rs) cover 
 
 For an authorized live check on Linux, set an absolute private `AXIOM_DATA_DIR` and a separate empty `T3CODE_HOME`. Use a trusted T3 0.1.16 installation, regular Codex CLI 0.178.0 with an existing ChatGPT login and Bubblewrap with temporary overlay support. Start [the local test profile](../scripts/serve_workers.py) using `python3 scripts/serve_workers.py` from outside the test checkout. Keep this process running. It refuses to replace an installed Codex policy. The temporary mount applies only to the launched server and its descendants. Native delegation is disabled with the two feature requirements and the Codex agent launch flag. The empty MCP allowlist also disables both T3 orchestration servers injected at thread creation. CLI launch overrides for those servers alone did not survive thread creation in a synthetic control. The worker adapter checks the recorded T3 server PID and start time through `t3 policy show` before launch. Never reuse the receipt with another server. Treat this dedicated profile as private. No paid fallback, settings edits, or new links are required.
 
-1. Register a disposable, empty local T3 planning project. In Axiom add a separate synthetic repository on main, configure a deterministic command and grant one write prefix. Choose Sol High and ask for a single developer task with that command. The optional [headless example](../crates/infrastructure/examples/schedule.rs) can create the project and submit the same M4 request with `schedule plan FIXTURE.json`. Its input contains name, t3 project UUID, brief, conventions, criteria and repositories with path, checks and write arrays. Inspect the printed run with `schedule inspect RUN_UUID`.
+1. Register a disposable, empty local T3 planning project. In Axiom add a separate synthetic repository on main, configure a deterministic command and grant one write prefix. Choose Sol Medium and ask for a single developer task with that command. The optional [headless example](../crates/infrastructure/examples/schedule.rs) can create the project and submit the same M4 request with `schedule plan FIXTURE.json`. It assigns Terra High worker and reviewer copies before freezing the request. Verify these assignments offline with `cargo test --locked -p axiom-infrastructure --example schedule`. Its input contains name, t3 project UUID, brief, conventions, criteria and repositories with path, checks and write arrays. Inspect the printed run with `schedule inspect RUN_UUID`.
 2. From Runs open Plan review. Confirm the plan if necessary. Authorize the worker and command, then activate Run plan by keyboard. Check the original branch and task badge in both graph and list. Close Axiom after binding. Reopen the same profile and choose Reconcile and continue. Compare the original T3 thread and turn, the dedicated Git branch and detached verification HEAD. Expect one turn, a zero exit and no source checkout changes.
 3. On an ordinary profile or a server with a different startup identity, verify the worker route stays unavailable. No provider launch is needed for this check. Other native systems currently exercise offline admission and recovery only.
 
@@ -325,3 +328,16 @@ The journal fixtures reopen earlier schemas, interrupt a commit or integrated ch
 Use the [native walkthrough and gallery](design/alpha/README.md) to check GTK accessibility, keyboard focus, fork and join layout, 200% scale, reduced motion, language switching, engine reconnection and window reopening with an offline profile. The ignored seed only writes into an explicitly supplied empty fixture directory.
 
 Run `cargo test --locked -p axiom-infrastructure --test decisions` for concurrent answers, expiration, archive and historical elapsed time. Run `cargo test --locked -p axiom-infrastructure --test planning parallel_writers_share_the_committed_contract` to verify that two sibling worktrees and a subsequent retry show only their own operation, files and evidence. The smoke check also switches from graph to list and back, follows a task into Changes and verifies that a read-only proposal cannot acquire execution permissions.
+
+## Agent profiles
+
+Run the following offline checks. The [engine suite](../crates/engine/tests/profiles.rs) tests immutable roles, bindings and nested grant intersections. The [journal cases](../crates/infrastructure/tests/review_tests/profiles.rs) cover races, restart, migration from v18, retained definitions and limits. Provider fixtures exercise exact configuration and receipt matching without login.
+
+```sh
+cargo test --locked -p axiom-engine --test profiles
+cargo test --locked -p axiom-infrastructure --test planning review_tests::profiles
+cargo test --locked -p axiom-providers
+python3 -B scripts/m8/test_qualify_t3.py
+```
+
+The [native smoke](../apps/desktop/src/smoke.js) opens Agents on a synthetic project with no T3 executable. Check all twelve immutable roles, duplicate Developer, reject a zero start timeout, change the network permission and switch languages. Save, assign and confirm the warning before launch. Reset and compare the copy and original. For a keyboard walkthrough use the [alpha fixture](design/alpha/README.md#reproduce) and open Agents with the command menu. Tab to Developer, press Enter, duplicate and inspect the file scope and tool checkboxes. Compare the [English catalog](design/m8/agents-en.png) and [Italian editor](design/m8/tools-it.png). Verify Runs still shows the recorded revision after resetting a copy. Imported runs must report that a snapshot is unavailable.
