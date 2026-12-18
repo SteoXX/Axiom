@@ -265,6 +265,11 @@ pub(crate) fn Generate(
         });
     let invalid_agent = settings.profiles.as_ref().is_some_and(|pins| {
         let slot = axiom_engine::profiles::Slot::Planner;
+        if settings.routing.is_some() {
+            return settings
+                .routing_preview(slot, Some(options.model), false)
+                .is_none_or(|d| d.chosen != Some(options.model));
+        }
         pins.agents.get(&slot).is_none_or(|pin| {
             pin.require(slot).is_err()
                 || pin

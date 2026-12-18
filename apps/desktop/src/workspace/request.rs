@@ -102,6 +102,20 @@ pub(super) fn NewRequest(
                             None => rsx! { small { "{language.catalog().loading}" } },
                         }
                         if let Some(Ok(settings)) = settings.read().as_ref() && let Some(pins) = settings.profiles.as_deref() {
+                            if let Some(policy)=settings.routing.as_deref() {
+                                style {{crate::routing::STYLES}}
+                                details {class:"route-history",id:"request-routing",
+                                    summary {{language.translated("Model routing","Instradamento dei modelli")}" · {language.routing_mode(policy.mode)}"}
+                                    for slot in axiom_engine::profiles::Slot::ALL {
+                                        if let Some(decision)=settings.routing_preview(slot,(slot==axiom_engine::profiles::Slot::Planner).then_some(text.planning.model),false){
+                                            details {class:"route-log",key:"{slot:?}",
+                                                summary {strong {"{language.slot(slot)}"} if let Some(m)=decision.chosen {small {"{language.model(m)}"}}else{small {class:"notice",{language.translated("Blocked","Bloccato")}}}}
+                                                crate::routing::Explanation { language, decision }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             crate::agents::Restrictions { language, pins:pins.clone(), planning:Some(text.planning.model) }
                             button {class:"text-link", onclick:move |_|navigate.call(WorkspaceView::Agents), "{language.view(WorkspaceView::Agents)} →"}
                         }

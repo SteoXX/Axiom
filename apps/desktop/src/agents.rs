@@ -151,6 +151,7 @@ fn Library(project: ProjectId, language: Language, initial: Catalog) -> Element 
                 }}
             }
         }
+        crate::routing::Routing {project,language,pins:current.pins()}
         div {class:"agent-layout",
             div {class:"agent-library",
                 div {class:"agent-toolbar",
@@ -207,7 +208,18 @@ pub(crate) fn selection(
     language: Language,
     g: &axiom_engine::planning::Generation,
     slot: Slot,
+    fix: bool,
 ) -> &'static str {
+    match g.routing(slot, fix) {
+        Ok(Some(decision)) => {
+            return decision.chosen.map_or_else(
+                || language.agent_error(Error::Unsupported),
+                |m| language.model(m),
+            );
+        }
+        Err(_) => return language.agent_error(Error::Unsupported),
+        Ok(None) => {}
+    }
     match g.agent(slot) {
         Ok(pin) => language.model(
             pin.and_then(|p| p.profile.definition.preferred)

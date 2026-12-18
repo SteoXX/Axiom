@@ -11,6 +11,7 @@ pub(crate) fn Recorded(run: RunId, language: Language, planning: Option<Model>) 
     });
     let lang = language;
     rsx! {
+        crate::routing::Records {language,run}
         match source.read().as_ref(){
             Some(Ok(Some(pins)))=>rsx!{Restrictions {language,pins:pins.clone(),planning}},
             Some(Ok(None))=>rsx!{small {{lang.translated("No agent snapshot recorded","Nessuna configurazione degli agenti registrata")}}},
@@ -38,13 +39,13 @@ pub(crate) fn Restrictions(language: Language, pins: Pins, planning: Option<Mode
                 {{
                     let profile=&pin.profile;
                     let d=&profile.definition;
-                    let model=if *slot==Slot::Planner{planning.or(d.preferred)}else{Some(d.preferred.unwrap_or(Model::SolMedium))};
+                    let model=if *slot==Slot::Planner{planning.or(d.preferred)}else{d.preferred};
                     let target=if d.target==Target::Linked {l.workspace().linked}else{l.workspace().local};
                     let billing=if d.billing==Billing::Subscription{l.translated("Subscription","Abbonamento")}else{l.translated("Paid API","API a pagamento")};
                     rsx!{
                         div { key:"{slot:?}",
                             small {"{l.slot(*slot)}"} strong {"{l.agent_name(profile)} · v{profile.revision}"}
-                            small {{model.map(|m|l.model(m)).unwrap_or(l.translated("Run selection","Scelta della richiesta"))}" · {target} · {billing}"}
+                            small {{model.map(|m|l.model(m)).unwrap_or(l.translated("Routing policy","Regole di instradamento"))}" · {target} · {billing}"}
                             small {{l.translated("Allowed tools","Strumenti consentiti")}" · "{tool_names(l,d)}}
                             small {{l.translated("File scope","Ambito dei file")}" · " if d.files.is_empty() {{l.translated("Provider default","Predefinito del fornitore")}}else{{list(&d.files)}}}
                             small {{l.translated("Skills","Competenze")}" · "{list(&d.skills)}" / MCP · "{list(&d.mcp)}}

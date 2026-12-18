@@ -55,3 +55,7 @@ Local repositories show their branch and checkout status, with separate guidance
 ## Review checklist
 
 Use English and Italian message catalogs from the first UI increment. Test long translated labels, 200% scale, keyboard-only operation and reduced motion. Provide compact and wide examples including offline T3, waiting for approval, unknown completion and a changed candidate. Never render a simulated run as real evidence.
+
+### Model routing
+
+In Agents expand **Model routing** to compare execution profiles, role eligibility and the effect of priority changes before saving. The [English](design/m8/routing-en.png) and [Italian](design/m8/routing-it.png) views use an offline Linux profile with a synthetic project. All controls, including move and remove, are keyboard accessible. Each model opens its recorded inputs in Runs and Pipeline. Configuration previews and historical decisions have distinct labels. See the [policy and scoring rules](AGENTS.md#choosing-a-project-policy).
