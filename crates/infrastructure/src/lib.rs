@@ -10,6 +10,7 @@ pub mod inspection;
 pub mod integration;
 pub mod parallel;
 mod planning;
+mod profiles;
 pub mod publication;
 mod quality;
 mod reader;
@@ -101,7 +102,7 @@ pub struct SqliteJournal {
     start_profile: StartProfile,
 }
 
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 impl SqliteJournal {
     /// Read the live worker eligibility and the shared ceiling immediately
@@ -266,6 +267,12 @@ impl SqliteJournal {
         }
         if version < 18 {
             sqlx::raw_sql(include_str!("../migrations/0018_recovery.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 19 {
+            sqlx::raw_sql(include_str!("../migrations/0019_profiles.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;

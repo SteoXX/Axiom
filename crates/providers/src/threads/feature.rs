@@ -95,7 +95,7 @@ fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Bind
     let workspace: Workspace =
         serde_json::from_value(data["thread"].clone()).map_err(|_| Error::Unexpected)?;
     let report: Report = serde_json::from_value(data.clone()).map_err(|_| Error::Unexpected)?;
-    let turn = report.check(project, thread, &title(run))?;
+    let turn = report.check(project, thread, &title(run), run.profile)?;
     let t = &report.thread;
     let mut sent = report.messages.iter().filter(|m| m.role == "user");
     if workspace.branch != run.branch
@@ -132,6 +132,32 @@ fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Bind
 }
 
 impl LocalCli {
+    async fn launch_feature(
+        &self,
+        run: &Run,
+        brief: &str,
+        timeout_secs: u32,
+    ) -> Result<Binding, LaunchError> {
+        let project = run.project.ok_or(LaunchError::Unsent(Error::Stale))?;
+        let (model, effort) = super::route(run.profile);
+        let (thread, turn) = self
+            .start_turn_tracked(
+                project,
+                &title(run),
+                cli::Input::Standard(&prompt(run, brief)),
+                model,
+                &format!("reasoningEffort={effort}"),
+                timeout_secs,
+            )
+            .await?;
+        Ok(Binding {
+            project,
+            thread,
+            turn,
+            status: AgentStatus::Running,
+        })
+    }
+
     async fn check_defaults(&self) -> Result<(), Error> {
         let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
         let Ok(Reply::Success(policy)) = cli::execute(&self.0, &["policy", "show"], None).await
@@ -171,22 +197,7 @@ impl FeatureThreads for LocalCli {
     }
 
     async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, LaunchError> {
-        let project = run.project.ok_or(LaunchError::Unsent(Error::Stale))?;
-        let (thread, turn) = self
-            .start_turn_tracked(
-                project,
-                &title(run),
-                cli::Input::Standard(&prompt(run, brief)),
-                Profile::MODEL,
-                "reasoningEffort=medium",
-            )
-            .await?;
-        Ok(Binding {
-            project,
-            thread,
-            turn,
-            status: AgentStatus::Running,
-        })
+        self.launch_feature(run, brief, 30).await
     }
 
     async fn find(&self, run: &Run) -> Result<Option<Binding>, Error> {
@@ -215,7 +226,12 @@ impl FeatureThreads for LocalCli {
                 None,
             )
             .await?;
-        inspect(&report, run, thread).map(Some)
+        let binding = inspect(&report, run, thread)?;
+        if run.profile != Profile::LocalCodex {
+            let (model, effort) = super::route(run.profile);
+            self.check_selection(thread, model, effort).await?;
+        }
+        Ok(Some(binding))
     }
 }
 
@@ -236,6 +252,8 @@ struct WorkerPool {
 pub struct WorkerCli {
     cli: LocalCli,
     admitted: Option<WorkerPool>,
+    route: Profile,
+    timeout_secs: u32,
 }
 
 impl LocalCli {
@@ -243,12 +261,31 @@ impl LocalCli {
         WorkerCli {
             cli: self.clone(),
             admitted: None,
+            route: Profile::LocalCodex,
+            timeout_secs: 30,
         }
     }
 }
 
 impl WorkerThreads for WorkerCli {
     fn for_grant(mut self, launch: &Launch) -> Self {
+        self.route = Profile::LocalCodex;
+        self.timeout_secs = 30;
+        let Ok(pin) = launch
+            .generation
+            .agent(axiom_engine::profiles::Slot::Worker)
+        else {
+            self.admitted = None;
+            return self;
+        };
+        if let Some(pin) = pin {
+            let Ok(route) = pin.route() else {
+                self.admitted = None;
+                return self;
+            };
+            self.route = route;
+            self.timeout_secs = pin.profile.definition.timeout_secs;
+        }
         self.admitted = launch
             .instance()
             .filter(|_| launch.may_start())
@@ -381,8 +418,15 @@ impl WorkerCli {
 }
 
 impl FeatureThreads for WorkerCli {
+    fn route(&self) -> Profile {
+        self.route
+    }
+
     async fn preflight(&self, run: &Run) -> Result<(), Error> {
         self.require_grant().await?;
+        if self.route != Profile::LocalCodex {
+            super::require_flags(&self.cli.0, "thread", "configure", &["--json"]).await?;
+        }
         self.cli.preflight(run).await
     }
     async fn register(&self, run: &Run) -> Result<ProjectId, Error> {
@@ -394,7 +438,10 @@ impl FeatureThreads for WorkerCli {
     }
     async fn launch(&self, run: &Run, brief: &str) -> Result<Binding, LaunchError> {
         self.require_grant().await.map_err(LaunchError::Unsent)?;
-        self.cli.launch(run, brief).await
+        if run.profile != self.route {
+            return Err(LaunchError::Unsent(Error::Stale));
+        }
+        self.cli.launch_feature(run, brief, self.timeout_secs).await
     }
     async fn find(&self, run: &Run) -> Result<Option<Binding>, Error> {
         self.cli.find(run).await
@@ -551,6 +598,60 @@ mod tests {
         assert_eq!(
             cli.launch(&run, "brief").await,
             Err(LaunchError::Unsent(Error::Unavailable))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terra_worker_selection_and_receipt_timeout_are_checked_without_retry() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let (mut run, mut report) = launch_fixture();
+        run.profile = Profile::TerraHigh;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = LocalCli(dir.path().join("t3"));
+        fs::write(
+            &cli.0,
+            r#"#!/bin/sh
+set -eu
+case "$2" in
+  start) echo "$*" >> calls; cat > prompt; exec sleep 15 ;;
+  show) cat report ;;
+  configure) cat selection ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli.0, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            cli.launch_feature(&run, "brief", 1).await,
+            Err(LaunchError::PossiblySent(Error::Timeout))
+        );
+        let args = fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert!(args.contains("--model gpt-6.1-terra --option reasoningEffort=high"));
+        report["thread"]["branch"] = json!(run.branch);
+        report["thread"]["title"] = json!(title(&run));
+        report["thread"]["worktreePath"] = Value::Null;
+        report["thread"]["model"] = json!("gpt-6.1-terra");
+        report["messages"][0]["text"] = json!(prompt(&run, "brief"));
+        let thread = serde_json::from_value(report["thread"]["threadId"].clone()).unwrap();
+        run.binding = Some(inspect(&report, &run, thread).unwrap());
+        fs::write(dir.path().join("report"), report.to_string()).unwrap();
+        for effort in ["medium", "high"] {
+            fs::write(dir.path().join("selection"),json!({"instanceId":"codex","model":"gpt-6.1-terra","options":[{"id":"reasoningEffort","value":effort}]}).to_string()).unwrap();
+            let found = cli.find(&run).await;
+            if effort == "medium" {
+                assert_eq!(found, Err(Error::Stale))
+            } else {
+                assert_eq!(found, Ok(run.binding.clone()))
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
         );
     }
 

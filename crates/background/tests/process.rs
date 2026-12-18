@@ -134,3 +134,51 @@ fn assert_unix_transport_only(pid: u32) {
         }));
     }
 }
+
+#[tokio::test]
+async fn profile_edits_are_serialized_by_the_owner_and_visible_to_read_only_clients() {
+    use axiom_background::workflows::{Command, Reply};
+    use axiom_engine::{
+        catalog::Change,
+        profiles::{self, Slot},
+    };
+    use axiom_infrastructure::SqliteJournal;
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profiles");
+    let mut host = Host::start(&profile);
+    let first = connect(&profile).await;
+    let second = connect(&profile).await;
+    assert!(matches!(
+        first
+            .workflow(Command::Catalog(0, Change::Create("Editor".into(), None)))
+            .await,
+        Ok(Reply::Catalog(Ok(())))
+    ));
+    let db = SqliteJournal::open_read_only(&profile).await.unwrap();
+    let project = db.catalog().await.unwrap().projects[0].id;
+    let catalog = db.profiles(project).await.unwrap();
+    let duplicate = || {
+        Command::Profiles(
+            project,
+            catalog.revision,
+            Box::new(profiles::Change::Duplicate(
+                catalog.selected(Slot::Worker).id,
+            )),
+        )
+    };
+    let (a, b) = tokio::join!(first.workflow(duplicate()), second.workflow(duplicate()));
+    let mut saved = None;
+    for reply in [a, b] {
+        let Reply::Profiles(reply) = reply.unwrap() else {
+            panic!("unexpected reply")
+        };
+        match *reply {
+            Ok(catalog) => assert!(saved.replace(catalog).is_none()),
+            Err(error) => assert_eq!(error, profiles::Error::Stale),
+        }
+    }
+    assert_eq!(db.profiles(project).await.unwrap(), saved.unwrap());
+    assert_eq!(db.profiles(project).await.unwrap().revision, 1);
+    first.quit(&first.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
+}

@@ -74,6 +74,8 @@ pub enum Scope {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<Box<crate::profiles::Pins>>,
     pub revision: i64,
     pub user: Overrides,
     pub project: Overrides,
@@ -100,6 +102,8 @@ pub struct Resolved<T> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectiveSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<Box<crate::profiles::Pins>>,
     pub revision: i64,
     pub autonomy: Resolved<Autonomy>,
     pub limits: BTreeMap<Limit, Resolved<u16>>,
@@ -236,7 +240,14 @@ impl Settings {
             }
             flags.insert(key, selected);
         }
+        let mut profiles = self.profiles.clone();
+        if let Some(pins) = &mut profiles {
+            for pin in pins.agents.values_mut() {
+                pin.depth = pin.profile.definition.depth.min(limits[&Depth].value);
+            }
+        }
         Ok(EffectiveSettings {
+            profiles,
             revision: self.revision,
             autonomy: self.resolve(Autonomy::default(), |p| p.autonomy),
             limits,

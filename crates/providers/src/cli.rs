@@ -188,7 +188,7 @@ pub(super) async fn execute(
 ) -> Result<Reply, DiscoveryError> {
     let list = matches!(args, ["thread","list","--project",id,"--json"] if *id != super::NIL_PROJECT && !id.starts_with("./"));
     let limit = if list { MAX_LIST_BYTES } else { MAX_BYTES };
-    execute_bounded(path, args, input, limit)
+    execute_bounded(path, args, input, limit, 30)
         .await
         .map_err(InvocationError::cause)
 }
@@ -197,8 +197,9 @@ pub(super) async fn execute_start(
     path: &Path,
     args: &[&str],
     input: Input<'_>,
+    timeout_secs: u32,
 ) -> Result<Reply, InvocationError> {
-    execute_bounded(path, args, Some(input), MAX_BYTES).await
+    execute_bounded(path, args, Some(input), MAX_BYTES, timeout_secs).await
 }
 
 pub(super) async fn inspect_plan(path: &Path, thread: &str) -> Result<Reply, DiscoveryError> {
@@ -207,6 +208,7 @@ pub(super) async fn inspect_plan(path: &Path, thread: &str) -> Result<Reply, Dis
         &["thread", "show", thread, "--messages", "100", "--json"],
         None,
         MAX_PLAN_REPORT,
+        30,
     )
     .await
     .map_err(InvocationError::cause)
@@ -217,6 +219,7 @@ async fn execute_bounded(
     args: &[&str],
     input: Option<Input<'_>>,
     limit: u64,
+    timeout_secs: u32,
 ) -> Result<Reply, InvocationError> {
     let input = input
         .map(Input::bounded)
@@ -251,7 +254,7 @@ async fn execute_bounded(
     let child = spawn(command)?;
     // The first invocation of the npm launcher can be substantially slower.
     let deadline = if input.is_some() {
-        Duration::from_secs(30)
+        Duration::from_secs(u64::from(timeout_secs))
     } else if args == ["--version"] {
         VERSION_TIMEOUT
     } else {

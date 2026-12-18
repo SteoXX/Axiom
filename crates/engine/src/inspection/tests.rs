@@ -339,6 +339,7 @@ fn bounded_prompt_only_exposes_review_context() {
     packet.prior = packet.assess(report(&packet)).unwrap();
     advance(&mut packet);
     let mut job = Job {
+        agent: None,
         id: OperationId::new(),
         project: packet.candidate.input.project,
         packet,
@@ -466,6 +467,7 @@ fn resolution(p: &Packet, citation: &str) -> Report {
 fn grouped_instructions_preserve_earlier_launch_receipts() {
     let packet = grouped(Severity::High, Severity::High);
     let mut job = Job {
+        agent: None,
         id: OperationId::new(),
         project: packet.candidate.input.project,
         packet,

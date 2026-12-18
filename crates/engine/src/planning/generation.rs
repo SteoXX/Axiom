@@ -14,6 +14,8 @@ pub enum Model {
     SolHigh,
     #[serde(rename = "local/t3@0.1.16/codex/gpt-6.3-astra/high")]
     AstraHigh,
+    #[serde(rename = "local/t3@0.1.16/codex/gpt-6.1-terra/high")]
+    TerraHigh,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +95,33 @@ pub struct Generation {
 }
 
 impl Generation {
+    /// No pin exists for legacy snapshots. An incomplete new snapshot must
+    /// never be treated as permission to use provider defaults.
+    pub fn agent(
+        &self,
+        slot: crate::profiles::Slot,
+    ) -> Result<Option<&crate::profiles::Pin>, ProviderError> {
+        let Some(pins) = self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.settings.profiles.as_ref())
+        else {
+            return Ok(None);
+        };
+        let pin = pins.agents.get(&slot).ok_or(ProviderError::Denied)?;
+        pin.require(slot).map_err(|_| ProviderError::Denied)?;
+        if slot == crate::profiles::Slot::Planner
+            && pin
+                .profile
+                .definition
+                .preferred
+                .is_some_and(|model| model != self.model)
+        {
+            return Err(ProviderError::ModelUnavailable);
+        }
+        Ok(Some(pin))
+    }
+
     /// Correlation marker for the active turn. Reviewed edits have no turn.
     pub fn thread_title(&self) -> String {
         if self.protocol == Protocol::V3 {
@@ -208,6 +237,7 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
     }
 
     pub(super) async fn launch(&self, mut generation: Generation) -> Result<Generation, Error> {
+        generation.agent(crate::profiles::Slot::Planner)?;
         self.threads.preflight(&generation).await?;
         // Reserve the run atomically before any provider mutation. A cancelled
         // future or lost receipt leaves only inspection available.

@@ -731,6 +731,7 @@ impl Schedule {
         t: &ScheduledTask,
         task: &Task,
         a: &Admission<'_>,
+        spent: u64,
     ) -> Option<Blocked> {
         use Blocked::*;
         if self.state != State::Running {
@@ -768,9 +769,23 @@ impl Schedule {
         if !a.provider.controlled || t.requirements.delegation == Delegation::Opaque {
             return Some(Opaque);
         }
-        if matches!(t.requirements.delegation, Delegation::Managed{depth,..} if depth > a.budget.depth)
+        let worker = if crate::execution::writer(task).is_some() {
+            match g.agent(crate::profiles::Slot::Worker) {
+                Ok(pin) => pin,
+                Err(_) => return Some(Permission),
+            }
+        } else {
+            None
+        };
+        let allowed_depth = worker.map_or(a.budget.depth, |pin| a.budget.depth.min(pin.depth));
+        if matches!(t.requirements.delegation, Delegation::Managed{depth,..} if depth > allowed_depth)
         {
             return Some(Depth);
+        }
+        if let Some(pin) = worker
+            && spent + u64::from(t.requirements.slots()) > u64::from(pin.profile.definition.budget)
+        {
+            return Some(Attempts);
         }
         if t.retry_exhausted(a.budget.attempts) {
             return Some(Attempts);
@@ -798,13 +813,22 @@ impl Schedule {
         {
             return Err(Error::Storage);
         }
+        // Each writer reservation spends the pinned slot budget, including
+        // corrections and retries. Pure local checks consume no model turns.
+        let spent = self
+            .tasks
+            .iter()
+            .zip(tasks)
+            .filter(|(_, task)| crate::execution::writer(task).is_some())
+            .map(|(entry, _)| u64::from(entry.attempts) * u64::from(entry.requirements.slots()))
+            .sum();
         for (i, task) in tasks.iter().enumerate() {
             let t = &self.tasks[i];
             if task.id != t.id {
                 return Err(Error::Storage);
             }
             if matches!(t.state, TaskState::Queued(_)) {
-                self.tasks[i].state = TaskState::Queued(self.blocked(g, t, task, admission));
+                self.tasks[i].state = TaskState::Queued(self.blocked(g, t, task, admission, spent));
             } else if let TaskState::Active(mut lease) = t.state {
                 lease.invalid_scope = self.scope_status(g, task) == ScopeStatus::Invalid;
                 self.tasks[i].state = TaskState::Active(lease);

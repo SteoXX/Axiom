@@ -130,7 +130,9 @@ pub(super) async fn record(
         let settings = if legacy_date.is_some() {
             None
         } else {
-            Some(encode(&settings::freeze(db, project).await?)?)
+            Some(encode(
+                &settings::freeze(db, project, event.pin_profiles).await?,
+            )?)
         };
         sqlx::query("INSERT INTO runs(run_id,request_id,created,settings) VALUES(?,?,coalesce(?,CURRENT_TIMESTAMP),?)")
             .bind(&run).bind(&request).bind(legacy_date).bind(settings).execute(&mut *db).await.map_err(storage)?;
