@@ -175,6 +175,27 @@ impl Client {
         }
     }
 
+    /// A quit reply acknowledges the durable pause. The profile becomes
+    /// idle only after the final owned check and journal connection close.
+    pub async fn wait_for_shutdown(&self) -> Result<(), Error> {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let profile = self.profile.clone();
+                let idle = tokio::task::spawn_blocking(move || {
+                    transport::lock(&profile).map(|owner| owner.is_some())
+                })
+                .await
+                .map_err(|_| Error::Storage)??;
+                if idle {
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or(Err(Error::Uncertain))
+    }
+
     pub async fn schedule(&self, command: ScheduleCommand) -> Result<(), Error> {
         match self.call(Command::Schedule(Box::new(command))).await? {
             Answer::Done => Ok(()),

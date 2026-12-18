@@ -269,3 +269,79 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
     joined.map_err(|_| Error::Storage)?;
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Client;
+    use std::time::Duration;
+    use tokio::{io::AsyncWriteExt, time::sleep};
+
+    #[tokio::test]
+    async fn malformed_frames_version_mismatch_and_lost_replies_do_not_repeat_controls() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("private");
+        let p = profile.clone();
+        let server = tokio::spawn(async move { run(&p).await });
+        let client = timeout(HANDSHAKE, async {
+            loop {
+                if let Ok(client) = Client::attach(&profile).await {
+                    break client;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let initial = client.status().await.unwrap();
+        let profile = profile.canonicalize().unwrap();
+        let mut malformed = transport::connect(&profile).await.unwrap();
+        malformed.write_u32(u32::MAX).await.unwrap();
+        drop(malformed);
+
+        let mut req = Request {
+            version: VERSION + 1,
+            id: RequestId::new(),
+            instance: Some(initial.instance),
+            command: Command::Pause {
+                revision: initial.control_revision,
+                paused: true,
+            },
+        };
+        let mut peer = transport::connect(&profile).await.unwrap();
+        protocol::send(&mut peer, &req).await.unwrap();
+        let response: Response = protocol::receive(&mut peer).await.unwrap();
+        assert_eq!(response.result.err(), Some(Error::Version));
+        assert!(!client.status().await.unwrap().paused);
+        req.version = VERSION;
+        let mut peer = transport::connect(&profile).await.unwrap();
+        protocol::send(&mut peer, &req).await.unwrap();
+        // On a Windows pipe, wait until the server has consumed the bytes.
+        // Close without ever decoding its response.
+        let paused = timeout(HANDSHAKE, async {
+            loop {
+                let current = client.status().await.unwrap();
+                if current.paused {
+                    break current;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(peer);
+        assert_eq!(paused.control_revision, 1);
+
+        req.command = Command::Pause {
+            revision: paused.control_revision,
+            paused: false,
+        };
+        let mut peer = transport::connect(&profile).await.unwrap();
+        protocol::send(&mut peer, &req).await.unwrap();
+        let response: Response = protocol::receive(&mut peer).await.unwrap();
+        assert_eq!(response.result.err(), Some(Error::Uncertain));
+        assert!(client.status().await.unwrap().paused);
+        client.quit(&paused).await.unwrap();
+        timeout(HANDSHAKE, server).await.unwrap().unwrap().unwrap();
+    }
+}

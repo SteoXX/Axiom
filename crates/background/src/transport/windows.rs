@@ -9,7 +9,7 @@ use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, LocalFree},
+    Foundation::{CloseHandle, ERROR_PIPE_BUSY, LocalFree},
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -72,9 +72,18 @@ fn address(profile: &Path) -> String {
 }
 
 pub(crate) async fn connect(profile: &Path) -> Result<NamedPipeClient, Error> {
-    let client = ClientOptions::new()
-        .open(address(profile))
-        .map_err(|_| Error::Unavailable)?;
+    let name = address(profile);
+    let client = loop {
+        match ClientOptions::new().open(&name) {
+            Ok(client) => break client,
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                // A concurrent client took the pending instance. No request
+                // bytes have been written yet. The caller bounds this wait.
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Err(_) => return Err(Error::Unavailable),
+        }
+    };
     // Reject a pipe squatter before sending application data. GetSecurityInfo
     // returns the owner's SID inside the same allocated descriptor.
     let mut owner = null_mut();
