@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real Linux GTK/WebKit Axiom process in an isolated X11 display."""
 import argparse
+from contextlib import suppress
 import os
 from pathlib import Path
 import re
@@ -42,7 +43,7 @@ def descendants(node):
 
 def name(node):
     value = node.get_name()
-    if not value and node.get_role_name() in {"paragraph", "text", "static", "label"}:
+    if not value and node.get_role_name() in {"paragraph", "text", "static", "label", "description term", "description value"}:
         if "Text" in node.get_interfaces():
             value = Atspi.Text.get_text(node, 0, -1)
     return " ".join((value or "").split())
@@ -140,7 +141,10 @@ class Desktop:
 
     def tab_to(self, pattern):
         for _ in range(65):
-            focused = self.nodes(lambda node: state(node, Atspi.StateType.FOCUSED))
+            focused, = wait_for(
+                "a fresh accessibility tree after window or view changes",
+                lambda: (self.nodes(lambda node: state(node, Atspi.StateType.FOCUSED)),),
+            )
             if any(re.search(pattern, name(node), flags=re.IGNORECASE) for node in focused):
                 return
             self.key("Tab")
@@ -176,9 +180,24 @@ class Desktop:
         pixels.savev(str(self.images / f"{image}.png"), "png", [], [])
 
     def close(self):
-        self.activate(r"^(Close Axiom|Chiudi Axiom)$")
+        self.activate(r"^(Close window|Chiudi finestra)$")
         assert self.process.wait(timeout=10) == 0
         self.process = None
+
+    def engine_pid(self):
+        lock = self.profile / "engine.lock"
+        if not lock.is_file():
+            return None
+        info = lock.stat()
+        key = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+        for record in Path("/proc/locks").read_text().splitlines():
+            fields = record.split()
+            if len(fields) < 6 or fields[1:4] != ["FLOCK", "ADVISORY", "WRITE"]:
+                continue
+            major, minor, inode = fields[5].split(":")
+            if (int(major, 16), int(minor, 16), int(inode)) == key:
+                return int(fields[4])
+        return None
 
     def stop_engine(self):
         result = subprocess.run(
@@ -201,7 +220,6 @@ class Desktop:
                 self.process.wait()
 
 
-BRIEF = "Add a date range filter to the activity feed"
 QUESTION = "How should the date fields be arranged?"
 TASKS = (
     "Define the filter contract",
@@ -226,6 +244,11 @@ def assert_fork(app, compact):
         assert root.y < left.y < right.y < join.y, [(r.x, r.y) for r in boxes]
         assert len({rect.x for rect in boxes}) == 1
         assert all(rect.x + rect.width <= app.size[0] for rect in boxes)
+        inspector = app.find(
+            "selected task heading",
+            lambda node: node.get_role() == Atspi.Role.HEADING and name(node) == TASKS[2],
+        )
+        assert rectangle(inspector).y >= join.y + join.height
     else:
         assert root.y < left.y == right.y < join.y, [(r.x, r.y) for r in boxes]
         assert left.x + left.width <= right.x
@@ -242,15 +265,15 @@ def open_waiting_run(app):
     app.text("Example")
     app.tab_to(PIPELINE)
     app.key("Return")
-    try:
-        app.activate(BRIEF)
-    except AssertionError:
-        # Pipeline can open on the already selected run.
-        app.button(TASKS[0])
+    app.button(TASKS[0])
 
 
 def assert_inbox(app):
-    app.button(r"^(Inbox|Posta in arrivo)\s*[·:]?\s*1$")
+    app.find(
+        "Inbox heading with exactly one waiting decision",
+        lambda node: node.get_role() == Atspi.Role.HEADING
+        and re.fullmatch(r"(Inbox|Posta in arrivo)\s*·\s*1", name(node)),
+    )
     app.text(QUESTION)
     app.text("Side by side")
     app.text("Stacked")
@@ -261,19 +284,42 @@ def assert_inbox(app):
     assert len(rows) == 1, [name(node) for node in rows]
 
 
+def check_scheduled_run(app):
+    picker = app.find("run picker", lambda node: name(node) == "Select run")
+    app.focus(picker)
+    app.key("End")
+    app.pressed(r"^contract · contract · Verified")
+    app.button(r"^backend · backend · Outcome unknown")
+    app.button(r"^integration · integration · Waiting for dependencies")
+    for label in ("gpt-6.2-sol · Medium", "Observed cost", "Exit code 0"):
+        app.text(label)
+    app.button(r"^Pause new starts$")
+    app.button(r"^Request cancellation$")
+    reconcile = app.button(r"^Reconcile and continue$")
+    assert not state(reconcile, Atspi.StateType.SENSITIVE)
+    app.screenshot("evidence-en-1440x900")
+    app.focus(picker)
+    app.key("Home")
+    app.pressed(TASKS[2])
+
+
 def check_desktop(app):
     app.start((1920, 1080))
     open_waiting_run(app)
     assert_fork(app, compact=False)
     app.focus(app.button(TASKS[0]))
+    app.key("Home")
+    app.pressed(TASKS[0])
+    app.key("Right")
+    app.pressed(TASKS[1])
     app.key("End")
     app.pressed(TASKS[3])
     app.key("Left")
     app.pressed(TASKS[2])
     app.button(REVIEW_DECISION)
-    for label in ("Machine", "Model", "Observed cost", "Unknown", "gpt-6.2-sol"):
-        app.text(label)
     app.screenshot("pipeline-en-1920x1080")
+    for label in ("Machine", "Local", "Model", "Observed cost", "Unknown"):
+        app.text(label)
 
     before = rectangle(app.button(TASKS[2])).width
     app.activate(r"Zoom in")
@@ -299,12 +345,12 @@ def check_desktop(app):
     app.activate(r"View (original )?task")
     app.pressed(TASKS[2])
 
+    original_engine = wait_for("the original engine lock", app.engine_pid)
     app.stop_engine()
+    assert app.engine_pid() is None
     app.activate(r"^Engine disconnected · Reconnect$")
-    app.find(
-        "engine reconnected",
-        lambda node: name(node) in ("Engine ready", "Running in background", "All starts paused"),
-    )
+    recovered_engine = wait_for("the replacement engine lock", app.engine_pid)
+    assert recovered_engine != original_engine
     app.pressed(TASKS[2])
     app.button(REVIEW_DECISION)
     app.activate(REVIEW_DECISION)
@@ -313,12 +359,14 @@ def check_desktop(app):
     app.pressed(TASKS[2])
     app.close()
     app.start((1440, 900))
+    assert app.engine_pid() == recovered_engine
     app.tab_to(PIPELINE)
     app.key("Return")
     app.pressed(TASKS[2])
     app.button(REVIEW_DECISION)
     assert_fork(app, compact=False)
     app.screenshot("pipeline-en-1440x900")
+    check_scheduled_run(app)
     app.activate(REVIEW_DECISION)
     assert_inbox(app)
     app.close()
@@ -330,6 +378,7 @@ def check_desktop(app):
     app.activate(r"^Italiano$")
     app.pressed(TASKS[2])
     app.button(REVIEW_DECISION)
+    assert_fork(app, compact=False)
     app.screenshot("pipeline-it-1280x720")
     app.close()
 
@@ -349,6 +398,7 @@ def check_desktop(app):
     app.activate(r"^Italiano$")
     assert_fork(app, compact=True)
     check_join(app)
+    app.focus(app.button(TASKS[3]))
     app.screenshot("pipeline-it-200-percent")
     app.focus(app.button(REVIEW_DECISION))
     app.screenshot("inspector-it-200-percent")
@@ -392,10 +442,13 @@ def main():
         except Exception:
             if app.log.exists():
                 print(app.log.read_text())
+            if app.process is not None and app.process.poll() is None:
+                with suppress(GLib.Error):
+                    app.dump()
             raise
         finally:
             app.cleanup()
-            if (profile / "engine.lock").is_file():
+            if app.engine_pid() is not None:
                 app.stop_engine()
         if not args.dump:
             print("PASS Linux GTK/WebKit alpha. Graph, list, keyboard, decision round trip, restart and scale.")
