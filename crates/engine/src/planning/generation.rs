@@ -1,5 +1,6 @@
 use super::*;
 use crate::clarification::{Error as ProviderError, ThreadId, TurnId};
+use crate::feature::LaunchError;
 use crate::{
     decisions::{self, Context, Owner, Question, Resolution},
     implementation::CommitId,
@@ -175,10 +176,8 @@ pub trait Journal {
 pub trait PlanningThreads {
     fn preflight(&self, generation: &Generation)
     -> impl Future<Output = Result<(), ProviderError>>;
-    fn launch(
-        &self,
-        generation: &Generation,
-    ) -> impl Future<Output = Result<Binding, ProviderError>>;
+    fn launch(&self, generation: &Generation)
+    -> impl Future<Output = Result<Binding, LaunchError>>;
     /// Only a complete listing scoped to the original project may prove absence.
     fn launch_absent(
         &self,
@@ -243,7 +242,13 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
         // future or lost receipt leaves only inspection available.
         self.journal.append(&generation).await?;
         match self.threads.launch(&generation).await {
-            Err(ProviderError::ModelUnavailable) => {
+            Err(LaunchError::Unsent(error)) => {
+                generation.state = State::Failed;
+                generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;
+                self.journal.append(&generation).await?;
+                return Err(error.into());
+            }
+            Err(LaunchError::PossiblySent(ProviderError::ModelUnavailable)) => {
                 if !self.threads.launch_absent(&generation).await? {
                     return Err(ProviderError::Uncertain.into());
                 }
@@ -252,8 +257,9 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
                 self.journal.append(&generation).await?;
                 return Err(ProviderError::ModelUnavailable.into());
             }
-            result => {
-                generation.binding = Some(result?);
+            Err(LaunchError::PossiblySent(error)) => return Err(error.into()),
+            Ok(binding) => {
+                generation.binding = Some(binding);
                 generation.state = State::Running;
             }
         }

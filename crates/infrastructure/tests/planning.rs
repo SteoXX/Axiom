@@ -1,5 +1,6 @@
 use axiom_engine::{
     clarification::{Error as ProviderError, ThreadId, TurnId},
+    feature::LaunchError,
     ids::RunId,
     planning::*,
 };
@@ -22,6 +23,7 @@ struct Fixture {
     launches: Cell<usize>,
     last_model: Cell<Option<Model>>,
     lose_receipt: bool,
+    unsent: bool,
     rejected: Option<Result<bool, ProviderError>>,
     launched: Option<tokio::sync::Notify>,
     lookup_error: Option<ProviderError>,
@@ -34,7 +36,10 @@ impl PlanningThreads for Fixture {
         Ok(())
     }
 
-    async fn launch(&self, g: &Generation) -> Result<Binding, ProviderError> {
+    async fn launch(&self, g: &Generation) -> Result<Binding, LaunchError> {
+        if self.unsent {
+            return Err(LaunchError::Unsent(ProviderError::ProjectAmbiguous));
+        }
         self.last_model.set(Some(g.model));
         self.launches.set(self.launches.get() + 1);
         if let Some(notify) = &self.launched {
@@ -42,10 +47,10 @@ impl PlanningThreads for Fixture {
             return std::future::pending().await;
         }
         if self.rejected.is_some() {
-            return Err(ProviderError::ModelUnavailable);
+            return Err(LaunchError::PossiblySent(ProviderError::ModelUnavailable));
         }
         if self.lose_receipt {
-            return Err(ProviderError::Timeout);
+            return Err(LaunchError::PossiblySent(ProviderError::Timeout));
         }
         Ok(binding())
     }
@@ -75,7 +80,13 @@ async fn release_the_only_slot_after_a_proven_model_rejection_but_not_an_uncerta
         catalog::Change,
         settings::{Limit, Overrides, Scope},
     };
-    for result in [Ok(true), Ok(false), Err(ProviderError::Timeout)] {
+    for result in [
+        Ok(true),
+        Ok(false),
+        Err(ProviderError::Timeout),
+        Err(ProviderError::ProjectAmbiguous),
+    ] {
+        let unsent = result == Err(ProviderError::ProjectAmbiguous);
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         let project = db
@@ -93,6 +104,7 @@ async fn release_the_only_slot_after_a_proven_model_rejection_but_not_an_uncerta
             journal: db,
             threads: Fixture {
                 rejected: Some(result),
+                unsent,
                 ..Fixture::default()
             },
         };
@@ -103,11 +115,16 @@ async fn release_the_only_slot_after_a_proven_model_rejection_but_not_an_uncerta
             .await
             .unwrap_err();
         let saved = planner.journal.generation(original).await.unwrap().unwrap();
-        assert_eq!(planner.threads.launches.get(), 1);
+        assert_eq!(planner.threads.launches.get(), usize::from(!unsent));
+        planner.threads.unsent = false;
         request.run = RunId::new();
         planner.threads.rejected = None;
         let next = planner.start(request, project, Model::SolMedium).await;
-        if result == Ok(true) {
+        if unsent {
+            assert_eq!(error, Error::Provider(ProviderError::ProjectAmbiguous));
+            assert_eq!(saved.state, State::Failed);
+            assert!(next.is_ok());
+        } else if result == Ok(true) {
             assert_eq!(error, Error::Provider(ProviderError::ModelUnavailable));
             assert_eq!(saved.state, State::ModelRejected);
             assert!(next.is_ok());

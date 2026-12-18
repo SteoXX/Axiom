@@ -61,20 +61,27 @@ async fn write(
     Ok(())
 }
 
+async fn read_project(db: &mut SqliteConnection, project: ProjectId) -> Result<Settings, Error> {
+    let mut settings = read(db, Some(project)).await?;
+    settings.profiles = Some(Box::new(
+        crate::profiles::read(db, project)
+            .await
+            .map_err(storage)?
+            .pins(),
+    ));
+    Ok(settings)
+}
+
 pub(super) async fn freeze(
     db: &mut SqliteConnection,
     project: Option<ProjectId>,
     pin_profiles: bool,
 ) -> Result<EffectiveSettings, Error> {
-    let mut settings = read(db, project).await?;
-    if pin_profiles {
-        settings.profiles = Some(Box::new(
-            crate::profiles::read(db, project.ok_or(Error::Missing)?)
-                .await
-                .map_err(storage)?
-                .pins(),
-        ));
-    }
+    let settings = if pin_profiles {
+        read_project(db, project.ok_or(Error::Missing)?).await?
+    } else {
+        read(db, project).await?
+    };
     let effective = settings.effective().map_err(Error::Invalid)?;
     if let Some(project) = project
         && settings.next_run != Overrides::default()
@@ -87,13 +94,7 @@ pub(super) async fn freeze(
 impl SqliteJournal {
     pub async fn settings(&self, project: ProjectId) -> Result<Settings, Error> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
-        let mut settings = read(&mut tx, Some(project)).await?;
-        settings.profiles = Some(Box::new(
-            crate::profiles::read(&mut tx, project)
-                .await
-                .map_err(storage)?
-                .pins(),
-        ));
+        let settings = read_project(&mut tx, project).await?;
         tx.commit().await.map_err(storage)?;
         Ok(settings)
     }
@@ -119,13 +120,7 @@ impl SqliteJournal {
         if present.is_none() {
             return Err(Error::Missing);
         }
-        let mut settings = read(&mut tx, Some(project)).await?;
-        settings.profiles = Some(Box::new(
-            crate::profiles::read(&mut tx, project)
-                .await
-                .map_err(storage)?
-                .pins(),
-        ));
+        let mut settings = read_project(&mut tx, project).await?;
         if settings.revision != expected {
             return Err(Error::Stale);
         }

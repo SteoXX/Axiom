@@ -13,7 +13,9 @@ use std::path::Path;
 /// A scheduled adapter binds every start to the pool that supplied the
 /// grant. An ordinary local feature adapter has no such launch authority.
 pub trait WorkerThreads: FeatureThreads {
-    fn for_grant(self, launch: &Launch) -> Self;
+    fn for_grant(self, launch: &Launch) -> Result<Self, crate::clarification::Error>
+    where
+        Self: Sized;
 }
 
 /// A task can write one repository and read pinned revisions in others.

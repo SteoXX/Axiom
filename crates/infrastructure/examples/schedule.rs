@@ -8,6 +8,7 @@ use axiom_engine::{
     clarification::ProjectId,
     ids::{RequestId, RunId},
     planning::{Journal, Model, Planner, Scope, review::Request},
+    profiles::{Change as Edit, Slot},
 };
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::T3;
@@ -35,6 +36,34 @@ struct Repo {
 
 fn error(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
+}
+
+async fn qualification_profiles(db: &SqliteJournal, project: ProjectId) -> Result<(), String> {
+    let mut catalog = db.profiles(project).await.map_err(error)?;
+    for slot in [Slot::Worker, Slot::Reviewer] {
+        let template = catalog.selected(slot);
+        let mut definition = template.definition.clone();
+        definition.preferred = Some(Model::TerraHigh);
+        definition.fallback = None;
+        catalog = db
+            .change_profiles(
+                project,
+                catalog.revision,
+                Edit::Create(template.role, definition),
+            )
+            .await
+            .map_err(error)?;
+        let id = catalog
+            .profiles
+            .last()
+            .ok_or("Missing qualification profile")?
+            .id;
+        catalog = db
+            .change_profiles(project, catalog.revision, Edit::Select(slot, id))
+            .await
+            .map_err(error)?;
+    }
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -100,6 +129,7 @@ async fn main() -> Result<(), String> {
                 impacts: Default::default(),
             };
             println!("run {}", request.run);
+            qualification_profiles(db, owner).await?;
             let settings = db
                 .settings(owner)
                 .await
@@ -137,4 +167,39 @@ async fn main() -> Result<(), String> {
         g.plan().map_or(0, |p| p.tasks.len())
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn planning_freezes_qualification_copies_without_changing_builtins() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let project = db
+            .change_catalog(0, Change::Create("Fixture".into(), None))
+            .await
+            .unwrap()
+            .projects[0]
+            .id;
+        qualification_profiles(&db, project).await.unwrap();
+        let pins = db
+            .settings(project)
+            .await
+            .unwrap()
+            .effective()
+            .unwrap()
+            .profiles
+            .unwrap();
+        let original = db.profiles(project).await.unwrap();
+        assert!(pins.agents[&Slot::Planner].profile.builtin);
+        for slot in [Slot::Worker, Slot::Reviewer] {
+            let profile = &pins.agents[&slot].profile;
+            assert!(!profile.builtin);
+            assert_eq!(profile.definition.preferred, Some(Model::TerraHigh));
+            assert_eq!(profile.definition.fallback, None);
+            assert_eq!(original.builtin(profile.role).definition.preferred, None);
+        }
+    }
 }

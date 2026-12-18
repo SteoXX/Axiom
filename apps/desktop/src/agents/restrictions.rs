@@ -55,7 +55,7 @@ pub(crate) fn Restrictions(language: Language, pins: Pins, planning: Option<Mode
                     }
                 }}
             }
-            small {{l.translated("Task grants can narrow scope further. T3 has no per-file sandbox.","Le autorizzazioni dell’attività possono restringere l’ambito. T3 non isola i singoli file.")}}
+            small {{l.translated("New project launches require a dedicated Linux T3 server. Task grants can narrow scope further. T3 has no per-file sandbox.","I nuovi avvii di progetto richiedono un server T3 Linux dedicato. Le autorizzazioni dell’attività possono restringere l’ambito. T3 non isola i singoli file.")}}
         }
     }
 }

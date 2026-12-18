@@ -257,7 +257,7 @@ pub async fn drive(
         // Follow the recorded policy, never a caller's start capability.
         // The reconstructed lease carries no start or provider identity.
         Step::Inspect | Step::Recover => threads.for_grant(&saved),
-    };
+    }?;
     let grant = launch;
     let launch = &saved;
     // Cancel and launch intents serialize in the same database. Once

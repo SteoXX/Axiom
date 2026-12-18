@@ -274,23 +274,15 @@ impl LocalCli {
 }
 
 impl WorkerThreads for WorkerCli {
-    fn for_grant(mut self, launch: &Launch) -> Self {
+    fn for_grant(mut self, launch: &Launch) -> Result<Self, Error> {
         self.route = Profile::LocalCodex;
         self.custom = false;
         self.timeout_secs = 30;
-        let Ok(pin) = launch
+        if let Some(pin) = launch
             .generation
-            .agent(axiom_engine::profiles::Slot::Worker)
-        else {
-            self.admitted = None;
-            return self;
-        };
-        if let Some(pin) = pin {
-            let Ok(route) = pin.route() else {
-                self.admitted = None;
-                return self;
-            };
-            self.route = route;
+            .agent(axiom_engine::profiles::Slot::Worker)?
+        {
+            self.route = pin.route().map_err(|_| Error::Denied)?;
             self.custom = !pin.profile.builtin;
             self.timeout_secs = pin.profile.definition.timeout_secs;
         }
@@ -301,7 +293,7 @@ impl WorkerThreads for WorkerCli {
                 capacity: launch.lease.provider_capacity,
                 instance: instance.clone(),
             });
-        self
+        Ok(self)
     }
 }
 

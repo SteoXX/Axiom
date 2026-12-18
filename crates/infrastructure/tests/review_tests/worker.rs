@@ -102,8 +102,8 @@ impl Default for Threads {
 }
 
 impl axiom_engine::execution::WorkerThreads for &Threads {
-    fn for_grant(self, _: &Launch) -> Self {
-        self
+    fn for_grant(self, _: &Launch) -> Result<Self, axiom_engine::clarification::Error> {
+        Ok(self)
     }
 }
 
@@ -1123,6 +1123,22 @@ esac
         .unwrap();
     let current = worker.pool().await.unwrap();
     assert_eq!(current.capacity, 1);
+    // A resumed operation cannot inherit the default effort from a missing pin.
+    let mut damaged = db.active().await.unwrap().remove(0);
+    let mut pins = axiom_engine::profiles::Catalog::default().pins();
+    pins.agents.remove(&axiom_engine::profiles::Slot::Worker);
+    damaged
+        .generation
+        .workspace
+        .as_mut()
+        .unwrap()
+        .settings
+        .profiles = Some(Box::new(pins));
+    assert!(matches!(
+        axiom_engine::execution::WorkerThreads::for_grant(worker.clone(), &damaged),
+        Err(ProviderError::Denied)
+    ));
+    assert_eq!(db.active().await.unwrap().len(), 2);
     for grant in &grants {
         assert_eq!(grant.instance(), old.instance.as_ref());
         assert_ne!(grant.instance(), current.instance.as_ref());

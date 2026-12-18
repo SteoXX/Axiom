@@ -55,8 +55,8 @@ impl<'a> Threads<'a> {
 }
 
 impl WorkerThreads for &Threads<'_> {
-    fn for_grant(self, _: &Launch) -> Self {
-        self
+    fn for_grant(self, _: &Launch) -> Result<Self, axiom_engine::clarification::Error> {
+        Ok(self)
     }
 }
 

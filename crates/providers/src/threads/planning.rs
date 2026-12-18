@@ -1,5 +1,6 @@
 //! One local T3 planning turn. No answer, worker, linked route or fallback.
 use super::{Error, LocalCli, LocalThreads, Profile, Report, ThreadId, decode};
+use axiom_engine::feature::LaunchError;
 use axiom_engine::planning::{
     Binding, Generation, Model, PlanningThreads, Proposal, Protocol, Response,
 };
@@ -145,14 +146,12 @@ impl LocalCli {
         let Some(pin) = g.agent(Slot::Planner)? else {
             return Ok(30);
         };
-        if !pin.profile.builtin {
-            // A custom planner must run under the same dedicated native
-            // delegation and MCP policy as a scheduled worker.
-            self.worker()
-                .pool()
-                .await
-                .map_err(|_| Error::ProjectAmbiguous)?;
-        }
+        // Built-ins are also subject to the run's delegation ceiling.
+        // An ordinary profile cannot attest that delegation is disabled.
+        self.worker()
+            .pool()
+            .await
+            .map_err(|_| Error::ProjectAmbiguous)?;
         Ok(pin.profile.definition.timeout_secs)
     }
 }
@@ -170,21 +169,21 @@ impl PlanningThreads for LocalCli {
         self.check_project(g.t3_project).await
     }
 
-    async fn launch(&self, g: &Generation) -> Result<Binding, Error> {
+    async fn launch(&self, g: &Generation) -> Result<Binding, LaunchError> {
         let (model, effort) = profile(g.model);
-        let text = prompt(g)?;
+        let text = prompt(g).map_err(LaunchError::Unsent)?;
         let input = match g.protocol {
             Protocol::V1 | Protocol::V2 => crate::cli::Input::Standard(&text),
             Protocol::V3 => crate::cli::Input::Review(&text),
         };
         let (thread, turn) = self
-            .start_turn(
+            .start_turn_tracked(
                 g.t3_project,
                 &g.thread_title(),
                 input,
                 model,
                 &format!("reasoningEffort={effort}"),
-                self.planner_timeout(g).await?,
+                self.planner_timeout(g).await.map_err(LaunchError::Unsent)?,
             )
             .await?;
         Ok(Binding { thread, turn })
@@ -480,7 +479,15 @@ esac
         let cli = LocalCli(dir.path().join("absent"));
         assert_eq!(
             PlanningThreads::launch(&cli, &g).await,
-            Err(Error::ProjectAmbiguous)
+            Err(LaunchError::Unsent(Error::ProjectAmbiguous))
+        );
+        let mut builtin = g.clone();
+        let mut pins = Catalog::default().pins();
+        pins.agents.get_mut(&Slot::Planner).unwrap().depth = 0;
+        builtin.workspace.as_mut().unwrap().settings.profiles = Some(Box::new(pins));
+        assert_eq!(
+            PlanningThreads::launch(&cli, &builtin).await,
+            Err(LaunchError::Unsent(Error::ProjectAmbiguous))
         );
         let pins = g
             .workspace
@@ -497,7 +504,10 @@ esac
             .definition
             .tools
             .clear();
-        assert_eq!(PlanningThreads::launch(&cli, &g).await, Err(Error::Denied));
+        assert_eq!(
+            PlanningThreads::launch(&cli, &g).await,
+            Err(LaunchError::Unsent(Error::Denied))
+        );
     }
 
     #[test]
