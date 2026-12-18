@@ -49,8 +49,8 @@ pub async fn startup(ctx: &Context) -> Result<(), Error> {
 }
 
 pub async fn refresh(ctx: &Context, target: Target) -> Result<(), Error> {
-    let _review = if let Target::Review(run, _) = target {
-        Some(ctx.reviews.claim(run).map_err(|_| Error::Stale)?)
+    let _run = if let Target::Review(run, _) | Target::Planning(run, _, _) = target {
+        Some(ctx.runs.claim(run).map_err(|_| Error::Stale)?)
     } else {
         None
     };
