@@ -27,7 +27,11 @@ async fn journal() -> Result<SqliteJournal, Error> {
 }
 
 async fn decide(command: Command) -> Result<(), Error> {
-    match crate::lifecycle::submit(command).await {
+    // A failed attach cannot have dispatched the answer. Preserve its draft.
+    let client = crate::lifecycle::client()
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    match client.workflow(command).await {
         Ok(Reply::Decision(result)) => result,
         _ => Err(Error::Unconfirmed),
     }
@@ -188,6 +192,11 @@ fn Queue(
             .map_or(0, Vec::len);
     let active = entries.and_then(|rows| active_question(rows, selected()));
     let disabled = busy();
+    let cannot_submit = disabled
+        || crate::lifecycle::status()
+            .read()
+            .as_ref()
+            .is_none_or(|s| s.reconciling);
     rsx! {
         style { {include_str!("inbox.css")} }
         section { class: "inbox",
@@ -237,9 +246,9 @@ fn Queue(
                                                     if f.unmet { strong {class:"notice","{review_labels.unmet}"} }
                                                     div {class:"inbox-footer",
                                                         button {class:"budget-run", disabled, onclick: move |_| open_run.call(target.clone()), "{labels.open_run}" }
-                                                        button {class:"primary",disabled,onclick:move |_|decide((run,revision,accept.clone(),true)),"{review_labels.confirm}"}
+                                                        button {class:"primary",disabled:cannot_submit,onclick:move |_|decide((run,revision,accept.clone(),true)),"{review_labels.confirm}"}
                                                         if !f.unmet {
-                                                            button {disabled,onclick:move |_|decide((run,revision,dismiss.clone(),false)),"{review_labels.dismiss}"}
+                                                            button {disabled:cannot_submit,onclick:move |_|decide((run,revision,dismiss.clone(),false)),"{review_labels.dismiss}"}
                                                         }
                                                     }
                                                 }
@@ -285,8 +294,8 @@ fn Queue(
                                     for problem in &stop.problems { code { "{problem}" } }
                                     p { "{labels.budget_help}" }
                                     div { class:"inbox-footer",
-                                        button { disabled, onclick: move |_| answer_stop((halt.clone(), Resolution::Stop)), "{labels.stop_here}" }
-                                        button { class:"primary", disabled, onclick: move |_| answer_stop((manual.clone(), Resolution::Manual)), "{labels.manual} · {labels.suggested}" }
+                                        button { disabled:cannot_submit, onclick: move |_| answer_stop((halt.clone(), Resolution::Stop)), "{labels.stop_here}" }
+                                        button { class:"primary", disabled:cannot_submit, onclick: move |_| answer_stop((manual.clone(), Resolution::Manual)), "{labels.manual} · {labels.suggested}" }
                                     }
                                 }
                             }
@@ -342,7 +351,7 @@ fn Queue(
                                             Editor { key: "{id}", question: question.clone(), language, disabled,
                                                 submit: move |answer| submit((context.clone(), Some(answer))) }
                                         } else {
-                                            Native { key: "{id}", context: context.clone(), language, discovery, disabled,
+                                            Native { key: "{id}", context: context.clone(), language, discovery, disabled:cannot_submit,
                                                 inspect: move |context| submit((context, None)) }
                                         }
                                         div {class:"inbox-footer",
@@ -362,9 +371,9 @@ fn Queue(
                         summary {"{language.live().archive} · {rows.len()}"}
                         for (entry,disposition) in rows {
                             article {key:"{entry.context.id}",
-                                small {class: if *disposition==ArchiveState::Resolved {"resolved"}else{"expired"},
+                                small {class: if matches!(disposition, ArchiveState::Resolved|ArchiveState::Answered(_)) {"resolved"}else{"expired"},
                                     {match disposition {
-                                        ArchiveState::Resolved=>language.live().resolved,
+                                        ArchiveState::Resolved|ArchiveState::Answered(_)=>language.live().resolved,
                                         ArchiveState::Expired=>language.live().expired,
                                         ArchiveState::Revised=>language.live().revised,
                                         ArchiveState::Interrupted=>language.live().interrupted,
@@ -372,6 +381,13 @@ fn Queue(
                                 }
                                 code {"{labels.run} · {entry.context.run} · {labels.plan} v{entry.context.revision.0}"}
                                 strong {"{entry.question.as_ref().map_or(labels.native,|q|&q.question)}"}
+                                if let ArchiveState::Answered(answer)=disposition {
+                                    strong {"{labels.answer}"}
+                                    if let Some(choice)=answer.choice.and_then(|n| n.checked_sub(1)).and_then(|i| entry.question.as_ref()?.choices.get(usize::from(i))) {
+                                        p {"{choice.label}"}
+                                    }
+                                    if !answer.text.is_empty() {p {"{answer.text}"}}
+                                }
                                 if let Some(head)=&entry.context.candidate {code {"SHA · {head}"}}
                                 details {
                                     summary {"{labels.original}"}
@@ -499,7 +515,12 @@ fn Editor(
 ) -> Element {
     let labels = language.inbox();
     let mut draft = use_signal(Answer::default);
-    let ready = !disabled && draft.read().valid(&question);
+    let ready = !disabled
+        && crate::lifecycle::status()
+            .read()
+            .as_ref()
+            .is_some_and(|s| !s.reconciling)
+        && draft.read().valid(&question);
     rsx! {
         h2 { "{question.question}" }
         p { "{question.reason}" }

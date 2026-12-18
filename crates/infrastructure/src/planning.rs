@@ -213,7 +213,7 @@ impl SqliteJournal {
                     && previous.revision == after.revision;
                 let disposition = match &after.state {
                     State::Clarified(answer) if answer.decision == decision => {
-                        Disposition::Resolved
+                        Disposition::Answered(answer.answer.clone())
                     }
                     State::Interrupted | State::Failed | State::ModelRejected => {
                         Disposition::Interrupted

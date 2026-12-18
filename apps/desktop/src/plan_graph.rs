@@ -123,7 +123,7 @@ pub(crate) fn PlanGraph(
     tasks: Vec<Task>,
     schedule: Option<axiom_engine::scheduler::Schedule>,
     selected: Option<TaskId>,
-    waiting: Option<TaskId>,
+    #[props(default)] waiting: Vec<TaskId>,
     viewport: Option<Signal<Viewport>>,
     onselect: EventHandler<TaskId>,
 ) -> Element {
@@ -218,7 +218,7 @@ pub(crate) fn PlanGraph(
                                 let id=task.id.clone();
                                 let mount_id=id.clone();
                                 let state=schedule.as_ref().and_then(|s|s.tasks.iter().find(|t|t.id==id)).map(|t|t.state);
-                                let is_waiting=waiting.as_ref()==Some(&id);
+                                let is_waiting=waiting.contains(&id);
                                 let marker=match state {
                                     _ if is_waiting =>"waiting",
                                     Some(axiom_engine::scheduler::TaskState::Active(a)) if a.unknown || a.invalid_scope =>"waiting",

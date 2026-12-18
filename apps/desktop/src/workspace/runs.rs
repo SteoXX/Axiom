@@ -314,6 +314,11 @@ fn tasks(generation: &Generation) -> &[Task] {
 }
 
 impl Focus {
+    fn select_task(&mut self, run: RunId, task: TaskId) {
+        self.run = Some(run);
+        self.task = Some((run, task));
+    }
+
     fn choose_run<'a>(&self, entries: &'a [Entry]) -> Option<&'a Entry> {
         entries
             .iter()
