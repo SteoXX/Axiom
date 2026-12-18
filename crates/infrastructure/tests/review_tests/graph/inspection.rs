@@ -408,6 +408,12 @@ async fn an_exhausted_problem_does_not_consume_the_third_cycle_for_an_independen
 
 #[tokio::test]
 async fn a_dispute_does_not_defer_or_reopen_a_confirmed_stop() {
+    for answered in [false, true] {
+        check_existing_stop(answered).await;
+    }
+}
+
+async fn check_existing_stop(answered: bool) {
     use super::super::scheduler::set;
     use axiom_engine::settings::Limit;
     let dir = tempfile::tempdir().unwrap();
@@ -425,7 +431,17 @@ async fn a_dispute_does_not_defer_or_reopen_a_confirmed_stop() {
         .unwrap();
     assert!(r.disputed());
     assert_eq!(r.stopped.len(), 1);
-    assert_eq!(db.budget_inbox(None).await.unwrap().len(), 1);
+    let mut inbox = db.budget_inbox(None).await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    if answered {
+        db.answer_budget(
+            RequestId::new(),
+            &inbox.pop().unwrap().stop,
+            axiom_engine::quality::Resolution::Manual,
+        )
+        .await
+        .unwrap();
+    }
     assert_eq!(db.disputed_reviews(None).await.unwrap().len(), 1);
     set(&db, project, Layer::Ceilings, &[]).await;
     let disputed = &r
@@ -446,7 +462,7 @@ async fn a_dispute_does_not_defer_or_reopen_a_confirmed_stop() {
     assert_eq!(resolved.stage, Stage::Exhausted);
     assert!(!resolved.clear());
     assert!(!resolved.repairable());
-    assert_eq!(db.budget_inbox(None).await.unwrap().len(), 1);
+    assert_eq!(db.budget_inbox(None).await.unwrap(), inbox);
     assert!(db.disputed_reviews(None).await.unwrap().is_empty());
 }
 
@@ -499,12 +515,31 @@ async fn optional_note_survives_a_verified_repair_without_another_attempt() {
 
 #[tokio::test]
 async fn relaxing_a_temporary_cap_cannot_revive_optional_work_after_an_independent_fix() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, key, result) = after_independent_fix(dir.path(), Severity::Cosmetic, true).await;
+    assert!(result.clear());
+    assert_eq!(result.stage, Stage::Reviewed);
+    assert!(result.stopped.contains(&key));
+    assert!(!result.repairable());
+    assert!(db.budget_inbox(None).await.unwrap().is_empty());
+    assert_eq!(db.repair_budget(run).await.unwrap().attempts[&key], 1);
+}
+
+async fn after_independent_fix(
+    dir: &Path,
+    severity: Severity,
+    relax: bool,
+) -> (
+    SqliteJournal,
+    RunId,
+    axiom_engine::quality::ProblemId,
+    axiom_infrastructure::inspection::Review,
+) {
     use super::super::scheduler::set;
     use axiom_engine::settings::Limit;
-    let dir = tempfile::tempdir().unwrap();
     let mut settings = Overrides::default();
     settings.flags.insert(Flag::CosmeticFixes, true);
-    let (db, run, _) = ready_with(dir.path(), "filter-v1\nspacing", settings).await;
+    let (db, run, _) = ready_with(dir, "filter-v1\nspacing", settings).await;
     let mut reviewer = Reviewer::reporting(VERSION);
     reviewer.notes.push(Severity::Cosmetic);
     db.start_review(run, &reviewer).await.unwrap();
@@ -512,7 +547,7 @@ async fn relaxing_a_temporary_cap_cannot_revive_optional_work_after_an_independe
     let project = first.candidate().input.project;
     let key = &first.findings[0].key;
     db.repair_review(run, first.revision).await.unwrap();
-    writer(dir.path(), &db, "filter-v1 fixed\nspacing", true).await;
+    writer(dir, &db, "filter-v1 fixed\nspacing", true).await;
 
     set(&db, project, Layer::Ceilings, &[(Limit::Attempts, 1)]).await;
     reviewer.value = "clean";
@@ -521,20 +556,67 @@ async fn relaxing_a_temporary_cap_cannot_revive_optional_work_after_an_independe
     let second = db.inspect_review(run, &reviewer).await.unwrap();
     assert!(second.stopped.contains(key));
     assert!(second.repairable());
-    set(&db, project, Layer::Ceilings, &[(Limit::Attempts, 2)]).await;
-    assert_eq!(db.review_limits(run).await.unwrap().attempts, 2);
+    assert!(db.budget_inbox(None).await.unwrap().is_empty());
+    if relax {
+        set(&db, project, Layer::Ceilings, &[(Limit::Attempts, 2)]).await;
+        assert_eq!(db.review_limits(run).await.unwrap().attempts, 2);
+    }
     db.repair_review(run, second.revision).await.unwrap();
-    writer(dir.path(), &db, "filter-v1 final\nspacing", true).await;
+    writer(dir, &db, "filter-v1 final\nspacing", true).await;
+    db.close().await;
+
+    let db = SqliteJournal::open(dir).await.unwrap();
+    reviewer.extra = false;
+    reviewer.notes[0] = severity;
+    db.start_review(run, &reviewer).await.unwrap();
+    let result = db.inspect_review(run, &reviewer).await.unwrap();
+    (db, run, key.clone(), result)
+}
+
+#[tokio::test]
+async fn stopped_cosmetic_becoming_blocking_creates_one_decision() {
+    check_promoted_stop(false).await;
+}
+
+#[tokio::test]
+async fn stopped_cosmetic_becoming_blocking_after_relaxation_keeps_original_stop() {
+    check_promoted_stop(true).await;
+}
+
+async fn check_promoted_stop(relax: bool) {
+    use axiom_engine::{quality::Resolution as Answer, settings::Limit};
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, key, result) = after_independent_fix(dir.path(), Severity::High, relax).await;
+    assert!(!result.clear());
+    assert_eq!(result.stage, Stage::Exhausted);
+    assert!(!result.repairable());
+    let budget = db.repair_budget(run).await.unwrap();
+    assert_eq!((budget.cycles, budget.attempts[&key]), (2, 1));
+    let inbox = db.budget_inbox(None).await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    let stop = &inbox[0].stop;
+    assert_eq!(stop.problems, [key].into());
+    assert_eq!(
+        (stop.limit, stop.maximum, stop.used),
+        (Limit::Attempts, 1, 1)
+    );
     db.close().await;
 
     let db = SqliteJournal::open(dir.path()).await.unwrap();
-    reviewer.extra = false;
-    db.start_review(run, &reviewer).await.unwrap();
-    let result = db.inspect_review(run, &reviewer).await.unwrap();
-    assert!(result.clear());
-    assert_eq!(result.stage, Stage::Reviewed);
-    assert!(result.stopped.contains(key));
-    assert!(!result.repairable());
+    assert_eq!(db.budget_inbox(None).await.unwrap(), inbox);
+    assert!(db.repair_review(run, result.revision).await.is_err());
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.answer_budget(RequestId::new(), stop, Answer::Manual)
+        .await
+        .unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert!(
+        db.answer_budget(RequestId::new(), stop, Answer::Stop)
+            .await
+            .is_err()
+    );
     assert!(db.budget_inbox(None).await.unwrap().is_empty());
-    assert_eq!(db.repair_budget(run).await.unwrap().attempts[key], 1);
+    assert_eq!(db.review(run).await.unwrap().unwrap(), result);
+    assert_eq!(db.repair_budget(run).await.unwrap(), budget);
 }

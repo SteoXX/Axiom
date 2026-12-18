@@ -121,6 +121,7 @@ pub(super) async fn verified(
         }
     }
     r.stopped.retain(|key| !keys.contains(key));
+    r.optional_limits.retain(|key, _| !keys.contains(key));
     let c = r.candidate();
     let budget = quality::budget(tx, c.run).await.map_err(storage)?;
     keys.retain(|key| budget.attempts.contains_key(key));
@@ -183,7 +184,12 @@ pub(super) async fn exhausted(
     let keys: BTreeSet<_> = review
         .findings
         .iter()
-        .filter(|f| review.eligible(f))
+        // An existing stop rules out a grant, but a newly confirmed blocker
+        // still needs a decision. A queued batch cannot change severity.
+        .filter(|f| {
+            review.eligible(f)
+                || (!charged && f.disposition == Disposition::Confirmed && f.blocking())
+        })
         .map(|f| f.key.clone())
         .collect();
     if keys.is_empty() && (charged || review.stopped.is_empty()) {
@@ -199,12 +205,24 @@ pub(super) async fn exhausted(
             .await
             .map_err(storage)?
             .is_some();
+        if review.stopped.contains(&key) {
+            if !held {
+                // Older snapshots only recorded the number already spent.
+                let maximum = review.optional_limits.get(&key).copied().unwrap_or(used);
+                quality::promote_stop(tx, run, key, maximum, used)
+                    .await
+                    .map_err(storage)?;
+            }
+            continue;
+        }
         if held || cycles_spent || over(used, limits.attempts) {
             review.stopped.insert(key.clone());
             // Preserve a previously answered stop. Keep unequal streaks in
             // separate receipts so partial resolution cannot misstate usage.
             if !held && review.findings.iter().any(|f| f.key == key && f.blocking()) {
                 denied.insert(key);
+            } else if !held && !cycles_spent {
+                review.optional_limits.insert(key, limits.attempts);
             }
         }
     }
