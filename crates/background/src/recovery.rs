@@ -49,6 +49,21 @@ pub async fn startup(ctx: &Context) -> Result<(), Error> {
 }
 
 pub async fn refresh(ctx: &Context, target: Target) -> Result<(), Error> {
+    let _review = if let Target::Review(run, _) = target {
+        Some(ctx.reviews.claim(run).map_err(|_| Error::Stale)?)
+    } else {
+        None
+    };
+    let _implementation = if matches!(target, Target::Implementation(_) | Target::Draft(_)) {
+        Some(
+            ctx.implementation
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| Error::Stale)?,
+        )
+    } else {
+        None
+    };
     let mut selected = None;
     for operation in ctx.db.pending_recovery().await? {
         if operation.target()? == target {

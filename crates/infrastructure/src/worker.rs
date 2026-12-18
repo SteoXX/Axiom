@@ -16,12 +16,13 @@ use std::path::Path;
 
 fn journal_error(error: ScheduleError) -> Error {
     match error {
+        ScheduleError::Paused => Error::Busy,
         ScheduleError::Stale => Error::Stale,
         ScheduleError::Storage => Error::Storage,
         ScheduleError::Offline => Error::Provider(ProviderError::Unavailable),
         ScheduleError::Profile => Error::Provider(ProviderError::ProjectAmbiguous),
         ScheduleError::Limit => Error::Provider(ProviderError::Limit),
-        ScheduleError::Worker => Error::Uncertain,
+        ScheduleError::Worker | ScheduleError::Unconfirmed => Error::Uncertain,
         ScheduleError::Invalid | ScheduleError::Confirmation | ScheduleError::Unapproved => {
             Error::InvalidInput
         }

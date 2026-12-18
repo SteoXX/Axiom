@@ -5,6 +5,8 @@ mod history;
 mod implementation;
 mod inbox;
 mod inspection;
+mod lifecycle;
+mod live;
 pub(crate) mod pipeline;
 mod planning;
 mod publication;
@@ -241,6 +243,7 @@ impl Language {
     pub fn problem(self, error: axiom_engine::clarification::Error) -> &'static str {
         use axiom_engine::clarification::Error::*;
         match error {
+            Paused => self.lifecycle().resume_hint,
             Limit => self.translated(
                 "Agent limit reached. Wait for active work to finish before starting another turn.",
                 "Limite di agenti raggiunto. Attendi la conclusione delle attività prima di avviare un altro turno.",

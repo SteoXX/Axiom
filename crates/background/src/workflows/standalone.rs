@@ -112,24 +112,46 @@ fn observe(ctx: &Context, planner: Planner<SqliteJournal, LocalCli>, mut current
 
 type Local = Feature<SqliteJournal, Git, LocalCli>;
 
+async fn local(db: &SqliteJournal) -> Result<Local, feature::Error> {
+    Ok(Feature {
+        journal: db.clone(),
+        git: Git,
+        threads: provider().await?,
+    })
+}
+
 pub async fn implement(
     ctx: &Context,
     revision: i64,
     action: Implementation,
 ) -> Result<Option<Run>, feature::Error> {
     let db = &ctx.db;
-    match action {
-        Implementation::Publish(target, head) => {
-            return delivery::publish(db, &Git, &Github, revision, target, &head)
-                .await
-                .map(Some);
-        }
-        Implementation::Reconcile => {
-            return delivery::reconcile(db, &Git, &Github, revision)
-                .await
-                .map(Some);
+    let claim = || {
+        ctx.implementation
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| feature::Error::Busy)
+    };
+    let run = match action {
+        Implementation::Start(path, request) => {
+            let permit = claim()?;
+            let engine = local(db).await?;
+            let root = worktree_root(&ctx.profile).await?;
+            let run = engine.implement(revision, &path, &root, request).await?;
+            let owner = ctx.clone();
+            let original = run.clone();
+            ctx.spawn(async move {
+                let _permit = permit;
+                follow(&owner, engine, original).await;
+            });
+            run
         }
         Implementation::Inspect => {
+            // Both inspect_local and reconcile can append a recovered receipt.
+            // Never advance the revision while its original writer is active.
+            let Ok(_permit) = claim() else {
+                return db.current().await;
+            };
             let Some(run) = inspect_local(db, &Git).await? else {
                 return Ok(None);
             };
@@ -150,28 +172,42 @@ pub async fn implement(
                     Err(error) => note_implementation(ctx, &run, error.into()).await,
                 }
             }
-            return Ok(Some(run));
+            run
         }
-        _ => {}
-    }
-    let engine = Feature {
-        journal: db.clone(),
-        git: Git,
-        threads: provider().await?,
+        Implementation::Verify => {
+            let _permit = claim()?;
+            local(db).await?.verify_candidate(revision).await?
+        }
+        Implementation::Cancel => {
+            // A live provider turn can still be cancelled. Abandonment of a
+            // commit or check requires an absent owner, otherwise its pending
+            // receipt would lose the compare-and-swap on this revision.
+            let permit = claim().ok();
+            if permit.is_none() {
+                let current = db
+                    .current()
+                    .await?
+                    .filter(|run| run.revision == revision)
+                    .ok_or(feature::Error::Stale)?;
+                if current
+                    .implementation
+                    .is_some_and(|task| task.stage != Stage::Worker)
+                {
+                    return Err(feature::Error::Busy);
+                }
+            }
+            local(db).await?.cancel(revision).await?
+        }
+        Implementation::Publish(target, head) => {
+            let _permit = claim()?;
+            delivery::publish(db, &Git, &Github, revision, target, &head).await?
+        }
+        Implementation::Reconcile => {
+            let _permit = claim()?;
+            delivery::reconcile(db, &Git, &Github, revision).await?
+        }
     };
-    match action {
-        Implementation::Start(path, request) => {
-            let root = worktree_root(&ctx.profile).await?;
-            let run = engine.implement(revision, &path, &root, request).await?;
-            let owner = ctx.clone();
-            let original = run.clone();
-            ctx.spawn(async move { follow(&owner, engine, original).await });
-            Ok(Some(run))
-        }
-        Implementation::Verify => engine.verify_candidate(revision).await.map(Some),
-        Implementation::Cancel => engine.cancel(revision).await.map(Some),
-        _ => unreachable!("inspection and delivery handled before provider discovery"),
-    }
+    Ok(Some(run))
 }
 
 fn running(run: &Run) -> bool {
@@ -190,8 +226,8 @@ async fn follow(ctx: &Context, engine: Local, mut run: Run) {
         tokio::time::sleep(INTERVAL).await;
         let next = match engine.reconcile().await {
             Ok(next) => next,
-            // A second window can finish the same observation first. Only
-            // follow that receipt if it still identifies this exact launch.
+            // Cancellation can advance the revision during observation.
+            // Follow only the original launch and retain the cancellation.
             Err(feature::Error::Stale) => match engine.journal.current().await {
                 Ok(Some(next)) if next.revision > run.revision => next,
                 _ => return,

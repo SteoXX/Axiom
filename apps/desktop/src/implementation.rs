@@ -1,7 +1,7 @@
 mod delivery;
 
 use crate::{
-    canvas::{WorkspaceView, launcher, spawn_for_tool},
+    canvas::{WorkspaceView, eligible, spawn_for_tool},
     discovery::{DiscoveryPanel, Report},
     messages::Language,
     profile_path,
@@ -223,15 +223,15 @@ fn begin(selected: Signal<WorkspaceView>, state: Signal<View>, discovery: Report
 // User events must come from the visible tool. Already accepted work and
 // observations of its original turn are independent of the displayed view.
 fn dispatch(mut state: Signal<View>, discovery: Report, action: Action) {
-    let cli = launcher(discovery);
+    let available = eligible(discovery);
     {
         let current = state.peek();
         if (current.busy() && !(action.is_delivery() && current.accepts_delivery()))
             || match &action {
                 Action::Inspect => false,
-                Action::Start(..) => cli.is_none() || !current.can_start(),
-                Action::Verify => cli.is_none() || !current.can_verify(),
-                Action::Cancel(kind) => cli.is_none() || current.cancellation() != Some(*kind),
+                Action::Start(..) => !available || !current.can_start(),
+                Action::Verify => !available || !current.can_verify(),
+                Action::Cancel(kind) => !available || current.cancellation() != Some(*kind),
                 Action::Publish(approval) => !current
                     .publishable_run()
                     .is_some_and(|run| approval.matches(run)),
@@ -327,7 +327,7 @@ pub(crate) fn use_observation(
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let poll = state.peek().should_poll(
-                launcher(discovery).is_some(),
+                eligible(discovery),
                 *selected.peek() == WorkspaceView::Implementation,
             );
             if poll {
@@ -347,7 +347,7 @@ pub(crate) fn ImplementationPanel(
 ) -> Element {
     use_effect(move || begin(selected, state, discovery, Action::Inspect));
     let current = state.read();
-    let online = launcher(discovery).is_some();
+    let online = eligible(discovery);
     let run = current.run.as_ref();
     let task = run.and_then(|run| run.implementation.as_ref());
     let (active, status, tone) = status(language, &current);
@@ -454,7 +454,7 @@ fn RequestForm(
     let inputs = draft.read();
     let current = state.read();
     let busy = current.busy();
-    let disabled = busy || !current.can_start() || launcher(discovery).is_none() || !inputs.valid();
+    let disabled = busy || !current.can_start() || !eligible(discovery) || !inputs.valid();
     let repository = text.repository;
     let criteria = text.criteria;
     let command = text.command;
@@ -497,6 +497,52 @@ fn RequestForm(
     }
 }
 
+// The activity feed never receives raw streams. This older, private evidence
+// viewer also suppresses the complete transcript on a credential marker,
+// including any continuation lines of a certificate or authentication header.
+fn private_output(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    [
+        "authorization",
+        "password",
+        "passwd",
+        "secret",
+        "private key",
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_key",
+        "token=",
+        "token:",
+        "token ",
+        "token\"",
+        "bearer ",
+        "cookie:",
+        "ghp_",
+        "github_pat_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "sk-",
+        "xoxb-",
+        "akia",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
+        || output.split_whitespace().any(|word| {
+            word.contains('@')
+                || word
+                    .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+                    .any(|value| {
+                        value.len() >= 32
+                            && !value.bytes().all(|c| c.is_ascii_hexdigit())
+                            && value.bytes().any(|c| c.is_ascii_digit())
+                            && value.bytes().any(|c| c.is_ascii_uppercase())
+                    })
+        })
+}
+
 fn details(language: Language, task: &Implementation) -> Element {
     let text = language.implementation_messages();
     let empty_output = text.empty_output;
@@ -527,10 +573,12 @@ fn details(language: Language, task: &Implementation) -> Element {
                         "{no_exit} · {evidence.duration_ms} ms"
                     }
                 }
-                details { open: true,
+                details {
                     summary { "{text.test_output}" }
                     if evidence.output.is_empty() {
                         p { "{empty_output}" }
+                    } else if private_output(&evidence.output) {
+                        p { "{text.protected_output}" }
                     } else {
                         pre { id: "implementation-test-output", tabindex: "0", "{evidence.output}" }
                     }
@@ -696,6 +744,22 @@ fn cancellation_warning(language: Language, kind: Cancellation) -> Option<&'stat
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn private_transcripts_are_hidden_as_a_unit() {
+        for text in [
+            "ok\nAuthorization: Basic dummy",
+            "ghp_example",
+            "API_KEY=dummy",
+            "-----BEGIN PRIVATE KEY-----\nexample",
+            "https://user:pass@example.invalid",
+        ] {
+            assert!(super::private_output(text));
+        }
+        assert!(!super::private_output(
+            "test result: ok. 4 passed, 0 failed"
+        ));
+    }
+
     use super::*;
     use axiom_engine::{
         clarification::{ProjectId, TurnId},

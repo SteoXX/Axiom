@@ -2,7 +2,7 @@
 mod publication;
 pub(crate) mod review;
 use crate::{
-    canvas::{launcher, spawn_for_tool},
+    canvas::{eligible, spawn_for_tool},
     discovery::Report,
     messages::Language,
     profile_path,
@@ -109,11 +109,15 @@ pub(crate) fn use_snapshot(
     // T3 eligibility changes on discovery. Telemetry updates must not
     // repeatedly invoke the provider CLI while a check is running.
     let pool = use_resource(move || {
-        let cli = launcher(discovery);
+        let available = eligible(discovery);
         async move {
-            match cli {
-                Some(cli) => cli.worker().pool().await,
-                None => Err(Error::Offline),
+            use axiom_background::workflows::{Command, Reply};
+            if !available {
+                return Err(Error::Offline);
+            }
+            match crate::lifecycle::submit(Command::Eligibility).await {
+                Ok(Reply::Eligibility(result)) => result,
+                _ => Err(Error::Offline),
             }
         }
     });
@@ -165,7 +169,7 @@ pub(crate) fn use_snapshot(
             let operation = schedule
                 .as_ref()
                 .and_then(|s| s.tasks.iter().find(|t| Some(&t.id) == id.as_ref()))
-                .and_then(|t| t.operation);
+                .and_then(|t| t.current_operation());
             let worker = match operation {
                 Some(op) => db.worker_run(op).await.map_err(worker_error)?,
                 None => None,
@@ -236,8 +240,9 @@ async fn submit(command: ScheduleCommand) -> Result<(), Error> {
         Ipc::Schedule(problem) => problem,
         Ipc::Storage => Error::Storage,
         Ipc::Stale => Error::Stale,
-        Ipc::Paused | Ipc::Reconciling => Error::Limit,
-        Ipc::Uncertain => Error::Worker,
+        Ipc::Paused => Error::Paused,
+        Ipc::Reconciling => Error::Stale,
+        Ipc::Uncertain | Ipc::Protocol => Error::Unconfirmed,
         _ => Error::Offline,
     })
 }

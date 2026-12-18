@@ -73,6 +73,8 @@ impl History {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Error {
+    /// A mutation may have completed before its reply was lost.
+    Unconfirmed,
     Invalid(Invalid),
     Missing,
     Stale,

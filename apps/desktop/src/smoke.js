@@ -138,7 +138,8 @@ if ((await waitFor("#history-status:enabled")).value !== "1") {
 (await waitFor('#pause-engine[aria-pressed="false"]:enabled')).click();
 (await waitFor('#pause-engine[aria-pressed="true"]:enabled')).click();
 await waitFor('#pause-engine[aria-pressed="false"]:enabled');
-const agents = await waitFor("#settings-ProjectAgents:enabled");
+await waitFor("#settings-ProjectAgents:enabled");
+const agents = () => shell.querySelector("#settings-ProjectAgents");
 const defaults = {
     GlobalAgents: 5, ProjectAgents: 3, RepairCycles: 3, Attempts: 2, Depth: 2,
     IndependentReview: true, CosmeticFixes: false, AutomaticMerge: false,
@@ -156,8 +157,10 @@ async function checkDefaults() {
     }
 }
 async function saveLayer() {
+    const revision = (await waitFor("#settings-revision")).textContent;
     (await waitFor("#settings-save:enabled")).click();
-    await waitFor("#scope-User:enabled");
+    await until(() => shell.querySelector("#settings-revision")?.textContent !== revision
+        && shell.querySelector("#scope-User:enabled"), () => "No new saved settings revision");
 }
 async function chooseFlag(name, value) {
     const input = await waitFor(`#settings-${name}:enabled`);
@@ -211,7 +214,7 @@ for (const scope of ["Project", "User", "NextRun", "Ceilings"]) {
     reset.click();
     await checkDefaults();
     await saveLayer();
-    if (agents.value || Array.from(shell.querySelectorAll(".settings-editor select")).some(item => item.value)) {
+    if (agents().value || Array.from(shell.querySelectorAll(".settings-editor select")).some(item => item.value)) {
         throw new Error(`Reset left a stale override in ${scope}`);
     }
 }
@@ -238,7 +241,7 @@ for (const language of [nextLanguage, initialLanguage]) {
     await verifyMetadata(language);
     const inherited = await waitFor('[data-inherited-limit="ProjectAgents"]');
     const expected = language === "it" ? "Ereditato · 2 (Utente)" : "Inherited · 2 (User)";
-    if (!inherited.textContent.includes(expected) || agents.value !== "3") {
+    if (!inherited.textContent.includes(expected) || agents().value !== "3") {
         throw new Error("A project override hid the inherited user limit");
     }
     await effectiveSetting("ProjectAgents", 1);
@@ -463,6 +466,28 @@ const savedTask = await waitFor('[data-task="step-2"]');
 if (!savedTask.textContent.includes("Project 4 task 2") || shell.querySelectorAll(".run-row").length !== 2) {
     throw new Error("Run or task selection crossed project boundaries");
 }
+// Inspect the saved task through Canvas. The missing provider cannot supply
+// a price. Refresh and switch presentation without replacing the graph.
+(await waitFor("#open-pipeline:enabled")).click();
+const currentTask = await waitFor('.live-inspector[data-task="step-2"]');
+const cost = shell.lang === "it" ? "Costo rilevato" : "Observed cost";
+const unknown = shell.lang === "it" ? "Sconosciuto" : "Unknown";
+if (!Array.from(currentTask.querySelectorAll("dt")).some(term =>
+    term.textContent === cost && term.nextElementSibling?.textContent === unknown)) {
+    throw new Error("Missing usage was presented as an observed price");
+}
+const list = await waitFor(".map-tools button:nth-child(2)");
+list.click();
+const second = await waitFor('.map-list [data-node="step-2"][aria-pressed=true]');
+second.focus();
+second.dispatchEvent(new KeyboardEvent("keydown", {key: "Home", bubbles: true}));
+await waitFor('.live-inspector[data-task="step-1"]');
+(await waitFor("#refresh-project")).click();
+(await waitFor(".map-tools button:first-child")).click();
+await waitFor('.map-window [data-node="step-1"][aria-pressed=true]');
+if (!second.isConnected) throw new Error("Refreshing replaced the focused graph");
+(await waitFor("#changes")).click();
+await waitFor('.changes-layout [data-task="step-1"]');
 // A proposal created before registration stays inspectable offline. The
 // linked registration must not confer permission to approve an old plan.
 (await waitFor("#open-review:enabled")).click();

@@ -113,3 +113,8 @@
 .inbox .budget-decision { margin-top: 1rem; }
 .inbox-finding { display:grid; gap:.45rem; border-top:1px solid #454951; padding-top:.8rem; }
 .inbox-finding code { white-space:pre-wrap; }
+.inbox-archive { margin-top:1.75rem; border-top:1px solid var(--line); padding-top:1rem; }
+.inbox-archive article { margin-top:.75rem; padding:.9rem 1rem; background:var(--surface); border-radius:.6rem; }
+.inbox-archive article > * { display:block; margin:.25rem 0; }
+.inbox-archive .expired { color:#ffc66d; }
+.inbox-archive .resolved { color:#69d8b1; }

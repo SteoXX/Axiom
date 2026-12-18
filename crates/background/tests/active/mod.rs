@@ -20,7 +20,15 @@ fn cli(dir: &Path) {
         &cli,
         r#"#!/bin/sh
 case "$*" in
-  --version) echo 't3 v0.1.16';;
+  --version)
+    if test -f "$T3CODE_HOME/hold-discovery"; then
+      touch "$T3CODE_HOME/discovering"
+      for i in $(seq 1 400); do
+        if ! test -f "$T3CODE_HOME/hold-discovery"; then break; fi
+        sleep .02
+      done
+    fi
+    echo 't3 v0.1.16';;
   --help) printf 'SUBCOMMANDS\n  thread\n';;
   'thread --help') printf 'SUBCOMMANDS\n  start\n  list\n  send\n  show\n';;
   'thread '*" --help") printf 't3 thread %s [flags]\nFLAGS\n  --json\n  --project\n' "$2";;
@@ -320,4 +328,130 @@ async fn cancel_preserves_the_active_lease_and_quit_drains_the_check() {
     assert_eq!(record.suite.unwrap().evidence[0].exit, Some(0));
     assert_eq!(fs::read_to_string(dir.join("checks")).unwrap(), "start\n");
     assert!(!dir.join("unexpected").exists());
+}
+
+#[tokio::test]
+async fn admission_waits_for_the_first_outstanding_lease_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    cli(dir);
+    let (db, generation) = approved(dir).await;
+    db.enqueue_local(RequestId::new(), &generation, Default::default(), true)
+        .await
+        .unwrap();
+    // Simulate process loss after reservation but before a launch receipt.
+    db.reserve(&Provider::local(1)).await.unwrap().unwrap();
+    fs::write(dir.join("hold-discovery"), "").unwrap();
+    let mut host = Host::start(dir);
+    timeout(Duration::from_secs(10), async {
+        while !dir.join("discovering").exists() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no receipt scan");
+    let client = Client::attach(dir).await.unwrap();
+    assert!(client.status().await.unwrap().reconciling);
+    assert_eq!(
+        client
+            .schedule(ScheduleCommand::Enqueue(
+                Box::new(generation),
+                Default::default()
+            ))
+            .await,
+        Err(axiom_background::Error::Reconciling)
+    );
+    fs::remove_file(dir.join("hold-discovery")).unwrap();
+    let ready = connect(dir).await;
+    ready.quit(&ready.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
+    assert!(!dir.join("checks").exists());
+    assert!(!dir.join("unexpected").exists());
+}
+
+#[tokio::test]
+async fn inspection_cannot_take_over_an_automatic_review_from_another_window() {
+    use axiom_background::workflows::{
+        Command, Reply,
+        review::{Action, Request},
+    };
+    use axiom_engine::feature::Error;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    cli(dir);
+    let (db, generation) = approved(dir).await;
+    let run = generation.input.run;
+    let mut host = Host::start(dir);
+    let owner = connect(dir).await;
+    let viewer = connect(dir).await;
+    fs::write(dir.join("release"), "").unwrap();
+    owner
+        .schedule(ScheduleCommand::Enqueue(
+            Box::new(generation),
+            Default::default(),
+        ))
+        .await
+        .unwrap();
+    let done = timeout(Duration::from_secs(10), async {
+        loop {
+            let schedule = db
+                .schedule(run, &Provider::local(1))
+                .await
+                .unwrap()
+                .unwrap();
+            if schedule.tasks[0].state == TaskState::Succeeded
+                && !owner.status().await.unwrap().working
+            {
+                break schedule;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let request = Request {
+        run,
+        sequence: done.sequence,
+        revision: None,
+        limits: db.review_limits(run).await.unwrap(),
+    };
+    // Stop the real IPC action in provider discovery. A second window must
+    // never reach the provider or advance this run's review revision.
+    fs::write(dir.join("hold-discovery"), "").unwrap();
+    let automatic = tokio::spawn(async move {
+        owner
+            .workflow(Command::Review(request, Action::Automatic))
+            .await
+    });
+    timeout(Duration::from_secs(10), async {
+        while !dir.join("discovering").exists() {
+            assert!(!automatic.is_finished());
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let inspect = || viewer.workflow(Command::Review(request, Action::Inspect));
+    assert!(matches!(
+        timeout(Duration::from_secs(2), inspect()).await.unwrap(),
+        Ok(Reply::Effect(Err(Error::Busy)))
+    ));
+    fs::remove_file(dir.join("hold-discovery")).unwrap();
+    // The local check did not edit the checkout. This releases the permit
+    // through the normal NoChanges failure, without launching a reviewer.
+    assert!(matches!(
+        automatic.await.unwrap(),
+        Ok(Reply::Effect(Err(Error::NoChanges)))
+    ));
+    assert!(matches!(
+        inspect().await,
+        Ok(Reply::Effect(Err(Error::Stale)))
+    ));
+    assert!(db.review(run).await.unwrap().is_none());
+    assert!(!dir.join("unexpected").exists());
+    viewer.quit(&viewer.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
 }

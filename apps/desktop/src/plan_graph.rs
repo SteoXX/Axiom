@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, rc::Rc};
 const WIDTH: usize = 224;
 const HEIGHT: usize = 100;
 const STEP_X: usize = WIDTH + 24;
-const STEP_Y: usize = HEIGHT + 48;
+const STEP_Y: usize = HEIGHT + 32;
 
 // Wait until all parents are placed. A draft can be incomplete or cyclic,
 // in which case every task stays reachable through the list.
@@ -104,33 +104,60 @@ fn next_index(key: Key, at: usize, len: usize) -> Option<usize> {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Viewport {
+    list: Option<bool>,
+    zoom: Option<f64>,
+    offset: (f64, f64),
+}
+
+fn automatic_scale(width: f64, height: f64, grid: &Layout) -> f64 {
+    ((width - 18.).max(1.) / grid.width.max(1) as f64)
+        .min((height - 18.).max(1.) / grid.height.max(1) as f64)
+        .min(1.0)
+}
+
 #[component]
 pub(crate) fn PlanGraph(
     language: Language,
     tasks: Vec<Task>,
     schedule: Option<axiom_engine::scheduler::Schedule>,
     selected: Option<TaskId>,
+    waiting: Option<TaskId>,
+    viewport: Option<Signal<Viewport>>,
     onselect: EventHandler<TaskId>,
 ) -> Element {
     let labels = language.graph();
     let mut width = use_signal(|| 0.0);
-    let mut prefer_list = use_signal(|| None);
-    let mut zoom = use_signal(|| None::<f64>);
+    let mut height = use_signal(|| 0.0);
+    let local = use_signal(Viewport::default);
+    let mut view = viewport.unwrap_or(local);
     let mut buttons = use_signal(BTreeMap::<TaskId, Rc<MountedData>>::new);
     let grid = layout(&tasks);
-    let compact = width() < 460.0;
-    let list = compact || prefer_list().unwrap_or(width() < 660.0) || grid.is_none();
+    let list = view.read().list.unwrap_or(width() < 480.0) || grid.is_none();
     let valid = grid.is_some();
     let grid = grid.unwrap_or_else(|| Layout {
         order: (0..tasks.len()).collect(),
         positions: vec![(0, 0); tasks.len()],
         ..Layout::default()
     });
-    let scale = zoom().unwrap_or_else(|| {
-        ((width() - 18.) / grid.width.max(1) as f64)
-            .min(540. / grid.height.max(1) as f64)
-            .clamp(0.65, 1.0)
-    });
+    let scale = view
+        .read()
+        .zoom
+        .unwrap_or_else(|| automatic_scale(width(), height(), &grid));
+    let percentage = (scale * 100.).round() as u16;
+    let live = language.live();
+    let measured = width() > 0.;
+    use_effect(use_reactive((&list, &measured), move |(list, measured)| {
+        // Restore only on entry into graph mode. Background observations
+        // and changes of selection must leave the user's viewport alone.
+        if !list && measured {
+            let (left, top) = view.peek().offset;
+            dioxus_document::eval(&format!(
+                "document.querySelector('.map-window')?.scrollTo({left}, {top})"
+            ));
+        }
+    }));
     // Explicitly reset every inline measurement. WebKit retains previous
     // CSS properties when a reused node receives an empty style from Dioxus.
     let frame = if list {
@@ -153,22 +180,29 @@ pub(crate) fn PlanGraph(
     let ids: Rc<Vec<_>> = Rc::new(grid.order.iter().map(|&i| tasks[i].id.clone()).collect());
     rsx! {
         style { {include_str!("plan_graph.css")} }
-        div { class:"plan-map", onresize: move |event| {
-            if let Ok(size)=event.get_content_box_size() {width.set(size.width);}
-        },
+        div { class:"plan-map",
+            div {class:"map-breakpoint", "aria-hidden":"true",onresize:move|event|{
+                if let Ok(size)=event.get_content_box_size(){width.set(size.width);height.set(size.height);}
+            }}
             div {class:"map-tools",
-                if !compact && valid {
-                    button {aria_pressed:!list,onclick:move |_|prefer_list.set(Some(false)),"{labels.graph}"}
-                    button {aria_pressed:list,onclick:move |_|prefer_list.set(Some(true)),"{labels.list}"}
+                if valid {
+                    button {aria_pressed:!list,onclick:move |_|view.write().list=Some(false),"{labels.graph}"}
+                    button {aria_pressed:list,onclick:move |_|view.write().list=Some(true),"{labels.list}"}
                 } else { strong {"{labels.list}"} }
                 if !list {
-                    button {aria_label:labels.zoom_out,disabled:scale<=0.65,onclick:move |_|zoom.set(Some((scale-0.1).max(0.65))),"−"}
-                    button {onclick:move |_|zoom.set(None),"{labels.fit}"}
-                    button {aria_label:labels.zoom_in,disabled:scale>=1.6,onclick:move |_|zoom.set(Some((scale+0.1).min(1.6))),"+"}
+                    button {aria_label:labels.zoom_out,disabled:scale<=0.1,onclick:move |_|view.write().zoom=Some((scale-0.1).max(0.1)),"−"}
+                    code {"{percentage}%"}
+                    button {onclick:move |_|{view.write().zoom=None;view.write().offset=(0.,0.);dioxus_document::eval("document.querySelector('.map-window')?.scrollTo(0,0)");},"{labels.fit}"}
+                    button {aria_label:labels.zoom_in,disabled:scale>=1.6,onclick:move |_|view.write().zoom=Some((scale+0.1).min(1.6)),"+"}
                 }
             }
             if !valid {p {role:"status","{labels.invalid}"}}
             div { class:if list {"map-list"} else {"map-window"},
+                title: if !list {live.pan} else {""},
+                onmounted:move |_|{dioxus_document::eval(include_str!("pan.js"));},
+                onscroll:move |event| {
+                    if !list {view.write().offset=(event.scroll_left(),event.scroll_top());}
+                },
                 div {style:frame,class:"map-frame",
                     div {style,class:"map-board",
                         if !list {
@@ -184,11 +218,21 @@ pub(crate) fn PlanGraph(
                                 let id=task.id.clone();
                                 let mount_id=id.clone();
                                 let state=schedule.as_ref().and_then(|s|s.tasks.iter().find(|t|t.id==id)).map(|t|t.state);
+                                let is_waiting=waiting.as_ref()==Some(&id);
                                 let marker=match state {
+                                    _ if is_waiting =>"waiting",
+                                    Some(axiom_engine::scheduler::TaskState::Active(a)) if a.unknown || a.invalid_scope =>"waiting",
                                     Some(axiom_engine::scheduler::TaskState::Active(_))=>"active",
                                     Some(axiom_engine::scheduler::TaskState::Succeeded)=>"done",
                                     Some(axiom_engine::scheduler::TaskState::Failed)=>"failed",
                                     _=>"",
+                                };
+                                let status=if is_waiting { language.inbox().waiting } else if let Some(value)=state {crate::pipeline::label(language,value)} else {language.graph_role(task.role)};
+                                let role = language.graph_role(task.role);
+                                let description = if state.is_some() || is_waiting {
+                                    format!("{status} · {role}")
+                                } else {
+                                    status.to_string()
                                 };
                                 let ids=ids.clone();
                                 let active=selected.as_ref()==Some(&id);
@@ -198,7 +242,7 @@ pub(crate) fn PlanGraph(
                                     format!("{} {}",labels.after,task.dependencies.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))
                                 };
                                 rsx! {
-                                    button { key:"{id}",class:"map-node","data-state":marker,style:placement,aria_pressed:active,title:"{task.title} · {parents}",
+                                    button { key:"{id}",class:"map-node","data-node":"{id}","data-state":marker,style:placement,aria_pressed:active,aria_label:"{id} · {task.title} · {description} · {parents}",title:"{task.title} · {description} · {parents}",
                                         onmounted:move |event|{buttons.write().insert(mount_id.clone(),event.data());},
                                         onclick:move |_| onselect.call(id.clone()),
                                         onkeydown:move |event|{
@@ -211,7 +255,7 @@ pub(crate) fn PlanGraph(
                                                 onselect.call(other);
                                             }
                                         },
-                                        small {span {if let Some(value)=state {{crate::pipeline::label(language,value)}}else{"{language.graph_role(task.role)}"}} code {"{task.id}"}}
+                                        small {span {"{status}"} code {"{task.id}"}}
                                         strong {"{task.title}"}
                                         if list { small {"{parents}"} }
                                     }
@@ -228,6 +272,19 @@ pub(crate) fn PlanGraph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fit_includes_every_branch_and_depth() {
+        let layout = Layout {
+            width: 992,
+            height: 1188,
+            ..Layout::default()
+        };
+        for (width, height) in [(600., 900.), (1440., 540.)] {
+            let zoom = automatic_scale(width, height, &layout);
+            assert!(zoom > 0. && 992. * zoom <= width && 1188. * zoom <= height);
+        }
+    }
+
     #[test]
     fn places_fork_and_join_in_order_even_if_join_was_first() {
         assert_eq!(

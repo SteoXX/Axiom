@@ -13,6 +13,14 @@ fn item(view: WorkspaceView) -> (&'static str, &'static str) {
         ),
         Request => ("new-request", "M12 3v18 M3 12h18"),
         Review => ("review", "M4 13l5 5L20 6"),
+        Pipeline => (
+            "pipeline",
+            "M3 3h6v6H3z M15 15h6v6h-6z M15 3h6v6h-6z M9 6h6 M12 6v12h3",
+        ),
+        Changes => (
+            "changes",
+            "M6 3v12 M18 9a9 9 0 0 1-9 9 M6 21a3 3 0 1 1 0-6 3 3 0 0 1 0 6 M18 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6",
+        ),
         Runs => ("runs", "M3 12h4l3-7 4 14 3-7h4"),
         History => ("history", "M3 5v5h5 M3 10a9 9 0 1 1 1 7 M12 7v5l4 2"),
         Inbox => ("inbox", "M3 14l3-10h12l3 10v5H3z M3 14h5l2 3h4l2-3h5"),
@@ -39,18 +47,21 @@ pub(super) fn Icon(view: WorkspaceView) -> Element {
 #[component]
 fn Pending(project: Option<ProjectId>) -> Element {
     let recoveries = crate::recovery::use_items(project);
-    let count = use_resource(move || async move {
-        let db = journal().await.ok()?;
-        Some(
-            db.inbox(project).await.ok()?.len()
-                + db.budget_inbox(project).await.ok()?.len()
-                + db.disputed_reviews(project)
-                    .await
-                    .ok()?
-                    .iter()
-                    .map(|r| r.dispute_count())
-                    .sum::<usize>(),
-        )
+    let count = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            let db = journal().await.ok()?;
+            Some(
+                db.inbox(project).await.ok()?.len()
+                    + db.budget_inbox(project).await.ok()?.len()
+                    + db.disputed_reviews(project)
+                        .await
+                        .ok()?
+                        .iter()
+                        .map(|r| r.dispute_count())
+                        .sum::<usize>(),
+            )
+        }
     });
     let n = count
         .read()
@@ -90,10 +101,18 @@ pub(crate) fn Frame(
     let id = active.map(|p| p.id);
     let groups: [(&str, &[WorkspaceView]); 4] = [
         (copy.workspace, &[Overview, Projects, Request]),
-        (copy.delivery, &[Runs, History, Inbox]),
+        (copy.delivery, &[Runs, Pipeline, Inbox, Changes, History]),
         (copy.tools, &[Clarification, Implementation, Linked]),
         ("", &[Settings]),
     ];
+    let disabled = |view| {
+        let needs_project = matches!(view, Request | Runs | Pipeline | Changes | History);
+        locked
+            || (needs_project && active.is_none())
+            || (view == Request && active.is_some_and(|p| p.archived))
+            || (view == Linked && discovery.read().is_none())
+    };
+    let actions = language.live().actions;
     rsx! {
         style { {include_str!("workspace.css")} }
         nav { class: "workspace-nav", aria_label: "{copy.workspace}",
@@ -108,13 +127,9 @@ pub(crate) fn Frame(
                     if !heading.is_empty() { small { "{heading}" } }
                     for view in views.iter().copied() {
                         {{
-                            let needs_project = matches!(view, Request | Runs | History);
-                            let unavailable = (needs_project && active.is_none())
-                                || (view == Request && active.is_some_and(|p| p.archived))
-                                || (view == Linked && discovery.read().is_none());
                             rsx! {
                                 button { id: item(view).0, aria_pressed: current == view || (current == Review && view == Runs),
-                                    disabled: locked || unavailable,
+                                    disabled: disabled(view),
                                     onclick: move |_| navigate.call(view),
                                     Icon { view }
                                     "{language.view(view)}"
@@ -165,7 +180,24 @@ pub(crate) fn Frame(
             }
             crate::lifecycle::Indicator {language}
             button { id: "language", lang: other.code, onclick: move |_| switch_language.call(()), "{other.name}" }
+            button {id:"open-menu", aria_haspopup:"dialog",aria_controls:"command-menu",
+                onmounted:move |_|{dioxus_document::eval(include_str!("shortcuts.js"));},
+                onclick:move |_|{dioxus_document::eval("document.getElementById('command-menu').showModal()");},
+                "{actions}" kbd {"⌘ / Ctrl K"}
+            }
             button { id: "close", onclick: |_| dioxus_desktop::window().close(), "{messages.close}" }
+        }
+        dialog {id:"command-menu",aria_label:actions,
+            div {
+                strong {"{actions}"}
+                button {onclick:move |_|{dioxus_document::eval("document.getElementById('command-menu').close()");},"{language.catalog().cancel}"}
+            }
+            for view in groups.iter().flat_map(|(_,group)|group.iter().copied()) {
+                button {disabled:disabled(view),onclick:move |_|{
+                    dioxus_document::eval("document.getElementById('command-menu').close()");
+                    navigate.call(view);
+                },Icon{view} "{language.view(view)}"}
+            }
         }
         div { class: "workspace-surface", {children} }
     }

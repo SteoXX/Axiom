@@ -492,7 +492,32 @@ impl SqliteJournal {
         .map_err(storage)?
     }
 
-    pub async fn save_filter(&self, project: ProjectId, filter: Filter) -> Result<(), Error> {
+    pub async fn save_filter(
+        &self,
+        project: ProjectId,
+        expected: Filter,
+        filter: Filter,
+    ) -> Result<(), Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        let saved: Option<String> =
+            sqlx::query_scalar("SELECT selection FROM history_filters WHERE project_id=?")
+                .bind(project.to_string())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage)?;
+        if saved
+            .as_deref()
+            .map(decode::<Filter>)
+            .transpose()?
+            .unwrap_or_default()
+            != expected
+        {
+            return Err(Error::Stale);
+        }
         let result = sqlx::query(
             "INSERT INTO history_filters(project_id, selection)
              SELECT id, ? FROM projects WHERE id=?
@@ -500,12 +525,12 @@ impl SqliteJournal {
         )
         .bind(encode(&filter)?)
         .bind(project.to_string())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage)?;
         if result.rows_affected() != 1 {
             return Err(Error::Missing);
         }
-        Ok(())
+        tx.commit().await.map_err(storage)
     }
 }

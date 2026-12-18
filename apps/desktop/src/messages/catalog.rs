@@ -4,6 +4,7 @@ use axiom_engine::catalog::Error;
 impl Language {
     pub(crate) fn catalog_error(self, error: Error) -> &'static str {
         match error {
+            Error::Unconfirmed => self.lifecycle().uncertain,
             Error::Name => self.translated("Enter a short project name.", "Inserisci un nome breve per il progetto."),
             Error::Reference => self.translated("Check the T3 reference or local project UUID.", "Verifica il riferimento T3 o l’UUID del progetto locale."),
             Error::Duplicate => self.translated("This name, T3 ID or repository is already registered. Check archived projects too.", "Questo nome, ID T3 o repository è già registrato. Controlla anche i progetti archiviati."),

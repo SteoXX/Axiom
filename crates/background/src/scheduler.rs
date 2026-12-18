@@ -69,6 +69,10 @@ impl State {
 }
 
 impl Driver {
+    pub(crate) fn record(&self, run: RunId, op: OperationId, result: Outcome) {
+        self.state.lock().unwrap().worker_result(run, op, result);
+    }
+
     pub(crate) fn wake(&self) {
         let mut state = self.state.lock().unwrap();
         state.requested = true;
@@ -105,7 +109,7 @@ pub fn worker_error(error: WorkerError) -> Error {
     }
 }
 
-async fn worker() -> Result<WorkerCli, Error> {
+pub(crate) async fn worker() -> Result<WorkerCli, Error> {
     T3.local()
         .await
         .ok()
@@ -298,7 +302,7 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
                 continue;
             };
             let (run, op) = batch.owners.remove(&id).ok_or(Error::Worker)?;
-            driver.state.lock().unwrap().worker_result(run, op, result);
+            driver.record(run, op, result);
             ctx.changed();
             match result {
                 Ok(Observation::Running) => running = true,

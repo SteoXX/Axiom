@@ -3,8 +3,10 @@
 mod navigation;
 mod request;
 mod runs;
+mod selection;
 pub(crate) use navigation::Frame;
 pub(crate) use request::RequestDraft;
+pub(crate) use selection::use_selection;
 
 use crate::{
     canvas::WorkspaceView,
@@ -37,6 +39,7 @@ pub(crate) struct Focus {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Session {
     pub draft: Signal<RequestDraft>,
+    pub viewport: Signal<crate::plan_graph::Viewport>,
     pub planning: Signal<bool>,
     pub focus: Signal<Focus>,
 }
@@ -60,6 +63,7 @@ impl Sessions {
         }
         let session = Session {
             draft: Signal::new(RequestDraft::default()),
+            viewport: Signal::new(crate::plan_graph::Viewport::default()),
             planning: Signal::new(false),
             focus: Signal::new(Focus::default()),
         };
@@ -103,7 +107,7 @@ async fn journal() -> Result<SqliteJournal, Error> {
 // T3 reports server reachability separately. Its CLI cannot verify the
 // provider account or billing, which still require an explicit check.
 pub(crate) fn ready(discovery: Report) -> bool {
-    matches!(discovery.read().as_ref(), Some(Ok((d, Some(_)))) if d.server == Readiness::Ready)
+    matches!(discovery.read().as_ref(), Some(Ok((d, true))) if d.server == Readiness::Ready)
 }
 
 #[component]
@@ -144,6 +148,7 @@ pub(crate) fn ProjectInbox(
     discovery: Report,
     project: Option<ProjectId>,
     initial: Option<DecisionId>,
+    focus: Option<Signal<Focus>>,
     open_run: EventHandler<crate::inbox::RunTarget>,
 ) -> Element {
     let mut all = use_signal(|| false);
@@ -156,7 +161,7 @@ pub(crate) fn ProjectInbox(
             }
         }
         for key in [scope] {
-            crate::inbox::Inbox { key: "{key:?}", language, discovery, project: scope, open_run, initial: if all() { None } else { initial } }
+            crate::inbox::Inbox { key: "{key:?}", language, discovery, project: scope, open_run, focus:if all(){None}else{focus}, initial: if all() { None } else { initial } }
         }
     }
 }
@@ -181,7 +186,7 @@ pub(crate) fn ProjectScreen(
             }
         },
         Request => rsx! {
-            request::NewRequest { project, language, discovery, draft: session.draft, review:move |run| {
+            request::NewRequest { project, language, discovery, navigate, draft: session.draft, review:move |run| {
                 focus.write().run=Some(run); navigate.call(Review);
             } }
         },
@@ -194,7 +199,7 @@ pub(crate) fn ProjectScreen(
             }
         },
         _ => rsx! {
-            runs::Dashboard { project, language, discovery, focus: session.focus, navigate, current }
+            runs::Dashboard { project, language, discovery, viewport:session.viewport, focus: session.focus, navigate, current }
         },
     }
 }

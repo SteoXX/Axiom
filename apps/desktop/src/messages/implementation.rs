@@ -19,6 +19,7 @@ pub(crate) struct ImplementationMessages {
     pub billing_warning: &'static str,
     pub start: &'static str,
     // Evidence
+    pub protected_output: &'static str,
     pub empty_output: &'static str,
     pub no_exit: &'static str,
     pub required_test: &'static str,
@@ -105,6 +106,7 @@ impl Language {
             local_note: self.translated("Axiom keeps the request, criteria, command, diff and output on this computer. Keep secrets out of them.", "Axiom conserva richiesta, criteri, comando, diff e output su questo computer. Non includere dati riservati."),
             billing_warning: self.translated("Billing unverified · confirm your authorized Codex subscription in T3.", "Fatturazione non verificata · conferma in T3 il tuo abbonamento Codex autorizzato."),
             start: self.translated("Start implementation", "Avvia implementazione"),
+            protected_output: self.translated("Output hidden because it may contain private information.", "Output nascosto perché potrebbe contenere informazioni private."),
             empty_output: self.translated("No output was produced.", "Il comando non ha prodotto output."),
             no_exit: self.translated("No exit code", "Nessun codice di uscita"),
             required_test: self.translated("Required test", "Test richiesto"),

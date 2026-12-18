@@ -1,4 +1,4 @@
-use crate::SqliteJournal;
+use crate::{SqliteJournal, timeline::Disposition};
 use axiom_engine::{
     clarification::ProjectId,
     decisions::{Decision, Error as DecisionError},
@@ -25,11 +25,21 @@ impl SqliteJournal {
     /// Each run can expose only its latest decision. A replacement snapshot
     /// makes earlier questions immediately ineligible for a reply.
     pub async fn inbox(&self, project: Option<ProjectId>) -> Result<Vec<Decision>, DecisionError> {
-        self.latest_generations(project)
+        let mut decisions = self
+            .latest_generations(project)
             .await?
             .into_iter()
             .filter_map(|g| g.decision().transpose())
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        // Blocked tasks first, then external handoffs, then new planning.
+        // Stable sorting preserves the original arrival order within a class.
+        use axiom_engine::decisions::Owner;
+        decisions.sort_by_key(|d| match d.context.owner {
+            Owner::Task(_) => 0,
+            Owner::T3 { .. } => 1,
+            Owner::Planner => 2,
+        });
+        Ok(decisions)
     }
 
     /// Latest snapshots for this project only, including unresolved launches.
@@ -45,7 +55,7 @@ impl SqliteJournal {
             "SELECT project_id, run_id, sequence, plan_id, state FROM planning
              WHERE (run_id, sequence) IN (
                 SELECT run_id, max(sequence) FROM planning WHERE ?1 IS NULL OR project_id = ?1 GROUP BY run_id
-             ) ORDER BY run_id",
+             ) ORDER BY recorded_at, rowid",
         )
         .bind(project.map(|id| id.to_string()))
         .fetch_all(&self.pool)
@@ -164,6 +174,54 @@ impl Journal for SqliteJournal {
             return Err(Error::Limit);
         }
         tx.commit().await.map_err(|_| Error::Storage)
+    }
+}
+
+impl SqliteJournal {
+    /// An earlier question is resolved only by an exact answer on the
+    /// next immutable row. Replacements and stale heads remain read-only.
+    pub async fn decision_archive(
+        &self,
+        project: Option<ProjectId>,
+    ) -> Result<Vec<(Decision, Disposition)>, DecisionError> {
+        let rows: Vec<(String, String, i64, String, String, String)> = sqlx::query_as(
+            "SELECT p.project_id,p.run_id,p.sequence,p.plan_id,p.state,n.state
+             FROM planning p JOIN planning n ON n.run_id=p.run_id AND n.sequence=p.sequence+1
+             WHERE (?1 IS NULL OR p.project_id=?1)
+             AND (json_type(p.state,'$.state.Options') IS NOT NULL
+                  OR json_type(p.state,'$.state.NeedsInput') IS NOT NULL
+                  OR json_type(p.state,'$.state.TaskQuestion') IS NOT NULL
+                  OR json_extract(p.state,'$.state')='NativePending')
+             ORDER BY p.recorded_at DESC,p.rowid DESC",
+        )
+        .bind(project.map(|id| id.to_string()))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| DecisionError::Storage)?;
+        tokio::task::spawn_blocking(move || {
+            let mut archive = Vec::new();
+            for (project, run, sequence, id, state, next) in rows {
+                let previous = decode((project, run, sequence, id, state))?;
+                let Some(decision) = previous.decision()? else {
+                    continue;
+                };
+                let after: Generation =
+                    serde_json::from_str(&next).map_err(|_| DecisionError::Storage)?;
+                let resolved =
+                    matches!(after.state,State::Clarified(answer) if answer.decision==decision);
+                archive.push((
+                    decision,
+                    if resolved {
+                        Disposition::Resolved
+                    } else {
+                        Disposition::Expired
+                    },
+                ));
+            }
+            Ok(archive)
+        })
+        .await
+        .map_err(|_| DecisionError::Storage)?
     }
 }
 

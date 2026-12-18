@@ -11,9 +11,33 @@ use axiom_infrastructure::{
     SqliteJournal,
     inspection::{Consent, Limits, Stage},
 };
-use axiom_providers::LocalCli;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::BTreeSet, sync::Mutex, time::Duration};
+
+/// Inspection can persist a review receipt. Only the current action for this
+/// run may advance that revision until any authorized repairs finish.
+#[derive(Default)]
+pub(crate) struct Owners {
+    runs: Mutex<BTreeSet<RunId>>,
+}
+
+pub(crate) struct Permit<'a>(&'a Owners, RunId);
+
+impl Owners {
+    pub(crate) fn claim(&self, run: RunId) -> Result<Permit<'_>, Error> {
+        if !self.runs.lock().unwrap().insert(run) {
+            return Err(Error::Busy);
+        }
+        Ok(Permit(self, run))
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.0.runs.lock().unwrap().remove(&self.1);
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum Action {
     Checks,
@@ -29,11 +53,6 @@ pub struct Request {
     pub sequence: i64,
     pub revision: Option<i64>,
     pub limits: Limits,
-}
-
-pub(super) async fn run(ctx: &Context, request: Request, action: Action) -> Result<(), Error> {
-    let cli = super::provider().await?;
-    drive(&ctx.db, &cli, ctx, request, action).await
 }
 
 async fn admission(ctx: &Context) -> Result<(), Error> {
@@ -89,28 +108,51 @@ async fn finish_batch(
     Err(Error::Uncertain)
 }
 
-async fn drive(
-    db: &SqliteJournal,
-    cli: &LocalCli,
-    ctx: &Context,
-    request: Request,
-    action: Action,
-) -> Result<(), Error> {
-    let Request {
-        run,
-        mut sequence,
-        mut revision,
-        limits,
-    } = request;
-    if db.review(run).await?.map(|r| r.revision) != revision {
+impl Request {
+    async fn repair(&mut self, ctx: &Context) -> Result<bool, Error> {
+        admission(ctx).await?;
+        if ctx.db.review_limits(self.run).await? != self.limits {
+            return Err(Error::Stale);
+        }
+        let batch = ctx
+            .db
+            .repair_review_at(
+                RequestId::new(),
+                self.run,
+                self.revision.ok_or(Error::Stale)?,
+                self.limits,
+            )
+            .await?;
+        if batch.stage != Stage::Repairing {
+            return Ok(false);
+        }
+        self.revision = Some(batch.revision);
+        self.sequence = finish_batch(&ctx.db, ctx, self.run, self.sequence).await?;
+        Ok(true)
+    }
+}
+
+pub(super) async fn run(ctx: &Context, mut request: Request, action: Action) -> Result<(), Error> {
+    let Request { run, limits, .. } = request;
+    let _permit = ctx.reviews.claim(run)?;
+    let cli = super::provider().await?;
+    let db = &ctx.db;
+    if db.review(run).await?.map(|r| r.revision) != request.revision {
         return Err(Error::Stale);
     }
     if action == Action::Inspect {
-        db.inspect_review_at(run, cli, RequestId::new(), revision.ok_or(Error::Stale)?)
-            .await?;
+        db.inspect_review_at(
+            run,
+            &cli,
+            RequestId::new(),
+            request.revision.ok_or(Error::Stale)?,
+        )
+        .await?;
         return Ok(());
     }
-    if schedule(db, run).await?.sequence != sequence || db.review_limits(run).await? != limits {
+    if schedule(db, run).await?.sequence != request.sequence
+        || db.review_limits(run).await? != limits
+    {
         return Err(Error::Stale);
     }
     admission(ctx).await?;
@@ -120,26 +162,19 @@ async fn drive(
                 run,
                 Consent {
                     request: RequestId::new(),
-                    sequence,
-                    revision,
+                    sequence: request.sequence,
+                    revision: request.revision,
                     limits,
                 },
             )
             .await?
         {
-            finish_batch(db, ctx, run, sequence).await?;
+            finish_batch(db, ctx, run, request.sequence).await?;
         }
         return Ok(());
     }
-    if action == Action::Repair {
-        let batch = db
-            .repair_review_at(RequestId::new(), run, revision.ok_or(Error::Stale)?, limits)
-            .await?;
-        if batch.stage != Stage::Repairing {
-            return Ok(());
-        }
-        revision = Some(batch.revision);
-        sequence = finish_batch(db, ctx, run, sequence).await?;
+    if action == Action::Repair && !request.repair(ctx).await? {
+        return Ok(());
     }
     // One initial review and at most one re-review per granted cycle.
     // The journal also checks live limits and attempts for every problem.
@@ -148,20 +183,20 @@ async fn drive(
         let mut review = loop {
             admission(ctx).await?;
             let current = schedule(db, run).await?;
-            if current.sequence != sequence
+            if current.sequence != request.sequence
                 || current.status() != Status::Finished
-                || db.review(run).await?.map(|r| r.revision) != revision
+                || db.review(run).await?.map(|r| r.revision) != request.revision
             {
                 return Err(Error::Stale);
             }
             if let Some(review) = db
                 .start_review_at(
                     run,
-                    cli,
+                    &cli,
                     Consent {
                         request: RequestId::new(),
-                        sequence,
-                        revision,
+                        sequence: request.sequence,
+                        revision: request.revision,
                         limits,
                     },
                 )
@@ -173,7 +208,7 @@ async fn drive(
                 return Err(Error::InvalidCandidate);
             }
             checks_queued = true;
-            sequence = finish_batch(db, ctx, run, sequence).await?;
+            request.sequence = finish_batch(db, ctx, run, request.sequence).await?;
         };
         let operation = review.job.id;
         for _ in 0..90 {
@@ -185,27 +220,19 @@ async fn drive(
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
             review = db
-                .inspect_review_at(run, cli, RequestId::new(), review.revision)
+                .inspect_review_at(run, &cli, RequestId::new(), review.revision)
                 .await?;
-            if review.job.id != operation || review.candidate().sequence != sequence {
+            if review.job.id != operation || review.candidate().sequence != request.sequence {
                 return Err(Error::Stale);
             }
         }
         if action != Action::Automatic || !review.repairable() {
             return Ok(());
         }
-        admission(ctx).await?;
-        if db.review_limits(run).await? != limits {
-            return Err(Error::Stale);
-        }
-        let batch = db
-            .repair_review_at(RequestId::new(), run, review.revision, limits)
-            .await?;
-        if batch.stage != Stage::Repairing {
+        request.revision = Some(review.revision);
+        if !request.repair(ctx).await? {
             return Ok(());
         }
-        revision = Some(batch.revision);
-        sequence = finish_batch(db, ctx, run, sequence).await?;
     }
     Ok(())
 }
@@ -225,4 +252,15 @@ fn re_review_requires_a_new_completed_schedule() {
         assert_eq!(batch_finished(5, 6, status, false), Err(Error::Uncertain));
     }
     assert_eq!(batch_finished(5, 7, Status::Finished, false), Ok(true));
+}
+
+#[test]
+fn active_review_excludes_only_its_own_run_until_the_owner_exits() {
+    let owners = Owners::default();
+    let run = RunId::new();
+    let owner = owners.claim(run).unwrap();
+    assert!(matches!(owners.claim(run), Err(Error::Busy)));
+    let _other = owners.claim(RunId::new()).unwrap();
+    drop(owner);
+    let _inspector = owners.claim(run).unwrap();
 }
