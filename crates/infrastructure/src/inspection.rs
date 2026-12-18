@@ -415,9 +415,7 @@ impl SqliteJournal {
     }
 
     async fn matches_candidate(&self, candidate: &Candidate) -> bool {
-        candidate::build(self, candidate.run)
-            .await
-            .is_ok_and(|(current, missing)| missing.is_empty() && &current == candidate)
+        candidate::matches_recorded(self, candidate).await
     }
 
     async fn current_report(&self, run: RunId, revision: i64) -> Result<Review, Error> {

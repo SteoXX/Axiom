@@ -45,10 +45,22 @@ async fn composed_checks_survive_restart_and_run_again_on_the_repaired_revision(
     for _ in 0..3 {
         assert_eq!(check_only(&db, &root).await.vector, composed.vector);
     }
-    let original = db.start_review(run, &reviewer).await.unwrap().unwrap();
+    // Lost launch receipt on a real two-parent merge. Reopening must
+    // validate that exact object, without recomposing the siblings.
+    let mut reviewer = reviewer;
+    reviewer.lost = true;
+    assert!(db.start_review(run, &reviewer).await.is_err());
+    let original = db.review(run).await.unwrap().unwrap();
+    assert_eq!(original.stage, Stage::Launching);
+    let charged = db.repair_budget(run).await.unwrap();
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
     assert_eq!(original.candidate().vector, composed.vector);
     assert_eq!(original.candidate().checks.len(), 5);
     let assessed = db.inspect_review(run, &reviewer).await.unwrap();
+    assert_eq!(assessed.job.id, original.job.id);
+    assert_eq!(reviewer.starts.get(), 1);
+    assert_eq!(db.repair_budget(run).await.unwrap(), charged);
     db.repair_review(run, assessed.revision).await.unwrap();
 
     let fix = writer(dir.path(), &db, "filter-v1 fixed", true).await;
