@@ -17,7 +17,7 @@ use axiom_engine::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, Transaction};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Stage {
@@ -46,6 +46,9 @@ pub struct Review {
     pub findings: Vec<Finding>,
     #[serde(default)]
     pub stopped: BTreeSet<ProblemId>,
+    // Optional stops have no Inbox receipt until they become blocking.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    optional_limits: BTreeMap<ProblemId, u16>,
     pub cycle: u16,
     capacity: u16,
     cosmetics: bool,
@@ -255,13 +258,14 @@ impl SqliteJournal {
             return Ok(None);
         }
         candidate.validate()?;
-        let (prior, prior_changes) = previous
+        let (prior, prior_changes, stopped, optional_limits) = previous
             .map(|p| {
-                if p.stage == Stage::Unsent {
+                let (prior, changes) = if p.stage == Stage::Unsent {
                     (p.job.packet.prior, p.job.packet.prior_changes)
                 } else {
                     (p.findings, p.job.packet.candidate.changes)
-                }
+                };
+                (prior, changes, p.stopped, p.optional_limits)
             })
             .unwrap_or_default();
         let job = Job {
@@ -308,7 +312,10 @@ impl SqliteJournal {
             observed_route: None,
             report: None,
             findings: job.packet.prior.clone(),
-            stopped: BTreeSet::new(),
+            // An optional stop has no Inbox decision to reconstruct it from.
+            // Keep it through unrelated work, including unsent launches.
+            stopped,
+            optional_limits,
             cycle: quality::budget(&mut tx, run).await.map_err(storage)?.cycles,
             job,
             capacity: provider.capacity,
@@ -398,7 +405,7 @@ impl SqliteJournal {
                     review.report = Some(report);
                     review.findings = findings;
                     review.stage = Stage::Reviewed;
-                    journal::verified(&mut tx, &review).await?;
+                    journal::verified(&mut tx, &mut review).await?;
                     journal::exhausted(&mut tx, &mut review, false).await?;
                 } else {
                     review.stage = Stage::Failed;

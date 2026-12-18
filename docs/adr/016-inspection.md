@@ -24,6 +24,8 @@ A launch that is provably unsent releases its slot and permits a fresh explicit 
 
 A shared budget key may have several distinct blocking citations. The reviewer must repeat each surviving reproduction and account for each fixed one with distinct repair lines separated by newlines in the resolution. Identical citations count once. Older grouped receipts conservatively treat every cited line as blocking. Removing one addition cannot resolve another. An entire file restored to its base requires a matching check on the current vector.
 
+Keep informational cosmetic suggestions separate from confirmed findings, disputes and other advice on the same budget key. A stopped optional fix remains stopped across reviews and restarts. Store its attempt ceiling in the optional `optional_limits` map in the review event. Older snapshots deserialize with an empty map. If the key later becomes a confirmed blocker, use its saved ceiling or, for older snapshots, the number already spent. Group newly promoted problems by original ceiling and usage in the review transaction. Keep pending or answered decisions intact. This grants no new attempt. The additive payload needs no table migration.
+
 ## Consequences
 
 Packets exceeding 16 KiB fail before launch. The profile stores private diffs and structured evidence. A reviewer's instruction to avoid tools does not provide an operating-system sandbox. Findings in one file with the same category and criterion share a repair unit. A rename or reclassification needs operator attention if it obscures the original defect. The scheduler supports up to 512 total tasks including deterministic extensions. Reaching that structural limit rejects the batch without committing a charge.
