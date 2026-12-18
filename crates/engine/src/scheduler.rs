@@ -211,8 +211,16 @@ impl Launch {
             Slot::Worker,
             self.routing.as_ref().is_some_and(|d| d.request.repair),
         )? {
-            let preview = preview.for_task(&self.task);
             let decision = self.routing.as_deref().ok_or(Error::Denied)?;
+            let preview = if decision.request.scoring == crate::routing::Scoring::Legacy
+                && !self.may_start()
+            {
+                let mut legacy = preview;
+                legacy.request.scoring = crate::routing::Scoring::Legacy;
+                legacy.replay()
+            } else {
+                preview.for_task(&self.task)
+            };
             if decision.chosen != preview.chosen
                 || !decision.admitted_by(&preview)
                 || decision.request.target != self.task.target

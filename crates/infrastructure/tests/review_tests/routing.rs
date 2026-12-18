@@ -316,7 +316,7 @@ async fn missing_or_corrupt_decision_keeps_its_lease_without_freezing_other_proj
 
 #[tokio::test]
 async fn automatic_distinguishes_joins_and_replays_time_without_relying_on_a_live_clock() {
-    use axiom_engine::routing::History;
+    use axiom_engine::routing::{History, Scoring};
     let dir = tempfile::tempdir().unwrap();
     let (p, a, request) = setup(dir.path()).await;
     let g = scheduler::graph(&p, &a, &request, &["src"]).await;
@@ -334,10 +334,21 @@ async fn automatic_distinguishes_joins_and_replays_time_without_relying_on_a_liv
     }
     let choice = settings.routing_preview(Slot::Worker, None, false).unwrap();
     let simple = choice.clone().for_task(&task(&g, "src", &[]));
-    assert!(!simple.request.integration);
+    assert_eq!(simple.request.scoring, Scoring::Standard);
     assert_eq!(simple.chosen, Some(Model::SolMedium));
+    let mut legacy = choice.clone();
+    legacy.request.scoring = Scoring::Legacy;
+    let legacy = legacy.replay();
+    assert_eq!(legacy.chosen, Some(Model::TerraHigh));
+    let mut original = serde_json::to_value(&legacy).unwrap();
+    original["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("scoring");
+    let restored: axiom_engine::routing::Decision = serde_json::from_value(original).unwrap();
+    assert_eq!(restored.replay(), legacy);
     let join = choice.for_task(&task(&g, "src", &["one", "two"]));
-    assert!(join.request.integration);
+    assert_eq!(join.request.scoring, Scoring::Integration);
     assert_eq!(join.chosen, Some(Model::TerraHigh));
     for (now, age) in [(Some(65), Some(45)), (Some(19), None), (None, None)] {
         let at = join.clone().dated(&settings.routing_history, now);

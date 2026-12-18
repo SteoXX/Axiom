@@ -56,7 +56,11 @@ pub(crate) fn Restrictions(
                     rsx!{
                         div { key:"{slot:?}",
                             small {"{l.slot(*slot)}"} strong {"{l.agent_name(profile)} · v{profile.revision}"}
-                            small {{model.map(|m|l.model(m)).unwrap_or(l.translated("Routing policy","Regole di instradamento"))}" · {target} · {billing}"}
+                            small {
+                                if *slot==Slot::Worker && decision.is_some() {
+                                    {l.translated("Standard task preview","Anteprima attività standard")}" · "
+                                }
+                                {model.map(|m|l.model(m)).unwrap_or(l.translated("Routing policy","Regole di instradamento"))}" · {target} · {billing}"}
                             small {{l.translated("Allowed tools","Strumenti consentiti")}" · "{tool_names(l,d)}}
                             small {{l.translated("File scope","Ambito dei file")}" · " if d.files.is_empty() {{l.translated("Provider default","Predefinito del fornitore")}}else{{list(&d.files)}}}
                             small {{l.translated("Skills","Competenze")}" · "{list(&d.skills)}" / MCP · "{list(&d.mcp)}}

@@ -111,6 +111,15 @@ pub struct Candidate {
     pub success_per_mille: Option<Measurement>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Scoring {
+    /// Earlier schema-20 receipts predate task-aware ranking.
+    #[default]
+    Legacy,
+    Standard,
+    Integration,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub target: Target,
@@ -125,7 +134,8 @@ pub struct Request {
     pub repair: bool,
     /// The approved task crosses repository boundaries, joins several
     /// predecessors or explicitly owns integration. No prompt inference.
-    pub integration: bool,
+    #[serde(default)]
+    pub scoring: Scoring,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -205,7 +215,7 @@ impl Policy {
             context_tokens: None,
             slots: 1,
             repair: false,
-            integration: false,
+            scoring: Scoring::Standard,
         };
         let candidates = MODELS.map(|model| Candidate {
             model,
@@ -367,10 +377,14 @@ impl Policy {
         let time = rank(|m| m.latency_ms, false);
         let quality = rank(|m| m.success_per_mille, true);
         match self.mode {
-            Mode::Automatic if slot == Slot::Reviewer || r.repair || r.integration => {
+            Mode::Automatic
+                if slot == Slot::Reviewer || r.repair || r.scoring == Scoring::Integration =>
+            {
                 quality * 4 + time
             }
-            Mode::Automatic if slot == Slot::Worker => quality + time + cost,
+            Mode::Automatic if slot == Slot::Worker && r.scoring == Scoring::Standard => {
+                quality + time + cost
+            }
             Mode::Automatic => quality * 2 + time + cost,
             Mode::Balanced => cost + time + quality,
             Mode::Economy => cost * 16 + quality * 4 + time,
@@ -383,9 +397,14 @@ impl Policy {
 
 impl Decision {
     pub fn for_task(mut self, task: &crate::planning::Task) -> Self {
-        self.request.integration = task.role == crate::planning::Role::Integrator
+        self.request.scoring = if task.role == crate::planning::Role::Integrator
             || task.dependencies.len() > 1
-            || task.scopes.len() > 1;
+            || task.scopes.len() > 1
+        {
+            Scoring::Integration
+        } else {
+            Scoring::Standard
+        };
         self.replay()
     }
 
@@ -431,6 +450,11 @@ impl Decision {
     /// permitted model for this exact profile, slot, target and billing class.
     pub fn admitted_by(&self, preview: &Self) -> bool {
         let request = Request {
+            scoring: if self.request.scoring == Scoring::Legacy {
+                Scoring::Legacy
+            } else {
+                preview.request.scoring
+            },
             slots: self.request.slots,
             repair: self.request.repair,
             ..preview.request
