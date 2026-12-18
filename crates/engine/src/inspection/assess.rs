@@ -235,7 +235,7 @@ impl Finding {
             self.blocking_evidence = self.blocking_citations();
         }
         self.blocking_evidence.extend(other.blocking_citations());
-        debug_assert_eq!(self.disposition, other.disposition);
+        debug_assert!(self.group() == other.group());
         self.severity = self.severity.max(other.severity);
         for (field, extra) in [
             (&mut self.description, other.description),
@@ -365,20 +365,38 @@ pub fn decide_finding(
     Ok(())
 }
 
+// Cosmetic fixes have their own opt-in. A Low or Suggestion on the
+// same repair key must neither mask that option nor become an edit.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    ByDisposition(Disposition),
+    Cosmetic,
+}
+
+impl Finding {
+    fn group(&self) -> Group {
+        if self.disposition == Disposition::Informational && self.severity == Severity::Cosmetic {
+            Group::Cosmetic
+        } else {
+            Group::ByDisposition(self.disposition)
+        }
+    }
+}
+
 impl Packet {
     pub fn assess(&self, report: Report) -> Result<Vec<Finding>, Error> {
         self.candidate.validate()?;
         let unmet = self.candidate.decisions(&report)?;
         // Share the budget key without mixing optional edits into a confirmed
         // repair brief or a dispute awaiting a decision.
-        let mut findings = BTreeMap::<(ProblemId, Disposition), Finding>::new();
+        let mut findings = BTreeMap::<(ProblemId, Group), Finding>::new();
         let mut observations = report.findings;
         observations.sort_unstable();
         observations.dedup();
         // Put the highest-severity reproductions first in bounded worker briefs.
         for item in observations.into_iter().rev() {
             let finding = self.candidate.finding(item, &unmet)?;
-            let key = (finding.key.clone(), finding.disposition);
+            let key = (finding.key.clone(), finding.group());
             if let Some(first) = findings.get_mut(&key) {
                 first.merge(finding);
             } else {
@@ -403,18 +421,25 @@ impl Packet {
         // A resolution belongs to the blocker first, regardless of the order
         // of the saved observations. A purely optional fix can also be verified.
         let blockers = self.prior.iter().filter(|f| f.blocking());
-        let optional = self
+        let cosmetics = self.prior.iter().filter(|f| f.group() == Group::Cosmetic);
+        let advice = self
             .prior
             .iter()
-            .filter(|f| f.disposition == Disposition::Informational);
-        for prior in blockers.chain(optional) {
-            let key = (prior.key.clone(), Disposition::Confirmed);
+            .filter(|f| f.group() == Group::ByDisposition(Disposition::Informational));
+        for prior in blockers.chain(cosmetics).chain(advice) {
+            let key = (
+                prior.key.clone(),
+                Group::ByDisposition(Disposition::Confirmed),
+            );
             let resolution = resolutions.remove(&prior.key);
             if !prior.blocking() && resolution.is_none() {
                 continue;
             }
             if resolution.is_some()
-                && findings.contains_key(&(prior.key.clone(), Disposition::Disputed))
+                && findings.contains_key(&(
+                    prior.key.clone(),
+                    Group::ByDisposition(Disposition::Disputed),
+                ))
             {
                 return Err(Error::InvalidInput);
             }
@@ -440,13 +465,16 @@ impl Packet {
             } else {
                 if prior.criterion.is_some_and(|n| unmet.contains(&n))
                     || (!prior.blocking()
-                        && findings.contains_key(&(prior.key.clone(), Disposition::Informational)))
+                        && findings.contains_key(&(prior.key.clone(), prior.group())))
                 {
                     return Err(Error::InvalidInput);
                 }
                 let evidence = resolution.ok_or(Error::InvalidInput)?;
                 findings.insert(
-                    (prior.key.clone(), Disposition::Resolved),
+                    (
+                        prior.key.clone(),
+                        Group::ByDisposition(Disposition::Resolved),
+                    ),
                     prior.resolve(self, evidence, None)?,
                 );
             }

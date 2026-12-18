@@ -21,7 +21,7 @@ struct Reviewer {
     reused: bool,
     extra: bool,
     contested_extra: bool,
-    cosmetic: bool,
+    notes: Vec<Severity>,
     path: &'static str,
     backend: bool,
     starts: Cell<usize>,
@@ -37,7 +37,7 @@ impl Reviewer {
             reused: false,
             extra: false,
             contested_extra: false,
-            cosmetic: false,
+            notes: vec![],
             path: CONTRACT,
             backend: false,
             starts: Cell::new(0),
@@ -106,14 +106,14 @@ impl ReviewThreads for Reviewer {
                 evidence: "+filter-v1 fixed".into(),
             });
         }
-        if self.cosmetic {
+        for &severity in &self.notes {
             report.findings.push(Item {
-                severity: Severity::Cosmetic,
+                severity,
                 description: "Align spacing".into(),
                 impact: "Inconsistent layout".into(),
                 evidence: "+spacing".into(),
                 disputed: false,
-                ..defect
+                ..defect.clone()
             });
         }
         if self.extra {
@@ -452,7 +452,7 @@ async fn optional_note_survives_a_verified_repair_without_another_attempt() {
         }
         let (db, run, _) = ready_with(dir.path(), "filter-v1\nspacing", settings).await;
         let mut reviewer = Reviewer::reporting(VERSION);
-        reviewer.cosmetic = true;
+        reviewer.notes.push(Severity::Cosmetic);
         for (index, next) in ["filter-v1 first\nspacing", "filter-v1 fixed\nspacing"]
             .into_iter()
             .enumerate()
@@ -472,11 +472,12 @@ async fn optional_note_survives_a_verified_repair_without_another_attempt() {
 
         let db = SqliteJournal::open(dir.path()).await.unwrap();
         reviewer.value = "clean";
+        reviewer.notes.push(Severity::Low);
         db.start_review(run, &reviewer).await.unwrap();
         let result = db.inspect_review(run, &reviewer).await.unwrap();
         assert!(result.clear());
         assert!(!result.repairable());
-        assert_eq!(result.findings.len(), 2);
+        assert_eq!(result.findings.len(), 3);
         let budget = db.repair_budget(run).await.unwrap();
         assert_eq!(
             budget.attempts.get(&result.findings[0].key).copied(),

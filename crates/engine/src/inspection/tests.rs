@@ -755,3 +755,26 @@ fn confirming_a_dispute_does_not_authorize_an_optional_edit() {
     assert_eq!(findings.iter().filter(|f| f.actionable(true)).count(), 2);
     assert!(findings.iter().all(|f| f.key == key));
 }
+
+#[test]
+fn advisory_notes_neither_hide_nor_inherit_cosmetic_opt_in() {
+    let p = packet();
+    let mut r = report(&p);
+    r.findings[0].severity = Severity::Cosmetic;
+    for severity in [Severity::Low, Severity::Suggestion] {
+        r.findings.push(Observation {
+            severity,
+            evidence: "+second".into(),
+            ..r.findings[0].clone()
+        });
+    }
+    let findings = p.assess(r).unwrap();
+    assert!(
+        findings
+            .iter()
+            .all(|f| !f.blocking() && !f.actionable(false))
+    );
+    let fixes: Vec<_> = findings.iter().filter(|f| f.actionable(true)).collect();
+    assert_eq!(fixes.len(), 1);
+    assert_eq!(fixes[0].evidence, "+first");
+}
