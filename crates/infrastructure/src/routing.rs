@@ -162,7 +162,7 @@ pub(super) async fn outcome(
         FROM route_decisions d WHERE operation=?1
         AND json_quote(json_extract(decision,'$.chosen')) = coalesce(?4,(
             SELECT json_quote(json_extract(state,'$.profile')) FROM worker_steps s
-            WHERE s.operation=d.operation AND json_type(state,'$.binding')='object'
+            WHERE s.operation=d.operation AND json_extract(state,'$.binding.status') IN ('Completed','Failed')
             ORDER BY revision DESC LIMIT 1))
         ON CONFLICT(operation) DO NOTHING",
     )
@@ -178,9 +178,20 @@ pub(super) async fn outcome(
 
 pub(super) fn admitted(
     mut decision: Decision,
+    generation: &Generation,
     provider: &Provider,
     slots: u16,
 ) -> Result<Decision, Error> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs());
+    let settings = &generation
+        .workspace
+        .as_ref()
+        .ok_or(Error::Invalid)?
+        .settings;
+    decision = decision.dated(&settings.routing_history, now);
     decision.request.slots = slots;
     let checked = decision.recheck(decision.alternatives.iter().map(|a| {
         let mut c = a.candidate;
@@ -239,14 +250,18 @@ pub(super) async fn restore(
         return Ok(());
     }
     let operation = launch.lease.operation;
-    let row: (String, String) =
+    let row: Option<(String, String)> =
         sqlx::query_as("SELECT point,decision FROM route_decisions WHERE run_id=? AND operation=?")
             .bind(launch.generation.input.run.to_string())
             .bind(operation.to_string())
-            .fetch_one(db)
+            .fetch_optional(db)
             .await
             .map_err(storage)?;
-    let saved = decode(&row.0, &row.1)?;
+    // SQL failures still abort the scan. A missing or malformed decision
+    // fences only this observed lease and keeps its capacity reserved.
+    let Some(saved) = row.and_then(|(point, body)| decode(&point, &body).ok()) else {
+        return Ok(());
+    };
     if saved.point
         != (Point::Worker {
             operation,
@@ -255,9 +270,11 @@ pub(super) async fn restore(
         })
         || saved.decision.request.repair != fix
     {
-        return Err(Error::Storage);
+        return Ok(());
     }
     launch.routing = Some(Box::new(saved.decision));
-    launch.worker_profile().map_err(storage)?;
+    if launch.worker_profile().is_err() {
+        launch.routing = None;
+    }
     Ok(())
 }

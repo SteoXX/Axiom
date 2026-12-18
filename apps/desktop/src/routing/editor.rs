@@ -13,6 +13,7 @@ pub(crate) fn Routing(project: ProjectId, language: Language, pins: Pins) -> Ele
     });
     let l = language;
     let expanded = use_signal(|| false);
+    let mut refresh = use_signal(|| 0u64);
     rsx! {
         style {{STYLES}}
         section {class:"routing",
@@ -24,7 +25,7 @@ pub(crate) fn Routing(project: ProjectId, language: Language, pins: Pins) -> Ele
                 },
                 Some(Ok(policy))=>rsx!{
                     for current in [policy] {
-                        Editor {key:"{project}-{current.revision}",project, language, pins:pins.clone(), initial:current.clone(),expanded, reload:move |_|source.restart()}
+                        Editor {key:"{project}-{current.revision}-{refresh}",project, language, pins:pins.clone(), initial:current.clone(),expanded, reload:move |_|{refresh+=1;source.restart();}}
                     }
                 }
             }

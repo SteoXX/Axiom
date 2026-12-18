@@ -211,6 +211,7 @@ impl Launch {
             Slot::Worker,
             self.routing.as_ref().is_some_and(|d| d.request.repair),
         )? {
+            let preview = preview.for_task(&self.task);
             let decision = self.routing.as_deref().ok_or(Error::Denied)?;
             if decision.chosen != preview.chosen
                 || !decision.admitted_by(&preview)
@@ -225,6 +226,18 @@ impl Launch {
             .agent(Slot::Worker)?
             .map(|pin| pin.route().map_err(|_| Error::Denied))
             .transpose()
+    }
+
+    /// Only call on reconstructed leases, after the decision lookup.
+    pub fn evidence_valid(&self) -> bool {
+        self.scopes_valid()
+            && (crate::execution::writer(&self.task).is_none()
+                || self
+                    .generation
+                    .workspace
+                    .as_ref()
+                    .is_none_or(|w| w.settings.routing.is_none())
+                || self.routing.is_some())
     }
 
     pub fn scopes_valid(&self) -> bool {
@@ -521,7 +534,7 @@ impl Admission<'_> {
         available.global -= self.budget.running_turns;
         available.project -= self.budget.running_project_turns;
         for held in self.held {
-            if held.lease.unknown || !held.scopes_valid() {
+            if held.lease.unknown || !held.evidence_valid() {
                 if held.conflict(req, task).is_some() {
                     return false;
                 }

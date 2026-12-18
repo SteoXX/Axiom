@@ -323,7 +323,7 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
             Mode::Inspect
         };
         for launch in db.active().await? {
-            if launch.scopes_valid() {
+            if launch.evidence_valid() {
                 queue(&mut batch, launch, mode);
             }
         }

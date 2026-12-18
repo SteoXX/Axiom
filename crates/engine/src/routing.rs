@@ -81,7 +81,7 @@ pub enum Source {
 pub struct Measurement {
     pub value: u64,
     pub source: Source,
-    pub age_secs: u64,
+    pub age_secs: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -123,6 +123,9 @@ pub struct Request {
     pub slots: u16,
     /// Rework and independent review give quality extra weight in Automatic.
     pub repair: bool,
+    /// The approved task crosses repository boundaries, joins several
+    /// predecessors or explicitly owns integration. No prompt inference.
+    pub integration: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -202,6 +205,7 @@ impl Policy {
             context_tokens: None,
             slots: 1,
             repair: false,
+            integration: false,
         };
         let candidates = MODELS.map(|model| Candidate {
             model,
@@ -210,11 +214,7 @@ impl Policy {
             billing: Billing::Subscription,
             available: None,
             access: None,
-            tools: d.validate().is_ok()
-                && d.skills.is_empty()
-                && d.mcp.is_empty()
-                && d.files.is_empty()
-                && d.tools == profiles::Tool::ALL.into(),
+            tools: d.local_permissions(),
             context_tokens: None,
             capacity: (d.budget == 0).then_some(0),
             cost_micros: None,
@@ -367,7 +367,10 @@ impl Policy {
         let time = rank(|m| m.latency_ms, false);
         let quality = rank(|m| m.success_per_mille, true);
         match self.mode {
-            Mode::Automatic if slot == Slot::Reviewer || r.repair => quality * 4 + time,
+            Mode::Automatic if slot == Slot::Reviewer || r.repair || r.integration => {
+                quality * 4 + time
+            }
+            Mode::Automatic if slot == Slot::Worker => quality + time + cost,
             Mode::Automatic => quality * 2 + time + cost,
             Mode::Balanced => cost + time + quality,
             Mode::Economy => cost * 16 + quality * 4 + time,
@@ -379,6 +382,38 @@ impl Policy {
 }
 
 impl Decision {
+    pub fn for_task(mut self, task: &crate::planning::Task) -> Self {
+        self.request.integration = task.role == crate::planning::Role::Integrator
+            || task.dependencies.len() > 1
+            || task.scopes.len() > 1;
+        self.replay()
+    }
+
+    /// The caller supplies its observation clock. Never synthesize age
+    /// from a missing timestamp or an apparent clock reversal.
+    pub fn dated(mut self, history: &[History], now: Option<u64>) -> Self {
+        for entry in &mut self.alternatives {
+            let age = history
+                .iter()
+                .find(|h| {
+                    h.slot == self.slot && h.repair == self.request.repair && h.model == entry.model
+                })
+                .and_then(|h| now?.checked_sub(h.observed_at));
+            for metric in [
+                &mut entry.candidate.latency_ms,
+                &mut entry.candidate.success_per_mille,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if metric.source == Source::History {
+                    metric.age_secs = age;
+                }
+            }
+        }
+        self
+    }
+
     pub fn replay(&self) -> Self {
         self.policy.select(
             self.slot,
@@ -458,10 +493,6 @@ impl crate::settings::EffectiveSettings {
         let policy = self.routing.as_deref()?;
         let mut preview = policy.preview(slot, pin, explicit);
         preview.request.repair = fix;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
         let candidates =
             preview.alternatives.iter().map(|a| {
                 let mut c = a.candidate;
@@ -472,7 +503,7 @@ impl crate::settings::EffectiveSettings {
                         Some(Measurement {
                             value,
                             source: Source::History,
-                            age_secs: now.saturating_sub(h.observed_at),
+                            age_secs: None,
                         })
                     };
                     c.latency_ms = measured(h.latency_ms);

@@ -330,7 +330,8 @@ impl SqliteJournal {
             }
         }
         if let Some(decision) = job.routing.take() {
-            let checked = crate::routing::admitted(*decision, &provider, 1).map_err(storage)?;
+            let checked =
+                crate::routing::admitted(*decision, &current, &provider, 1).map_err(storage)?;
             crate::routing::record(
                 &mut tx,
                 &current,

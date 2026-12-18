@@ -216,7 +216,7 @@ async fn measured_history_is_comparable_per_project_and_frozen_before_dispatch()
                 .unwrap();
             let grant = db.reserve(&scheduler::provider()).await.unwrap().unwrap();
             let op = grant.lease.operation;
-            let evidence = serde_json::json!({"profile":preferred,"binding":{"thread":"fixture"}});
+            let evidence = serde_json::json!({"profile":preferred,"binding":{"thread":"fixture","status":"Completed"}});
             sqlx::query("INSERT INTO worker_steps(operation,revision,state) VALUES(?,1,?)")
                 .bind(op.to_string())
                 .bind(evidence.to_string())
@@ -273,4 +273,78 @@ async fn measured_history_is_comparable_per_project_and_frozen_before_dispatch()
         .unwrap();
     let grant = db.reserve(&scheduler::provider()).await.unwrap().unwrap();
     assert_eq!(grant.worker_profile().unwrap(), Some(Profile::TerraHigh));
+}
+
+#[tokio::test]
+async fn missing_or_corrupt_decision_keeps_its_lease_without_freezing_other_projects() {
+    for missing in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, a, request) = setup(dir.path()).await;
+        let db = &p.journal;
+        let b = scheduler::project(dir.path(), db, "Other").await;
+        let first = scheduler::graph(&p, &a, &request, &["src"]).await;
+        let second = scheduler::graph(&p, &b, &request, &["other"]).await;
+        db.enqueue(RequestId::new(), &first, Default::default(), false)
+            .await
+            .unwrap();
+        let grant = db.reserve(&scheduler::provider()).await.unwrap().unwrap();
+        let mut conn = open(dir.path()).await;
+        let tamper = if missing {
+            "DELETE FROM route_decisions WHERE operation=?"
+        } else {
+            "UPDATE route_decisions SET decision=json_set(decision,'$.chosen','invalid') WHERE operation=?"
+        };
+        sqlx::query(tamper)
+            .bind(grant.lease.operation.to_string())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        db.enqueue(RequestId::new(), &second, Default::default(), false)
+            .await
+            .unwrap();
+        p.journal.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let held = db.active().await.unwrap().remove(0);
+        assert!(!held.evidence_valid());
+        assert!(held.worker_profile().is_err());
+        assert!(!held.may_start());
+        let next = db.reserve(&scheduler::provider()).await.unwrap().unwrap();
+        assert_eq!(next.task.project, b.id);
+        assert_eq!(db.active().await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn automatic_distinguishes_joins_and_replays_time_without_relying_on_a_live_clock() {
+    use axiom_engine::routing::History;
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let g = scheduler::graph(&p, &a, &request, &["src"]).await;
+    let mut settings = g.workspace.as_ref().unwrap().settings.clone();
+    for (model, time, quality) in [(Model::SolMedium, 10, 700), (Model::TerraHigh, 20, 900)] {
+        settings.routing_history.push(History {
+            slot: Slot::Worker,
+            repair: false,
+            model,
+            samples: 3,
+            latency_ms: time,
+            success_per_mille: quality,
+            observed_at: 20,
+        });
+    }
+    let choice = settings.routing_preview(Slot::Worker, None, false).unwrap();
+    let simple = choice.clone().for_task(&task(&g, "src", &[]));
+    assert!(!simple.request.integration);
+    assert_eq!(simple.chosen, Some(Model::SolMedium));
+    let join = choice.for_task(&task(&g, "src", &["one", "two"]));
+    assert!(join.request.integration);
+    assert_eq!(join.chosen, Some(Model::TerraHigh));
+    for (now, age) in [(Some(65), Some(45)), (Some(19), None), (None, None)] {
+        let at = join.clone().dated(&settings.routing_history, now);
+        assert_eq!(at.replay(), at);
+        assert_eq!(
+            at.alternatives[1].candidate.latency_ms.unwrap().age_secs,
+            age
+        );
+    }
 }

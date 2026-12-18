@@ -6,15 +6,16 @@ pub(crate) fn Recorded(run: RunId, language: Language, planning: Option<Model>) 
         journal()
             .await
             .map_err(|_| Error::Storage)?
-            .run_profiles(run)
+            .run_settings(run)
             .await
+            .map_err(|_| Error::Storage)
     });
     let lang = language;
     rsx! {
         crate::routing::Records {language,run}
         match source.read().as_ref(){
-            Some(Ok(Some(pins)))=>rsx!{Restrictions {language,pins:pins.clone(),planning}},
-            Some(Ok(None))=>rsx!{small {{lang.translated("No agent snapshot recorded","Nessuna configurazione degli agenti registrata")}}},
+            Some(Ok(Some(settings))) if settings.profiles.is_some()=>rsx!{Restrictions {language,settings:settings.clone(),planning}},
+            Some(Ok(_))=>rsx!{small {{lang.translated("No agent snapshot recorded","Nessuna configurazione degli agenti registrata")}}},
             Some(Err(error))=>rsx!{small {class:"notice","{lang.agent_error(*error)}"}},
             None=>rsx!{small {"{lang.catalog().loading}"}},
         }
@@ -22,8 +23,15 @@ pub(crate) fn Recorded(run: RunId, language: Language, planning: Option<Model>) 
 }
 
 #[component]
-pub(crate) fn Restrictions(language: Language, pins: Pins, planning: Option<Model>) -> Element {
+pub(crate) fn Restrictions(
+    language: Language,
+    settings: axiom_engine::settings::EffectiveSettings,
+    planning: Option<Model>,
+) -> Element {
     let l = language;
+    let Some(pins) = settings.profiles.as_deref() else {
+        return rsx! {};
+    };
     let none = l.translated("None", "Nessuno");
     let list = |entries: &[String]| {
         if entries.is_empty() {
@@ -39,7 +47,10 @@ pub(crate) fn Restrictions(language: Language, pins: Pins, planning: Option<Mode
                 {{
                     let profile=&pin.profile;
                     let d=&profile.definition;
-                    let model=if *slot==Slot::Planner{planning.or(d.preferred)}else{d.preferred};
+                    let selected=if *slot==Slot::Planner{planning}else{None};
+                    let decision=settings.routing_preview(*slot, selected,false);
+                    let model=decision.as_ref().map_or_else(||selected.or(d.preferred),|r|r.chosen);
+                    let blocked=decision.as_ref().map_or_else(||!d.supported(*slot),|r|r.chosen.is_none());
                     let target=if d.target==Target::Linked {l.workspace().linked}else{l.workspace().local};
                     let billing=if d.billing==Billing::Subscription{l.translated("Subscription","Abbonamento")}else{l.translated("Paid API","API a pagamento")};
                     rsx!{
@@ -51,7 +62,7 @@ pub(crate) fn Restrictions(language: Language, pins: Pins, planning: Option<Mode
                             small {{l.translated("Skills","Competenze")}" · "{list(&d.skills)}" / MCP · "{list(&d.mcp)}}
                             small {{l.translated("Depth","Profondità")}" {pin.depth} · "{l.translated("Launches","Avvii")}" {d.budget} · {d.timeout_secs} s"}
                             if let Some(model)=d.fallback {small {{l.translated("Fallback","Alternativa")}" · {l.model(model)}"}}
-                            if !d.supported(*slot) {small {class:"notice","{l.agent_error(Error::Unsupported)}"}}
+                            if blocked {small {class:"notice","{l.agent_error(Error::Unsupported)}"}}
                         }
                     }
                 }}

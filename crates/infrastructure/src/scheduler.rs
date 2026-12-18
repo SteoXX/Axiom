@@ -541,7 +541,8 @@ impl SqliteJournal {
                         return Err(Error::Invalid);
                     }
                     let decision = crate::routing::admitted(
-                        decision,
+                        decision.for_task(&launch.task),
+                        &launch.generation,
                         provider,
                         launch.lease.slots.try_into().map_err(storage)?,
                     )

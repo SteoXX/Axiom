@@ -344,6 +344,6 @@ The [native smoke](../apps/desktop/src/smoke.js) opens Agents on a synthetic pro
 
 ## Model routing
 
-Run `cargo test --locked -p axiom-engine routing` and `cargo test --locked -p axiom-infrastructure --test planning` with synthetic provider observations. Check all six modes, different permutations, missing measurements, exhausted quota, context, target and billing denials. Verify stored selections for planning, work, corrections and review survive restart. Changing the project must leave previously reviewed grants intact. No provider account is required.
+Run `cargo test --locked -p axiom-engine --test routing` and `cargo test --locked -p axiom-infrastructure --test planning` with synthetic provider observations. Check all six modes, different permutations, missing measurements, exhausted quota, context, target and billing denials. Verify stored selections for planning, work, corrections and review survive restart. Changing the project must leave previously reviewed grants intact. No provider account is required.
 
 In a temporary project open **Agents → Model routing**. Choose Custom with an empty list and verify save is disabled. Put Terra High before Sol Medium, save and open New request. Planning should retain its explicit Sol Medium selection while the two other roles prefer Terra High. Check the alternatives using only the keyboard. A disabled tool in the assigned profile should block an otherwise eligible route. Check the Italian controls and restore Automatic. The desktop smoke covers the custom choice in a disposable profile.

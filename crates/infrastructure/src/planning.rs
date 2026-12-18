@@ -179,7 +179,7 @@ impl Journal for SqliteJournal {
             && let Some(decision) = next.routing(axiom_engine::profiles::Slot::Planner, false)?
         {
             let decision =
-                crate::routing::admitted(decision, provider, 1).map_err(|_| Error::Limit)?;
+                crate::routing::admitted(decision, next, provider, 1).map_err(|_| Error::Limit)?;
             crate::routing::record(
                 &mut tx,
                 next,
