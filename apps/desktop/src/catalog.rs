@@ -163,6 +163,49 @@ async fn load(expected: i64, change: Option<Change>) -> Result<Catalog, Error> {
     }
 }
 
+/// External writes refresh the list without remounting an editor or
+/// conferring a newer revision on a draft based on an older catalog.
+pub(crate) fn observe(mut state: Signal<State>, mut count: Signal<usize>) {
+    use_resource(move || {
+        crate::lifecycle::epoch();
+        let revision = state.peek().data.revision;
+        async move {
+            if revision == 0 && state.peek().busy {
+                return;
+            }
+            let Ok(latest) = load(revision, None).await else {
+                return;
+            };
+            let mut view = state.write();
+            if view.busy || view.data.revision != revision {
+                return;
+            }
+            if latest.revision != revision
+                && (view.draft.registering
+                    || (view.draft.project.is_none()
+                        && (!view.draft.name.is_empty() || !view.draft.t3.is_empty()))
+                    || view.confirming
+                    || view.draft.project.is_some_and(|id| {
+                        view.data.project(id).is_some_and(|p| {
+                            p.name != view.draft.name
+                                || p.local_t3.map(|v| v.to_string()).unwrap_or_default()
+                                    != view.draft.t3
+                        })
+                    }))
+            {
+                view.error = Some(Error::Stale);
+                return;
+            }
+            let current = view.draft.project;
+            count.set(latest.projects.len());
+            view.data = latest;
+            if view.data.revision != revision {
+                view.select(current);
+            }
+        }
+    });
+}
+
 pub(crate) fn dispatch(mut state: Signal<State>, mut count: Signal<usize>, change: Option<Change>) {
     if state.peek().busy || (change.is_some() && state.peek().needs_refresh()) {
         return;

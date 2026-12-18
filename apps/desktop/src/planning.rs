@@ -187,7 +187,7 @@ async fn journal() -> Result<SqliteJournal, Error> {
 async fn send(command: Command) -> Result<(), Error> {
     match crate::lifecycle::submit(command).await {
         Ok(Reply::Plan(result)) => result,
-        Err(axiom_background::Error::Paused) => Err(Error::Limit),
+        Err(axiom_background::Error::Paused) => Err(Error::Provider(clarification::Error::Paused)),
         _ => Err(Error::Provider(clarification::Error::Uncertain)),
     }
 }
@@ -367,6 +367,7 @@ pub(crate) fn Review(
     let mounted = use_mounted();
     let mut feedback = use_signal(|| None);
     let mut snapshot = use_resource(move || async move {
+        crate::lifecycle::epoch();
         let db = journal().await?;
         let generation = db
             .generation(run)

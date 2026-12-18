@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 axiom-engine = { path = "../../crates/engine" }
-axiom-providers = { path = "../../crates/providers" }
 dioxus = { version = "0.7.10", default-features = false, features = ["minimal"] }
 # Select the desktop runtime directly to keep the dev server client out of debug builds.
 dioxus-desktop = { version = "0.7.10", default-features = false, features = ["tokio_runtime"] }
@@ -16,3 +15,6 @@ axiom-infrastructure = { path = "../../crates/infrastructure" }
 dirs = "6.0.0"
 tokio = { version = "1.54.2", features = ["macros", "sync", "time"] }
 axiom-background = { path = "../../crates/background" }
+
+[dev-dependencies]
+axiom-providers = { path = "../../crates/providers" }

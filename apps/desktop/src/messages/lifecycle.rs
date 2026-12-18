@@ -1,6 +1,7 @@
 use super::Language;
 
 pub(crate) struct Lifecycle {
+    pub resume_hint: &'static str,
     pub connecting: &'static str,
     pub disconnected: &'static str,
     pub inspecting: &'static str,
@@ -31,6 +32,7 @@ pub(crate) struct Lifecycle {
 impl Language {
     pub(crate) fn lifecycle(self) -> Lifecycle {
         Lifecycle {
+            resume_hint: self.translated("New starts are paused. Choose Resume all starts in Settings.", "I nuovi avvii sono sospesi. Scegli Riprendi gli avvii in Impostazioni."),
             connecting: self.translated("Connecting…", "Connessione…"),
             disconnected: self.translated("Engine disconnected", "Motore disconnesso"),
             inspecting: self.translated("Checking prior work", "Verifica in corso"),

@@ -9,7 +9,6 @@ use crate::{
 };
 use axiom_engine::clarification::{Error, Journal, Phase, Profile, ProjectId, Run, valid_input};
 use axiom_infrastructure::SqliteJournal;
-use axiom_providers::{LocalCli, T3};
 use dioxus::prelude::*;
 #[cfg(test)]
 use std::time::Duration;
@@ -84,8 +83,8 @@ async fn journal() -> Result<SqliteJournal, Error> {
     crate::open_journal(&dir).await
 }
 
-pub(crate) fn launcher(discovery: Report) -> Option<LocalCli> {
-    discovery.read().as_ref()?.as_ref().ok()?.1.clone()
+pub(crate) fn eligible(discovery: Report) -> bool {
+    matches!(discovery.read().as_ref(), Some(Ok((_, true))))
 }
 
 // Own in-flight work in the same persistent Canvas scope as its state,
@@ -108,7 +107,7 @@ fn begin(
     if *selected.peek() != WorkspaceView::Clarification {
         return;
     }
-    let Some(cli) = targets.peek().target.local_adapter(|| launcher(discovery)) else {
+    let Some(available) = targets.peek().target.local_adapter(|| eligible(discovery)) else {
         return;
     };
     if view.peek().busy {
@@ -123,7 +122,7 @@ fn begin(
                 ..View::default()
             }),
             Ok(journal) => {
-                if let Err(error) = drive(view, cli, action).await {
+                if let Err(error) = drive(view, available, action).await {
                     let current = journal.current().await;
                     view.set(View {
                         error: Some(current.as_ref().err().copied().unwrap_or(error)),
@@ -137,9 +136,9 @@ fn begin(
     });
 }
 
-async fn drive(mut view: Signal<View>, cli: Option<LocalCli>, action: Action) -> Result<(), Error> {
+async fn drive(mut view: Signal<View>, available: bool, action: Action) -> Result<(), Error> {
     use axiom_background::workflows::{Clarify, Command, Reply};
-    if cli.is_none() {
+    if !available {
         return Err(Error::Unavailable);
     }
     let revision = view.peek().run.as_ref().map_or(0, |run| run.revision);
@@ -152,7 +151,7 @@ async fn drive(mut view: Signal<View>, cli: Option<LocalCli>, action: Action) ->
     };
     let result = match crate::lifecycle::submit(Command::Clarify(revision, intent)).await {
         Ok(Reply::Clarification(result)) => (*result)?,
-        Err(axiom_background::Error::Paused) => return Err(Error::Limit),
+        Err(axiom_background::Error::Paused) => return Err(Error::Paused),
         _ => return Err(Error::Uncertain),
     };
     let (run, text) = result.map_or((None, None), |(run, text)| (Some(run), text));
@@ -192,9 +191,10 @@ pub fn Canvas(
     let mut catalog = use_signal(catalog::State::default);
     crate::pipeline::provide_driver(catalog, count);
     use_effect(move || catalog::dispatch(catalog, count, None));
+    catalog::observe(catalog, count);
     let saved = sessions.clone();
     use_effect(move || saved.reconcile(&catalog.read().data));
-    let discovery = use_resource(|| async { T3.local().await });
+    let discovery = crate::discovery::use_report();
     let view = use_signal(View::default);
     let mut selected = use_signal(|| WorkspaceView::Overview);
     let mut targets = use_signal(Targets::default);
@@ -329,7 +329,7 @@ pub fn Canvas(
             }
         }
         WorkspaceView::Clarification => {
-            let offline = launcher(discovery).is_none();
+            let offline = !eligible(discovery);
             let disabled = data.busy
                 || offline
                 || matches!(data.error, Some(Error::NewerSchema | Error::Storage));

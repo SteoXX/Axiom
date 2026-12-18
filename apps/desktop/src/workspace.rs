@@ -103,7 +103,7 @@ async fn journal() -> Result<SqliteJournal, Error> {
 // T3 reports server reachability separately. Its CLI cannot verify the
 // provider account or billing, which still require an explicit check.
 pub(crate) fn ready(discovery: Report) -> bool {
-    matches!(discovery.read().as_ref(), Some(Ok((d, Some(_)))) if d.server == Readiness::Ready)
+    matches!(discovery.read().as_ref(), Some(Ok((d, true))) if d.server == Readiness::Ready)
 }
 
 #[component]

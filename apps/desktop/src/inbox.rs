@@ -1,4 +1,4 @@
-use crate::{canvas::launcher, discovery::Report, messages::Language, profile_path};
+use crate::{canvas::eligible, discovery::Report, messages::Language, profile_path};
 use axiom_background::workflows::{Command, Reply};
 use axiom_engine::{
     clarification::ProjectId,
@@ -20,6 +20,7 @@ pub(crate) struct RunTarget {
 }
 
 async fn journal() -> Result<SqliteJournal, Error> {
+    crate::lifecycle::epoch();
     crate::open_journal(&profile_path().ok_or(Error::Storage)?)
         .await
         .map_err(|_| Error::Storage)
@@ -464,15 +465,21 @@ fn Native(
     let id = context.id.plan;
     let original = context.clone();
     let link = use_resource(move || {
-        let cli = launcher(discovery);
+        let available = eligible(discovery);
         let expected = original.clone();
         async move {
             let db = journal().await.ok()?;
             let g = db.generation(expected.run).await.ok()??;
             expected.current(&g).ok()?;
-            let link = match cli {
-                Some(cli) => cli.planning_link(&g).await.ok().flatten(),
-                None => None,
+            let link = if available {
+                match crate::lifecycle::submit(Command::PlanningLink(Box::new(expected.clone())))
+                    .await
+                {
+                    Ok(Reply::PlanningLink(link)) => link,
+                    _ => None,
+                }
+            } else {
+                None
             };
             expected
                 .current(&db.generation(expected.run).await.ok()??)

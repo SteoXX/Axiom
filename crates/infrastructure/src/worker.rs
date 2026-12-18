@@ -16,6 +16,7 @@ use std::path::Path;
 
 fn journal_error(error: ScheduleError) -> Error {
     match error {
+        ScheduleError::Paused => Error::Busy,
         ScheduleError::Stale => Error::Stale,
         ScheduleError::Storage => Error::Storage,
         ScheduleError::Offline => Error::Provider(ProviderError::Unavailable),
