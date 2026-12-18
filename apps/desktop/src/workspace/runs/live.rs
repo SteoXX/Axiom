@@ -88,7 +88,11 @@ pub(super) fn Pipeline(
                 let run=entry.run;
                 let plan=data.plans.iter().find(|g|g.input.run==run);
                 let decision=data.decisions.iter().find(|d|d.context.run==run);
-                let stops=data.stops.iter().filter(|d|d.stop.run==run).map(|d|d.stop.task.clone()).collect::<Vec<_>>();
+                let stops=data.stops.iter().filter(|d|d.stop.run==run).map(|d|d.stop.task.clone())
+                    .chain(data.disputes.iter().filter(|r| r.candidate().run==run)
+                        .flat_map(|r| r.findings.iter())
+                        .filter(|f| f.disposition==axiom_engine::inspection::Disposition::Disputed)
+                        .map(|f|Some(f.owner.clone()))).collect::<Vec<_>>();
                 rsx!{
                     if let Some(g)=plan && !tasks(g).is_empty(){
                         Execution { key:"{run}", language, discovery, focus, viewport, generation:g.clone(), decision:decision.cloned(), stops,
@@ -167,7 +171,7 @@ fn Execution(
         let (task, _) = selection();
         projection::details(run, task)
     });
-    let bound = snapshot.filter(|view| operation.is_some() && view.operation == operation);
+
     let controls = snapshot.map(|view| {
         let mut current = view.clone();
         if current.operation != operation {
@@ -185,7 +189,7 @@ fn Execution(
     let blocked = stops
         .iter()
         .any(|t| t.as_ref().is_none_or(|task| *task == id));
-    let worker = bound.and_then(|v| v.worker.as_ref());
+    let worker = controls.as_ref().and_then(|v| v.worker.as_ref());
     let scope = axiom_engine::execution::writer(task)
         .or_else(|| task.scopes.first())
         .and_then(|scope| {
@@ -222,7 +226,7 @@ fn Execution(
                     label {class:"task-picker","{language.inbox().task}"
                         select {aria_label:language.inbox().task,onchange:move|event|{
                             if let Ok(task)=TaskId::try_from(event.value()){
-                                let mut f=focus.write();f.run=Some(run);f.task=Some((run,task));
+                                focus.write().select_task(run,task);
                             }
                         },
                             for node in nodes {option {value:"{node.id}",selected:node.id==id,"{node.id} · {node.title}"}}
@@ -230,8 +234,8 @@ fn Execution(
                     }
                     for selected in [id.clone()] {Changes {key:"{run}-{selected}-{operation:?}",language,details,operation}}
                 }else{
-                    PlanGraph {language,viewport,tasks:nodes.to_vec(),schedule:schedule.cloned(),selected:id.clone(),waiting:owner.or_else(||stops.iter().flatten().next().cloned()),
-                        onselect:move|task|{let mut f=focus.write();f.run=Some(run);f.task=Some((run,task));}}
+                    PlanGraph {language,viewport,tasks:nodes.to_vec(),schedule:schedule.cloned(),selected:id.clone(),waiting:owner.into_iter().chain(stops.iter().flatten().cloned()).collect::<Vec<_>>(),
+                        onselect:move|task|{focus.write().select_task(run,task);}}
                 }
                 div {class:"live-footer",
                     if let Some(repo)=target && let Some(reg)=scope {span {"{repo} / {reg.registration.base}"}}
@@ -255,16 +259,25 @@ fn Execution(
                     button {class:"primary",onclick:move |_|{focus.write().decision=None;navigate.call(WorkspaceView::Inbox);},"{language.live().review} →"}
                 }
                 button {class:"text-link",onclick:move |_|{
-                    let mut f=focus.write();f.run=Some(run);f.task=Some((run,counterpart.clone()));drop(f);
+                    focus.write().select_task(run,counterpart.clone());
                     navigate.call(other);
                 },"{language.view(other)} →"}
-                for selected in [task] {Facts {key:"{run}-{selected.id}-{operation:?}",language,details,task:selected.clone(),view:snapshot.cloned(),scheduled:schedule.is_some(),bound:bound.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
+                for selected in [task] {Facts {key:"{run}-{selected.id}-{operation:?}",language,details,task:selected.clone(),view:controls.clone(),scheduled:schedule.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
             }
         }
         if changes && let Some(view)=controls.as_ref() && schedule.is_some(){
             pipeline::Controls {g:generation.clone(),snapshot:view.clone(),language,discovery,disabled:false}
         }
     }
+}
+
+// A resource retains its previous value while the next selection loads.
+// Only a positively identified grant may contribute files, timings or events.
+fn matches_selection(
+    selected: Option<axiom_engine::ids::OperationId>,
+    data: &projection::Details,
+) -> bool {
+    selected.is_some() && selected == data.operation
 }
 
 type Details = Resource<Result<projection::Details, Error>>;
@@ -304,7 +317,6 @@ fn Facts(
     task: Task,
     view: Option<pipeline::Snapshot>,
     scheduled: bool,
-    bound: bool,
     linked: bool,
 ) -> Element {
     let l = language.live();
@@ -318,14 +330,10 @@ fn Facts(
     let meta = source
         .as_ref()
         .and_then(|r| r.as_ref().ok())
-        .filter(|data| data.operation == view.as_ref().and_then(|v| v.operation));
-    let worker = view
-        .as_ref()
-        .filter(|_| bound)
-        .and_then(|v| v.worker.as_ref());
+        .filter(|data| matches_selection(view.as_ref().and_then(|v| v.operation), data));
+    let worker = view.as_ref().and_then(|v| v.worker.as_ref());
     let suite = view
         .as_ref()
-        .filter(|_| bound)
         .and_then(|v| v.integration.as_ref()?.suite.as_ref());
     let writer =
         worker.is_some() || (scheduled && axiom_engine::execution::writer(&task).is_some());
@@ -419,5 +427,25 @@ fn Facts(
                 for (time,kind) in &d.events {code {"{time} UTC · {language.activity(kind)}"}}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_engine::ids::OperationId;
+
+    #[test]
+    fn retained_sibling_details_require_the_selected_grant() {
+        let first = OperationId::new();
+        let data = projection::Details {
+            operation: Some(first),
+            files: vec!["a.rs".into()],
+            ..Default::default()
+        };
+        assert!(!matches_selection(None, &data));
+        assert!(!matches_selection(Some(OperationId::new()), &data));
+        assert!(matches_selection(Some(first), &data));
+        assert!(!matches_selection(None, &projection::Details::default()));
     }
 }

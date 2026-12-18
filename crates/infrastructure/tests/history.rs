@@ -313,9 +313,21 @@ async fn real_v6_upgrade_preserves_unfinished_work_without_inventing_ownership_o
         imported.entries[0].request.brief.as_ref(),
         Some(&other.input.brief)
     );
+    assert!(
+        db.durations(other.input.project)
+            .await
+            .unwrap()
+            .contains_key(&other.input.run)
+    );
     other.sequence += 1;
     other.state = State::Failed;
     db.append(&other).await.unwrap();
+    assert!(
+        db.durations(other.input.project)
+            .await
+            .unwrap()
+            .contains_key(&other.input.run)
+    );
     db.close().await;
     let db = SqliteJournal::open(dir).await.unwrap();
     assert_eq!(db.generation(other.input.run).await.unwrap(), Some(other));

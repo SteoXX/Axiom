@@ -349,7 +349,7 @@ async fn archive_and_elapsed_time_survive_reopening_without_reoffering_an_answer
     let read = SqliteJournal::open_read_only(dir.path()).await.unwrap();
     assert_eq!(
         read.decision_archive(Some(project)).await.unwrap(),
-        vec![(question, Disposition::Resolved)]
+        vec![(question, Disposition::Answered(reply()))]
     );
     assert!(read.inbox(None).await.unwrap().is_empty());
     assert!(

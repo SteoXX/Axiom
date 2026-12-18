@@ -497,38 +497,39 @@ fn RequestForm(
     }
 }
 
-// The activity feed never receives raw streams. This older, private evidence
-// viewer also suppresses the complete transcript on a credential marker,
-// including any continuation lines of a certificate or authentication header.
+// The activity feed never receives raw streams. In the private evidence
+// viewer, withhold an entire transcript on assignments, credentials or opaque
+// tokens, including continuation lines and provider-specific formats.
 fn private_output(output: &str) -> bool {
     let lower = output.to_ascii_lowercase();
-    [
-        "authorization",
-        "password",
-        "passwd",
-        "secret",
-        "private key",
-        "api_key",
-        "api-key",
-        "apikey",
-        "access_key",
-        "token=",
-        "token:",
-        "token ",
-        "token\"",
-        "bearer ",
-        "cookie:",
-        "ghp_",
-        "github_pat_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "ghr_",
-        "xoxb-",
-        "akia",
-    ]
-    .iter()
-    .any(|pattern| lower.contains(pattern))
+    output.contains('=')
+        || output.chars().any(|c| c.is_control() && !c.is_whitespace())
+        || [
+            "authorization",
+            "password",
+            "passwd",
+            "_pass",
+            "pass:",
+            "secret",
+            "private key",
+            "api_key",
+            "api-key",
+            "apikey",
+            "access_key",
+            "token",
+            "bearer ",
+            "cookie:",
+            "ghp_",
+            "github_pat_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "xoxb-",
+            "akia",
+        ]
+        .iter()
+        .any(|pattern| lower.contains(pattern))
         || output.split_whitespace().any(|word| {
             word.trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
                 .starts_with("sk-")
@@ -537,12 +538,7 @@ fn private_output(output: &str) -> bool {
                 })
                 || word
                     .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
-                    .any(|value| {
-                        value.len() >= 32
-                            && !value.bytes().all(|c| c.is_ascii_hexdigit())
-                            && value.bytes().any(|c| c.is_ascii_digit())
-                            && value.bytes().any(|c| c.is_ascii_uppercase())
-                    })
+                    .any(|value| value.len() >= 32)
         })
 }
 
@@ -753,6 +749,12 @@ mod tests {
             "ok\nAuthorization: Basic dummy",
             "ghp_example",
             "API_KEY=dummy",
+            "DB_PASS=example",
+            "OTHER_VALUE=example",
+            "0123456789abcdef0123456789abcdef",
+            "db_pass: example",
+            "user@example.invalid",
+            "sk-example",
             "-----BEGIN PRIVATE KEY-----\nexample",
             "https://user:pass@example.invalid",
         ] {
@@ -761,6 +763,7 @@ mod tests {
         assert!(!super::private_output(
             "test result: ok. 4 passed, 0 failed"
         ));
+        assert!(!super::private_output("task-1 @ noon"));
     }
 
     use super::*;

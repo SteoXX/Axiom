@@ -117,7 +117,7 @@ impl Language {
             Error::Invalid => self.translated("Check the question and answer. Use up to 4,096 bytes.", "Verifica la domanda e la risposta. Usa al massimo 4.096 byte."),
             Error::Native => self.inbox().native,
             Error::Unconfirmed => self.lifecycle().uncertain,
-            Error::Unavailable => self.translated("Cannot verify the original T3 thread. Reconnect and check again.", "Impossibile verificare il thread T3 originale. Riconnettiti e ricontrolla."),
+            Error::Unavailable => self.translated("Cannot reach the engine or the original T3 thread. Reconnect and check again.", "Motore o thread T3 originale non raggiungibile. Riconnettiti e ricontrolla."),
         }
     }
 }

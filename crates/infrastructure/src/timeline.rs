@@ -12,8 +12,9 @@ use axiom_engine::{
 };
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Disposition {
+    Answered(axiom_engine::decisions::Answer),
     Resolved,
     Expired,
     Revised,
@@ -65,15 +66,17 @@ impl SqliteJournal {
     /// Elapsed wall time from original intent through the last workflow
     /// receipt. For an active run use SQLite's UTC clock. Never substitute
     /// the desktop launch time when a historical timestamp is absent.
+    /// The v7 index disambiguates legacy collisions with a workflow prefix.
+    /// Keep it for index joins and use the UUID suffix for the original rows.
     pub async fn durations(&self, project: ProjectId) -> Result<BTreeMap<RunId, u64>, Error> {
         type Row = (String, String, Option<i64>, Option<i64>);
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT r.run_id,coalesce(s.status,p.status),unixepoch('now')-unixepoch(r.created),
+            "SELECT substr(r.run_id,-36),coalesce(s.status,p.status),unixepoch('now')-unixepoch(r.created),
             unixepoch(coalesce(s.recorded_at,
                 CASE json_extract(q.intent,'$.workflow')
-                    WHEN 'Planning' THEN (SELECT recorded_at FROM planning WHERE run_id=r.run_id AND sequence=p.revision)
-                    WHEN 'Implementation' THEN (SELECT recorded_at FROM features WHERE revision=p.revision AND json_extract(state,'$.id')=r.run_id)
-                    WHEN 'Clarification' THEN (SELECT recorded_at FROM clarifications WHERE revision=p.revision AND json_extract(state,'$.id')=r.run_id)
+                    WHEN 'Planning' THEN (SELECT recorded_at FROM planning WHERE run_id=substr(r.run_id,-36) AND sequence=p.revision)
+                    WHEN 'Implementation' THEN (SELECT recorded_at FROM features WHERE revision=p.revision AND json_extract(state,'$.id')=substr(r.run_id,-36))
+                    WHEN 'Clarification' THEN (SELECT recorded_at FROM clarifications WHERE revision=p.revision AND json_extract(state,'$.id')=substr(r.run_id,-36))
                 END))-unixepoch(r.created)
             FROM runs r JOIN requests q USING(request_id) JOIN progress p USING(run_id)
             LEFT JOIN current_schedules s USING(run_id)

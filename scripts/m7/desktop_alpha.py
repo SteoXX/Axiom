@@ -340,6 +340,22 @@ def check_desktop(app):
     app.activate(REVIEW_DECISION)
     assert_inbox(app)
     app.screenshot("inbox-en-1920x1080")
+    # Keep a local draft through an engine outage. Never submit the decision.
+    def choice():
+        return app.find("stacked option", lambda node: node.get_role() == Atspi.Role.RADIO_BUTTON
+                        and "Stacked" in name(node))
+
+    app.focus(choice())
+    app.key("space")
+    wait_for("the selected answer", lambda: state(choice(), Atspi.StateType.CHECKED))
+    wait_for("Save while connected", lambda: state(app.button("^Save answer$"), Atspi.StateType.SENSITIVE))
+    app.stop_engine()
+    app.button(r"^Engine disconnected · Reconnect$")
+    assert not state(app.button("^Save answer$"), Atspi.StateType.SENSITIVE)
+    assert state(choice(), Atspi.StateType.CHECKED)
+    app.activate(r"^Engine disconnected · Reconnect$")
+    wait_for("Save after reconnect", lambda: state(app.button("^Save answer$"), Atspi.StateType.SENSITIVE))
+    assert state(choice(), Atspi.StateType.CHECKED)
     app.activate(REFRESH)
     assert_inbox(app)
     app.activate(r"^Open task in Pipeline")
