@@ -167,36 +167,6 @@ impl Journal for SqliteJournal {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn v4_upgrade_preserves_feature_state_without_authorizing_planning() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = SqliteJournal::open(dir.path()).await.unwrap();
-        sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        sqlx::raw_sql(
-            "DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 4;
-             INSERT INTO features (revision, state) VALUES (1, 'existing')",
-        )
-        .execute(&db.pool)
-        .await
-        .unwrap();
-        db.close().await;
-        let db = SqliteJournal::open(dir.path()).await.unwrap();
-        let state: String = sqlx::query_scalar("SELECT state FROM features")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
-        assert_eq!(state, "existing");
-        assert!(db.generation(RunId::new()).await.unwrap().is_none());
-    }
-}
-
 impl SqliteJournal {
     /// An earlier question is resolved only by an exact answer on the
     /// next immutable row. Replacements and stale heads remain read-only.
@@ -235,5 +205,35 @@ impl SqliteJournal {
         })
         .await
         .map_err(|_| DecisionError::Storage)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn v4_upgrade_preserves_feature_state_without_authorizing_planning() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        sqlx::raw_sql(include_str!("../tests/fixtures/before_v7.sql"))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "DROP TABLE catalog; DROP TABLE planning; PRAGMA user_version = 4;
+             INSERT INTO features (revision, state) VALUES (1, 'existing')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        db.close().await;
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT state FROM features")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(state, "existing");
+        assert!(db.generation(RunId::new()).await.unwrap().is_none());
     }
 }
