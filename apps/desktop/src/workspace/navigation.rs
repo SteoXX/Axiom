@@ -97,7 +97,7 @@ pub(crate) fn Frame(
                     if !heading.is_empty() { small { "{heading}" } }
                     for view in views.iter().copied() {
                         {{
-                            let needs_project = matches!(view, Request | Runs | History | Settings);
+                            let needs_project = matches!(view, Request | Runs | History);
                             let unavailable = (needs_project && active.is_none())
                                 || (view == Request && active.is_some_and(|p| p.archived))
                                 || (view == Linked && discovery.read().is_none());
@@ -152,6 +152,7 @@ pub(crate) fn Frame(
             if scoped && let Some(id) = id && data.data.busy(id) {
                 span { class: "work-indicator", "{language.catalog().active}" }
             }
+            crate::lifecycle::Indicator {language}
             button { id: "language", lang: other.code, onclick: move |_| switch_language.call(()), "{other.name}" }
             button { id: "close", onclick: |_| dioxus_desktop::window().close(), "{messages.close}" }
         }

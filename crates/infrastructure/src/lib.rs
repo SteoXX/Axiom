@@ -12,6 +12,7 @@ pub mod parallel;
 mod planning;
 pub mod publication;
 mod quality;
+mod reader;
 mod repair;
 mod scheduler;
 mod settings;
@@ -98,6 +99,8 @@ pub struct SqliteJournal {
     start_profile: StartProfile,
 }
 
+const SCHEMA_VERSION: i64 = 17;
+
 impl SqliteJournal {
     /// Read the live worker eligibility and the shared ceiling immediately
     /// before a standalone clarification, implementation or planning intent.
@@ -146,7 +149,7 @@ impl SqliteJournal {
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
-        if version > 17 {
+        if version > SCHEMA_VERSION {
             return Err(Error::NewerSchema);
         }
         if version == 0 {

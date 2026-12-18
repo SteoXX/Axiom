@@ -6,14 +6,13 @@ use crate::{
     messages::Language,
     profile_path,
 };
+use axiom_engine::feature::Journal;
 use axiom_engine::{
     clarification::{Profile, valid_input},
-    delivery::{publish, reconcile},
-    feature::{AgentStatus, Error, Feature, Phase, Run},
-    implementation::{Implementation, Request, Stage, TestCommand, inspect_local},
+    feature::{AgentStatus, Error, Phase, Run},
+    implementation::{Implementation, Request, Stage, TestCommand},
 };
-use axiom_infrastructure::{Git, Github, SqliteJournal};
-use axiom_providers::LocalCli;
+
 use delivery::{Authorization, DeliveryPanel};
 use dioxus::prelude::*;
 use std::{
@@ -97,7 +96,6 @@ pub(crate) struct View {
     error: Option<Error>,
     delivery_error: Option<Error>,
     loaded: bool,
-    auto_verify: Option<PathBuf>,
 }
 
 impl View {
@@ -173,25 +171,19 @@ impl View {
     fn should_poll(&self, online: bool, visible: bool) -> bool {
         !self.busy()
             && self.run.as_ref().is_some_and(|run| {
-                (online && (needs_t3_observation(run) || self.auto_verification_due(run)))
+                (online && needs_t3_observation(run))
                     || (visible
                         && run.implementation.as_ref().is_some_and(|task| {
-                            matches!(task.stage, Stage::Passed | Stage::Committed)
+                            matches!(
+                                task.stage,
+                                Stage::Passed
+                                    | Stage::Committed
+                                    | Stage::Testing
+                                    | Stage::Committing
+                                    | Stage::Worker
+                            ) && !run.cancelled
                         }))
             })
-    }
-
-    fn take_auto_verification(&mut self, run: &Run) -> bool {
-        if self.auto_verification_due(run) {
-            self.auto_verify = None;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn auto_verification_due(&self, run: &Run) -> bool {
-        self.auto_verify.as_ref() == Some(&run.path) && can_verify(run)
     }
 }
 
@@ -261,7 +253,7 @@ fn dispatch(mut state: Signal<View>, discovery: Report, action: Action) {
         }
     }
     spawn_for_tool(state, async move {
-        if let Err(error) = drive(state, cli, action).await {
+        if let Err(error) = drive(state, action).await {
             let mut current = state.write();
             current.loaded = false;
             current.error = Some(error);
@@ -280,20 +272,29 @@ fn dispatch(mut state: Signal<View>, discovery: Report, action: Action) {
     });
 }
 
-async fn drive(
-    mut state: Signal<View>,
-    cli: Option<LocalCli>,
-    action: Action,
-) -> Result<(), Error> {
-    let profile = profile_path().ok_or(Error::Storage)?;
-    let journal = crate::open_journal(&profile).await?;
-    let engine = cli.map(|threads| Feature {
-        journal: journal.clone(),
-        git: Git,
-        threads,
-    });
+async fn drive(mut state: Signal<View>, action: Action) -> Result<(), Error> {
+    use axiom_background::workflows::{Command, Implementation as Intent, Reply};
     let delivery = action.is_delivery();
-    let result = execute(state, &journal, engine.as_ref(), &profile, action).await;
+    let mut revision = state.peek().run.as_ref().map_or(0, |run| run.revision);
+    let intent = match action {
+        Action::Start(path, request) => Intent::Start(path, request),
+        Action::Inspect => Intent::Inspect,
+        Action::Verify => Intent::Verify,
+        Action::Cancel(_) => Intent::Cancel,
+        Action::Publish(grant) => {
+            revision = grant.revision;
+            Intent::Publish(grant.target, grant.head)
+        }
+        Action::ReconcileDelivery(expected) => {
+            revision = expected;
+            Intent::Reconcile
+        }
+    };
+    let result = match crate::lifecycle::submit(Command::Implement(revision, intent)).await {
+        Ok(Reply::Implementation(result)) => *result,
+        Err(axiom_background::Error::Paused) => Err(Error::Busy),
+        _ => Err(Error::Uncertain),
+    };
     match result {
         Ok(run) => {
             let mut current = state.write();
@@ -301,14 +302,11 @@ async fn drive(
             current.error = None;
         }
         Err(error) => {
-            let recovered = inspect_local(&journal, &Git).await;
+            let journal = crate::open_journal(&profile_path().ok_or(Error::Storage)?).await?;
+            let saved = journal.current().await?;
             let mut current = state.write();
-            if let Ok(run) = recovered {
-                current.observe(run);
-            } else {
-                current.loaded = false;
-            }
-            if delivery && current.loaded {
+            current.observe(saved);
+            if delivery {
                 current.delivery_error = Some(error);
             } else {
                 current.error = Some(error);
@@ -316,77 +314,6 @@ async fn drive(
         }
     }
     Ok(())
-}
-
-async fn execute(
-    mut state: Signal<View>,
-    journal: &SqliteJournal,
-    engine: Option<&Feature<SqliteJournal, Git, LocalCli>>,
-    profile: &Path,
-    action: Action,
-) -> Result<Option<Run>, Error> {
-    let action = match action {
-        Action::Publish(approval) => {
-            return publish(
-                journal,
-                &Git,
-                &Github,
-                approval.revision,
-                approval.target,
-                &approval.head,
-            )
-            .await
-            .map(Some);
-        }
-        Action::ReconcileDelivery(revision) => {
-            return reconcile(journal, &Git, &Github, revision).await.map(Some);
-        }
-        action => action,
-    };
-    if matches!(action, Action::Inspect) {
-        let Some(mut run) = inspect_local(journal, &Git).await? else {
-            return Ok(None);
-        };
-        if let Some(engine) = engine {
-            if needs_t3_observation(&run) {
-                state.write().observe(Some(run));
-                run = engine.reconcile().await?;
-            }
-            if state.write().take_auto_verification(&run) {
-                let revision = run.revision;
-                let mut current = state.write();
-                current.observe(Some(run));
-                current.activity = Some(Activity::Verifying);
-                drop(current);
-                run = engine.verify_candidate(revision).await?;
-            }
-        }
-        return Ok(Some(run));
-    }
-
-    let engine = engine.ok_or(Error::Provider(
-        axiom_engine::clarification::Error::Unavailable,
-    ))?;
-    let revision = state.peek().run.as_ref().map_or(0, |run| run.revision);
-    let run = match action {
-        Action::Start(repository, request) => {
-            let root = axiom_infrastructure::worktree_root(profile).await?;
-            let run = engine
-                .implement(revision, &repository, &root, request)
-                .await?;
-            state.write().auto_verify = Some(run.path.clone());
-            run
-        }
-        Action::Verify => engine.verify_candidate(revision).await?,
-        Action::Cancel(_) => {
-            state.write().auto_verify = None;
-            engine.cancel(revision).await?
-        }
-        Action::Inspect | Action::Publish(_) | Action::ReconcileDelivery(_) => {
-            unreachable!("inspection and delivery return before T3 dispatch")
-        }
-    };
-    Ok(Some(run))
 }
 
 // Keep observing an active or cancelled local turn after leaving the tool.
@@ -865,14 +792,9 @@ mod tests {
         let mut view = View::default();
         view.observe(Some(run.clone()));
         assert!(view.can_verify());
-        assert!(!view.should_poll(true, true));
-        assert!(!view.take_auto_verification(&run));
-
-        view.auto_verify = Some(run.path.clone());
+        // A refresh can only observe. View has no verification grant.
         assert!(view.should_poll(true, true));
-        assert!(!view.should_poll(false, true));
-        assert!(view.take_auto_verification(&run));
-        assert!(!view.take_auto_verification(&run));
+        assert!(!view.should_poll(true, false));
     }
 
     #[test]
@@ -912,10 +834,7 @@ mod tests {
     fn cancelled_threads_are_observed_until_their_original_turn_ends() {
         let mut run = finished_run(task(Stage::Worker, None));
         run.binding.as_mut().unwrap().status = AgentStatus::Running;
-        let mut view = View {
-            auto_verify: Some(run.path.clone()),
-            ..View::default()
-        };
+        let mut view = View::default();
         view.observe(Some(run.clone()));
         assert!(view.cancellation() == Some(Cancellation::ActiveThread));
 
@@ -934,7 +853,7 @@ mod tests {
         run.binding.as_mut().unwrap().status = AgentStatus::Completed;
         view.observe(Some(run.clone()));
         assert!(!view.should_poll(true, true));
-        assert!(!view.take_auto_verification(&run));
+
         assert!(view.can_start());
     }
 

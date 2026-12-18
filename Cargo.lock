@@ -200,8 +200,6 @@ dependencies = [
  "dioxus-desktop",
  "dioxus-document",
  "dirs",
- "serde",
- "serde_json",
  "sys-locale",
  "tokio",
 ]

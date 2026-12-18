@@ -17,7 +17,7 @@ pub enum Impact {
     ConsequentialData,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Request {
     pub request: RequestId,
     pub run: RunId,
@@ -66,6 +66,7 @@ pub struct Plan {
     pub endorsements: BTreeMap<TaskId, Endorsement>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Edit {
     Replace(Task),
     Approve,

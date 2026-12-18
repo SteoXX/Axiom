@@ -22,7 +22,7 @@ pub struct Publication {
     expected_branch: Option<CommitId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Release {
     pub run: RunId,
     pub repository: RepositoryId,

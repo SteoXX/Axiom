@@ -16,5 +16,3 @@ axiom-infrastructure = { path = "../../crates/infrastructure" }
 dirs = "6.0.0"
 tokio = { version = "1.54.2", features = ["macros", "sync", "time"] }
 axiom-background = { path = "../../crates/background" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
