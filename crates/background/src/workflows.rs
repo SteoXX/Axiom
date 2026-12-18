@@ -17,7 +17,7 @@ use axiom_engine::{
     profiles,
     provider::{Discovery, DiscoveryError},
     quality::{Exhaustion, ProblemId, Resolution},
-    scheduler,
+    routing, scheduler,
     settings::{EffectiveSettings, Overrides, Scope, Settings},
 };
 use axiom_infrastructure::{
@@ -64,6 +64,7 @@ pub enum Command {
     Catalog(i64, Change),
     Filter(ProjectId, history::Filter, history::Filter),
     Preferences(ProjectId, i64, Scope, Overrides),
+    Routing(ProjectId, Box<routing::Policy>),
     Profiles(ProjectId, i64, Box<profiles::Change>),
     Clarify(i64, Clarify),
     Implement(i64, Implementation),
@@ -123,6 +124,7 @@ pub enum Reply {
     Catalog(Result<(), catalog::Error>),
     Filter(Result<(), history::Error>),
     Preferences(Box<Result<Settings, history::Error>>),
+    Routing(Box<Result<routing::Policy, routing::Error>>),
     Profiles(Box<Result<profiles::Catalog, profiles::Error>>),
     Clarification(Box<Result<Clarification, clarification::Error>>),
     Implementation(Box<Result<Option<feature::Run>, feature::Error>>),
@@ -199,6 +201,9 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
         }
         Command::Filter(project, expected, filter) => {
             Reply::Filter(db.save_filter(project, expected, filter).await)
+        }
+        Command::Routing(project, policy) => {
+            Reply::Routing(Box::new(db.save_routing(project, *policy).await))
         }
         Command::Profiles(project, expected, change) => Reply::Profiles(Box::new(
             db.change_profiles(project, expected, *change).await,

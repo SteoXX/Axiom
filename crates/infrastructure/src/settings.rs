@@ -63,6 +63,9 @@ async fn write(
 
 async fn read_project(db: &mut SqliteConnection, project: ProjectId) -> Result<Settings, Error> {
     let mut settings = read(db, Some(project)).await?;
+    settings.routing = Some(Box::new(
+        crate::routing::read(db, project).await.map_err(storage)?,
+    ));
     settings.profiles = Some(Box::new(
         crate::profiles::read(db, project)
             .await
