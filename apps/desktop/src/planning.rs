@@ -20,6 +20,7 @@ use axiom_engine::{
 use axiom_infrastructure::SqliteJournal;
 use axiom_providers::{LocalCli, T3};
 use dioxus::prelude::*;
+pub(crate) use inspector::check_evidence;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -391,16 +392,19 @@ pub(crate) fn Review(
     let mut busy = use_context::<Busy>().0;
     let mounted = use_mounted();
     let mut feedback = use_signal(|| None);
-    let mut snapshot = use_resource(move || async move {
-        let db = journal().await?;
-        let generation = db
-            .generation(run)
-            .await?
-            .filter(|g| g.input.project == id)
-            .ok_or(Error::Stale)?;
-        let stale = generation.workspace.is_some()
-            && !generation.current_grants(&db.catalog().await.map_err(|_| Error::Storage)?);
-        Ok::<_, Error>((generation, stale))
+    let mut snapshot = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            let db = journal().await?;
+            let generation = db
+                .generation(run)
+                .await?
+                .filter(|g| g.input.project == id)
+                .ok_or(Error::Stale)?;
+            let stale = generation.workspace.is_some()
+                && !generation.current_grants(&db.catalog().await.map_err(|_| Error::Storage)?);
+            Ok::<_, Error>((generation, stale))
+        }
     });
     let mut reload = move || {
         snapshot.clear();

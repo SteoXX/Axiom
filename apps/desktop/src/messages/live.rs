@@ -1,0 +1,66 @@
+use super::Language;
+
+pub(crate) struct Live {
+    pub duration: &'static str,
+    pub machine: &'static str,
+    pub provider: &'static str,
+    pub effort: &'static str,
+    pub model: &'static str,
+    pub agent: &'static str,
+    pub cost: &'static str,
+    pub usage: &'static str,
+    pub unknown: &'static str,
+    pub profile: &'static str,
+    pub events: &'static str,
+    pub attempts: &'static str,
+    pub review: &'static str,
+    pub archive: &'static str,
+    pub expired: &'static str,
+    pub resolved: &'static str,
+    pub priority: &'static str,
+    pub no_changes: &'static str,
+    pub pan: &'static str,
+    pub switch: &'static str,
+    pub worktree: &'static str,
+    pub proposed: &'static str,
+    pub unavailable: &'static str,
+    pub actions: &'static str,
+}
+
+impl Language {
+    pub(crate) fn live(self) -> Live {
+        let tr = |a, b| self.translated(a, b);
+        Live {
+            duration: tr("Duration", "Durata"),
+            machine: tr("Machine", "Computer"),
+            provider: tr("Provider", "Fornitore"),
+            effort: tr("Effort", "Impegno"),
+            model: tr("Model", "Modello"),
+            agent: tr("Agent", "Agente"),
+            cost: tr("Observed cost", "Costo rilevato"),
+            usage: tr("Token usage", "Token utilizzati"),
+            unknown: tr("Unknown", "Sconosciuto"),
+            profile: tr("Requested profile", "Profilo richiesto"),
+            events: tr("Activity log", "Registro attività"),
+            attempts: tr("Attempts", "Tentativi"),
+            review: tr("Review decision", "Esamina decisione"),
+            archive: tr("Previous decisions", "Decisioni precedenti"),
+            expired: tr("Expired", "Scaduta"),
+            resolved: tr("Resolved", "Risolta"),
+            priority: tr("Blocking", "Bloccante"),
+            no_changes: tr(
+                "No recorded changes for this task.",
+                "Nessuna modifica registrata per questa attività.",
+            ),
+            pan: tr(
+                "Drag the background to pan. Use arrow keys, Home and End on a task.",
+                "Trascina lo sfondo per spostarti. Usa le frecce, Inizio e Fine su un’attività.",
+            ),
+            switch: tr("Select run", "Seleziona esecuzione"),
+            worktree: tr("Worktree", "Albero di lavoro"),
+            proposed: tr("Proposed", "Proposta"),
+            unavailable: tr("No recorded evidence", "Nessuna verifica registrata"),
+            actions: tr("Navigate", "Vai a"),
+        }
+    }
+}

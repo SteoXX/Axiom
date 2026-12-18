@@ -45,6 +45,8 @@ impl Language {
             Projects => self.messages().projects,
             Request => self.translated("New request", "Nuova richiesta"),
             Review => self.plan().review,
+            Pipeline => self.translated("Pipeline", "Pipeline"),
+            Changes => self.translated("Changes & delivery", "Modifiche e consegna"),
             Runs => self.translated("Runs", "Esecuzioni"),
             History => self.history().history,
             Settings => self.history().settings,

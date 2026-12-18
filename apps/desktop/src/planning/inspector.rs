@@ -192,9 +192,11 @@ pub(super) fn Inspector(
     }
 }
 
-fn check_evidence(language: Language, e: &axiom_engine::implementation::Evidence) -> Element {
+pub(crate) fn check_evidence(
+    language: Language,
+    e: &axiom_engine::implementation::Evidence,
+) -> Element {
     rsx! {
         p {"{language.implementation_messages().exit_code} " {e.exit.map(|n|n.to_string()).unwrap_or_else(||"—".into())} " · {e.duration_ms} ms"}
-                                    details {summary {"{language.implementation_messages().test_output}"} pre {tabindex:"0","{e.output}"}}
     }
 }
