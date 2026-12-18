@@ -260,7 +260,7 @@ impl ScheduledTask {
     /// evidence of its own until the scheduler issues the next grant.
     pub fn current_operation(&self) -> Option<OperationId> {
         match self.state {
-            TaskState::Queued(_) | TaskState::Cancelled => None,
+            TaskState::Queued(_) => None,
             _ => self.operation,
         }
     }

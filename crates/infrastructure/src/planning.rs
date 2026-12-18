@@ -178,8 +178,8 @@ impl Journal for SqliteJournal {
 }
 
 impl SqliteJournal {
-    /// An earlier question is resolved only by an exact answer on the
-    /// next immutable row. Replacements and stale heads remain read-only.
+    /// Match local answers or a confirmed transition of the same native
+    /// thread. Report why an expired question can no longer be answered.
     pub async fn decision_archive(
         &self,
         project: Option<ProjectId>,
@@ -207,16 +207,30 @@ impl SqliteJournal {
                 };
                 let after: Generation =
                     serde_json::from_str(&next).map_err(|_| DecisionError::Storage)?;
-                let resolved =
-                    matches!(after.state,State::Clarified(answer) if answer.decision==decision);
-                archive.push((
-                    decision,
-                    if resolved {
+                let native = previous.state == State::NativePending
+                    && previous.binding.is_some()
+                    && previous.binding == after.binding
+                    && previous.revision == after.revision;
+                let disposition = match &after.state {
+                    State::Clarified(answer) if answer.decision == decision => {
                         Disposition::Resolved
-                    } else {
-                        Disposition::Expired
-                    },
-                ));
+                    }
+                    State::Interrupted | State::Failed | State::ModelRejected => {
+                        Disposition::Interrupted
+                    }
+                    State::Review
+                    | State::Running
+                    | State::NonExecutable { .. }
+                    | State::NeedsInput { .. }
+                    | State::Options(_)
+                        if native =>
+                    {
+                        Disposition::Resolved
+                    }
+                    _ if previous.revision != after.revision => Disposition::Revised,
+                    _ => Disposition::Expired,
+                };
+                archive.push((decision, disposition));
             }
             Ok(archive)
         })

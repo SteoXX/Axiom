@@ -252,7 +252,8 @@ main {
 .live-layout { display:grid; grid-template-columns:minmax(0,1fr) clamp(19rem,27vw,24rem); gap:1.15rem; align-items:start; margin-bottom:1.25rem; }
 .live-stage { min-width:0; border:1px solid var(--line); border-radius:.85rem; background:var(--surface); overflow:hidden; }
 .live-stage .plan-map { border:none; border-radius:0; }
-.live-stage .map-window { min-height:clamp(21rem,47vh,32rem); max-height:clamp(32rem,62vh,45rem); display:grid; align-items:center; }
+.live-stage .plan-map { --graph-height:clamp(32rem,62vh,45rem); }
+.live-stage .map-window { min-height:clamp(21rem,47vh,32rem); max-height:var(--graph-height); display:grid; align-items:center; }
 .live-stage .map-tools { min-height:3.55rem; }
 .live-stage .map-tools button { font-size:.84rem; padding:.35rem .55rem; }
 .live-stage .map-list { background:#191b1f; }

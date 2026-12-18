@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 pub enum Disposition {
     Resolved,
     Expired,
+    Revised,
+    Interrupted,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,6 +97,37 @@ impl SqliteJournal {
         Ok(times)
     }
 
+    /// An interrupted grant has its own cancellation receipt. Cancelling a
+    /// queued retry only withdraws it and never revives a previous attempt.
+    pub async fn displayed_operation(
+        &self,
+        schedule: &Schedule,
+        id: &TaskId,
+    ) -> Result<Option<axiom_engine::ids::OperationId>, Error> {
+        let Some(task) = schedule.tasks.iter().find(|t| &t.id == id) else {
+            return Ok(None);
+        };
+        let Some(op) = task.current_operation() else {
+            return Ok(None);
+        };
+        if task.state == TaskState::Cancelled {
+            let interrupted: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM schedules WHERE run_id=? AND related_operation=?
+                 AND sequence<=? AND kind='Cancelled')",
+            )
+            .bind(schedule.run.to_string())
+            .bind(op.to_string())
+            .bind(schedule.sequence)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(storage)?;
+            if !interrupted {
+                return Ok(None);
+            }
+        }
+        Ok(Some(op))
+    }
+
     /// The stable task ID can appear in another run or a prior attempt.
     /// Restrict every event and patch to the selected grant.
     pub async fn task_details(&self, run: RunId, id: &TaskId) -> Result<Details, Error> {
@@ -115,7 +148,7 @@ impl SqliteJournal {
             return Ok(Details::default());
         };
         let mut details = Details {
-            operation: task.current_operation(),
+            operation: self.displayed_operation(&schedule, id).await?,
             attempts: task.attempts.into(),
             ..Details::default()
         };
