@@ -271,3 +271,169 @@ async fn v18_approval_does_not_inherit_the_next_projects_profiles() {
         .unwrap();
     assert!(db.reserve(&scheduler::provider()).await.unwrap().is_some());
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn custom_worker_reconnects_to_the_pinned_turn_after_a_lost_cli_receipt() {
+    use axiom_engine::{
+        clarification::Profile,
+        feature::{self, Phase},
+        scheduler::Observation,
+    };
+    use axiom_infrastructure::worker::{Step, drive};
+    use serde_json::json;
+    use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+
+    // Isolate CLI discovery from other tests in this process.
+    let Some(home) = env::var_os("AXIOM_TEST_AGENT_HOME").map(PathBuf::from) else {
+        let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("fake-t3");
+        fs::create_dir(home.path().join("userdata")).unwrap();
+        let policy = "No managed policy on this machine. Every setting belongs to the user. The running server (pid 72, started now) runs without a policy, as installed.";
+        fs::write(
+            home.path().join("axiom-worker-policy"),
+            format!("axiom-single-worker-v2\n1\n{policy}\n"),
+        )
+        .unwrap();
+        fs::write(&cli,r#"#!/bin/sh
+set -eu
+case "$*" in
+  --version) echo 't3 v0.1.16' ;;
+  --help) printf 'SUBCOMMANDS\n  thread\n' ;;
+  'thread --help') printf 'SUBCOMMANDS\n  list\n  show\n  start\n  send\n  configure\n' ;;
+  *' --help') printf 't3 %s %s [flags]\nFLAGS\n  --json\n  --title\n  --messages\n  --option\n  --provider\n  --model\n  --project\n' "$1" "$2" ;;
+  'policy show') tail -n 1 axiom-worker-policy ;;
+  'project add '*) echo "Added project 01111111-2222-4333-a444-555555555555 ($5) at $3." ;;
+  'thread list --project 00000000-0000-0000-0000-000000000000 --json') echo '[]' ;;
+  'thread list --project ./'*) echo "No T3 Code project matches '$4'. Pass a project id or a path inside a project." >&2; exit 1 ;;
+  'thread list '*) if test -f listing; then cat listing; else echo '[]'; fi ;;
+  'thread start '*) echo "$*" >> starts; cat > prompt; exit 1 ;;
+  'thread show '*) cat report ;;
+  'thread configure '*) cat selection ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("AXIOM_TEST_AGENT_HOME", home.path())
+            .env("T3CODE_HOME", home.path())
+            .env("AXIOM_T3_PATH", cli)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    assert_eq!(
+        PathBuf::from(env::var_os("AXIOM_T3_PATH").unwrap()),
+        home.join("fake-t3")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let Target::Local(source) = &a.repositories[0].registration.target else {
+        unreachable!()
+    };
+    worker::git(source, &["commit", "--allow-empty", "-m", "base"]);
+    let mut definition = AgentRole::Developer.definition();
+    definition.preferred = Some(Model::TerraHigh);
+    definition.instructions = "Check both encodings".into();
+    let c = db
+        .change_profiles(
+            a.id,
+            0,
+            AgentChange::Create(AgentRole::Developer, definition),
+        )
+        .await
+        .unwrap();
+    let id = c.profiles.last().unwrap().id;
+    db.change_profiles(a.id, 1, AgentChange::Select(Slot::Worker, id))
+        .await
+        .unwrap();
+    let g = scheduler::graph(&p, &a, &request, &["src"]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    db.change_profiles(a.id, 2, AgentChange::Reset(id))
+        .await
+        .unwrap();
+    let cli = axiom_providers::T3
+        .local()
+        .await
+        .unwrap()
+        .1
+        .unwrap()
+        .worker();
+    let pool = cli.pool().await.unwrap();
+    let grant = db.reserve(&pool).await.unwrap().unwrap();
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    let started = drive(db, &grant, cli, Step::Start(&root)).await;
+    assert_eq!(
+        started,
+        Err(feature::Error::Provider(ProviderError::Unavailable))
+    );
+    let original = db.worker_run(grant.lease.operation).await.unwrap().unwrap();
+    assert_eq!(original.profile, Profile::TerraHigh);
+    assert_eq!(original.phase, Phase::Launching);
+    let args = fs::read_to_string(home.join("starts")).unwrap();
+    assert!(args.contains("--model gpt-6.1-terra --option reasoningEffort=high"));
+    let prompt = fs::read_to_string(home.join("prompt")).unwrap();
+    assert!(prompt.contains("Check both encodings"));
+    p.journal.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let held = db.active().await.unwrap().remove(0);
+    assert!(!held.may_start());
+    let thread = json!({
+        "threadId":binding().thread,"projectId":original.project,"title":format!("Axiom feature {}",original.id),
+        "model":"gpt-6.1-terra","providerInstanceId":"codex","status":"running","runCount":1,
+        "pendingRequestCount":0,"archived":false,"latestRunId":"test","activeRunId":"test",
+        "branch":original.branch,"worktreePath":null,
+    });
+    let write = |name: &str, value: serde_json::Value| {
+        fs::write(home.join(name), value.to_string()).unwrap()
+    };
+    write("listing", json!([thread]));
+    let cli = axiom_providers::T3
+        .local()
+        .await
+        .unwrap()
+        .1
+        .unwrap()
+        .worker();
+    for (effort, text) in [
+        ("high", prompt.replace("both", "no")),
+        ("medium", prompt.clone()),
+        ("high", prompt.clone()),
+    ] {
+        write(
+            "report",
+            json!({"thread":thread,"messages":[{"role":"user","runId":"test","text":text}]}),
+        );
+        write(
+            "selection",
+            json!({"instanceId":"codex","model":"gpt-6.1-terra","options":[{"id":"reasoningEffort","value":effort}]}),
+        );
+        let result = drive(&db, &held, cli.clone(), Step::Recover).await;
+        if text != prompt || effort != "high" {
+            assert!(result.is_err());
+            assert_eq!(
+                db.worker_run(held.lease.operation).await.unwrap().unwrap(),
+                original
+            );
+        } else {
+            assert_eq!(result, Ok(Observation::Running));
+        }
+    }
+    let bound = db.worker_run(held.lease.operation).await.unwrap().unwrap();
+    assert_eq!(bound.profile, Profile::TerraHigh);
+    assert_eq!(bound.binding.unwrap().thread, binding().thread);
+    assert_eq!(
+        fs::read_to_string(home.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}

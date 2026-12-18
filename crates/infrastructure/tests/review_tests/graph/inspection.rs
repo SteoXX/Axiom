@@ -149,8 +149,33 @@ async fn writer(dir: &Path, db: &SqliteJournal, value: &'static str, success: bo
 }
 
 async fn ready(dir: &Path) -> (SqliteJournal, RunId, Run) {
+    ready_with_reviewer(dir, None).await
+}
+
+async fn ready_with_reviewer(
+    dir: &Path,
+    reviewer: Option<axiom_engine::profiles::Definition>,
+) -> (SqliteJournal, RunId, Run) {
     let (planner, project, request) = setup(dir).await;
     let db = &planner.journal;
+    if let Some(definition) = reviewer {
+        use axiom_engine::profiles::{Change as Edit, Role as AgentRole, Slot};
+        let catalog = db
+            .change_profiles(
+                project.id,
+                0,
+                Edit::Create(AgentRole::CodeReviewer, definition),
+            )
+            .await
+            .unwrap();
+        db.change_profiles(
+            project.id,
+            1,
+            Edit::Select(Slot::Reviewer, catalog.profiles.last().unwrap().id),
+        )
+        .await
+        .unwrap();
+    }
     let repo = &project.repositories[0];
     let mut registration = repo.registration.clone();
     let Target::Local(source) = &registration.target else {

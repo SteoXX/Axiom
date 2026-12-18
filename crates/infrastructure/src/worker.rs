@@ -254,7 +254,9 @@ pub async fn drive(
     }
     let threads = match step {
         Step::Start(_) => threads.for_grant(launch),
-        Step::Inspect | Step::Recover => threads,
+        // Follow the recorded policy, never a caller's start capability.
+        // The reconstructed lease carries no start or provider identity.
+        Step::Inspect | Step::Recover => threads.for_grant(&saved),
     };
     let grant = launch;
     let launch = &saved;
