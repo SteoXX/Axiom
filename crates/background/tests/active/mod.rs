@@ -285,6 +285,9 @@ async fn active_check_survives_all_windows_and_new_clients_cannot_duplicate_it()
     let done = db.schedule(run, &pool).await.unwrap().unwrap();
     assert_eq!(done.tasks[0].state, TaskState::Succeeded);
     assert_eq!(done.tasks[0].attempts, 1);
+    let totals = db.analytics(done.project).await.unwrap().totals();
+    assert_eq!((totals.checks_passed, totals.checks_failed), (1, 0));
+    assert_eq!(totals.providers[0].reservations, 1);
     assert_eq!(fs::read_to_string(dir.join("checks")).unwrap(), "start\n");
     assert!(!dir.join("unexpected").exists());
     last.quit(&last.status().await.unwrap()).await.unwrap();
@@ -654,5 +657,53 @@ async fn inspection_cannot_take_over_an_automatic_review_from_another_window() {
     assert!(db.review(run).await.unwrap().is_none());
     assert!(!dir.join("unexpected").exists());
     viewer.quit(&viewer.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
+}
+
+#[tokio::test]
+async fn active_time_edits_are_serialized_across_clients_and_do_not_launch_a_turn() {
+    use axiom_background::workflows::{Command as Edit, Reply};
+    use axiom_engine::analytics::{ActiveTime, Error, Method, Work};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    cli(dir);
+    let (db, g) = approved(dir).await;
+    let project = g.input.project;
+    let run = g.input.run;
+    let mut host = Host::start(dir);
+    let first = connect(dir).await;
+    let second = connect(dir).await;
+    let edit = |seconds| {
+        Edit::ActiveTime(
+            project,
+            run,
+            Work {
+                revision: 0,
+                active: Some(ActiveTime {
+                    seconds,
+                    method: Method::Measured,
+                }),
+            },
+        )
+    };
+    let (a, b) = tokio::join!(first.workflow(edit(64)), second.workflow(edit(120)));
+    let mut winner = None;
+    for answer in [a, b] {
+        let Reply::ActiveTime(reply) = answer.unwrap() else {
+            panic!("unexpected reply")
+        };
+        match reply {
+            Ok(work) => assert!(winner.replace(work).is_none()),
+            Err(e) => assert_eq!(e, Error::Stale),
+        }
+    }
+    let saved = winner.unwrap();
+    assert_eq!(saved.revision, 1);
+    let report = db.analytics(project).await.unwrap();
+    assert_eq!(report.runs[0].work, saved);
+    assert_eq!(report.totals().providers[0].reservations, 1);
+    assert!(!dir.join("unexpected").exists());
+    first.quit(&first.status().await.unwrap()).await.unwrap();
     host.stopped().await;
 }

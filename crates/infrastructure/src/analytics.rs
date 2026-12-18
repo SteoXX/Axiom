@@ -2,7 +2,7 @@
 //! write rows. Querying the report never reads a checkout or contacts T3.
 use crate::SqliteJournal;
 use axiom_engine::{
-    analytics::{ActiveTime, Error, Method, Report, Run, Work},
+    analytics::{ActiveTime, Error, Method, Provider, Report, Run, Usage, Work},
     clarification::ProjectId,
     history::Status,
     ids::RunId,
@@ -104,6 +104,7 @@ impl SqliteJournal {
              WHERE q.project_id=? AND p.revision=(SELECT max(revision) FROM progress WHERE run_id=r.run_id)
              ORDER BY r.created DESC,r.rowid DESC"
         ).bind(project.to_string()).fetch_all(&mut *tx).await.map_err(storage)?;
+        let rows_count = rows.len();
         let mut report = Report::default();
         for (id, workflow, status, now, last, revision, seconds, method) in rows {
             let status = serde_json::from_str(&status).map_err(storage)?;
@@ -137,6 +138,62 @@ impl SqliteJournal {
                 providers: Vec::new(),
             };
             report.runs.push(run);
+        }
+        let mut by_id = report
+            .runs
+            .iter_mut()
+            .map(|r| (r.run.to_string(), r))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        if by_id.len() != rows_count {
+            return Err(Error::Storage);
+        }
+        let starts: Vec<(String, String, i64, i64, Option<i64>)> =
+            sqlx::query_as(include_str!("analytics/starts.sql"))
+                .bind(project.to_string())
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(storage)?;
+        for (id, model, reservations, turns, estimate) in starts {
+            let model = serde_json::from_str::<Option<axiom_engine::planning::Model>>(&model)
+                .map_err(storage)?;
+            let run = by_id.get_mut(&id).ok_or(Error::Storage)?;
+            Usage {
+                provider: if model.is_some() {
+                    Provider::T3Codex
+                } else {
+                    Provider::Unknown
+                },
+                model,
+                reservations: reservations.try_into().map_err(storage)?,
+                confirmed_turns: turns.try_into().map_err(storage)?,
+                tokens: None,
+                charged_micros: None,
+                estimated_micros: estimate.map(u64::try_from).transpose().map_err(storage)?,
+            }
+            .include(&mut run.providers);
+        }
+        let checks: Vec<(String, i64, i64)> = sqlx::query_as(include_str!("analytics/checks.sql"))
+            .bind(project.to_string())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(storage)?;
+        for (id, passed, failed) in checks {
+            let run = by_id.get_mut(&id).ok_or(Error::Storage)?;
+            run.checks_passed = passed.try_into().map_err(storage)?;
+            run.checks_failed = failed.try_into().map_err(storage)?;
+        }
+        let actions: Vec<(String, i64, i64, i64, i64)> =
+            sqlx::query_as(include_str!("analytics/controls.sql"))
+                .bind(project.to_string())
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(storage)?;
+        for (id, interventions, approvals, retries, fixes) in actions {
+            let run = by_id.get_mut(&id).ok_or(Error::Storage)?;
+            run.interventions = interventions.try_into().map_err(storage)?;
+            run.approvals = approvals.try_into().map_err(storage)?;
+            run.retries = retries.try_into().map_err(storage)?;
+            run.fixes = fixes.try_into().map_err(storage)?;
         }
         tx.commit().await.map_err(storage)?;
         Ok(report)

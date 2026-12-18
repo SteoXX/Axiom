@@ -255,6 +255,20 @@ async fn lost_review_receipt_recovers_without_relaunch_and_one_clean_verificatio
     assert!(db.start_review(run, &reviewer).await.is_err());
     let intent = db.review(run).await.unwrap().unwrap();
     assert_eq!(intent.stage, Stage::Launching);
+    let project = intent.candidate().input.project;
+    let before = db.analytics(project).await.unwrap().totals();
+    assert_eq!(
+        before
+            .providers
+            .iter()
+            .map(|u| u.confirmed_turns)
+            .sum::<u64>(),
+        2
+    );
+    assert_eq!(
+        before.providers.iter().map(|u| u.reservations).sum::<u64>(),
+        3
+    );
     let charged = db.repair_budget(run).await.unwrap();
     db.close().await;
     let db = SqliteJournal::open(dir.path()).await.unwrap();
@@ -314,6 +328,30 @@ async fn lost_review_receipt_recovers_without_relaunch_and_one_clean_verificatio
     assert_eq!(db.repair_budget(run).await.unwrap().cycles, 1);
     assert!(db.start_review(run, &clean).await.is_err());
     assert_eq!(clean.starts.get(), 1);
+    let report = db.analytics(project).await.unwrap();
+    let totals = report.totals();
+    assert_eq!(
+        totals
+            .providers
+            .iter()
+            .map(|u| u.confirmed_turns)
+            .sum::<u64>(),
+        5
+    );
+    assert_eq!(
+        totals.providers.iter().map(|u| u.reservations).sum::<u64>(),
+        5
+    );
+    assert_eq!(
+        (totals.fixes, totals.retries, totals.interventions),
+        (1, 0, 1)
+    );
+    assert_eq!((totals.checks_passed, totals.checks_failed), (2, 0));
+    assert_eq!(report.runs[0].accepted, None);
+    let export = report.export_json().unwrap();
+    assert!(!export.contains(CONTRACT_CHECK));
+    assert!(!export.contains(candidate(&fixed)));
+    assert!(!export.contains("filter-v1"));
 }
 
 #[tokio::test]
@@ -382,6 +420,13 @@ async fn failed_repair_keeps_the_branch_and_cannot_start_a_new_review() {
     );
     let failed = writer(dir.path(), &db, "broken", false).await;
     assert!(failed.path.exists());
+    let report = db.analytics(schedule.project).await.unwrap();
+    let totals = report.totals();
+    assert_eq!(
+        (totals.checks_passed, totals.checks_failed, totals.fixes),
+        (1, 1, 1)
+    );
+    assert_eq!(report.runs[0].accepted, None);
     assert!(db.start_review(run, &reviewer).await.is_err());
     assert_eq!(reviewer.starts.get(), 1);
     assert_eq!(db.repair_budget(run).await.unwrap().cycles, 1);
