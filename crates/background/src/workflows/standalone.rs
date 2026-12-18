@@ -157,9 +157,26 @@ pub async fn implement(
             let _permit = claim()?;
             local(db).await?.verify_candidate(revision).await?
         }
-        // Cancellation deliberately competes with the current owner. Its
-        // expected revision prevents it from cancelling a replacement.
-        Implementation::Cancel => local(db).await?.cancel(revision).await?,
+        Implementation::Cancel => {
+            // A live provider turn can still be cancelled. Abandonment of a
+            // commit or check requires an absent owner, otherwise its pending
+            // receipt would lose the compare-and-swap on this revision.
+            let permit = claim().ok();
+            if permit.is_none() {
+                let current = db
+                    .current()
+                    .await?
+                    .filter(|run| run.revision == revision)
+                    .ok_or(feature::Error::Stale)?;
+                if current
+                    .implementation
+                    .is_some_and(|task| task.stage != Stage::Worker)
+                {
+                    return Err(feature::Error::Busy);
+                }
+            }
+            local(db).await?.cancel(revision).await?
+        }
         Implementation::Publish(target, head) => {
             let _permit = claim()?;
             delivery::publish(db, &Git, &Github, revision, target, &head).await?

@@ -41,6 +41,7 @@ pub struct Context {
     // The standalone implementation journal has a single current run.
     // Its owner retains the permit across the initial reply and continuation.
     pub(crate) implementation: Arc<tokio::sync::Semaphore>,
+    pub(crate) reviews: Arc<workflows::review::Owners>,
     state: Arc<State>,
 }
 
@@ -242,6 +243,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
         db,
         profile,
         implementation: Arc::new(tokio::sync::Semaphore::new(1)),
+        reviews: Default::default(),
         state: Arc::new(State {
             instance: RequestId::new(),
             revision: AtomicU64::new(0),
