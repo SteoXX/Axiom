@@ -278,6 +278,11 @@ impl WorkerThreads for WorkerCli {
         self.route = Profile::LocalCodex;
         self.custom = false;
         self.timeout_secs = 30;
+        if axiom_engine::execution::writer(&launch.task).is_none() {
+            // A local verifier runs the approved checks without a model.
+            self.admitted = None;
+            return Ok(self);
+        }
         if let Some(pin) = launch
             .generation
             .agent(axiom_engine::profiles::Slot::Worker)?
