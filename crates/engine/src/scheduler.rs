@@ -254,6 +254,15 @@ pub struct ScheduledTask {
 }
 
 impl ScheduledTask {
+    /// A retry retains the previous operation for accounting, but has no
+    /// evidence of its own until the scheduler issues the next grant.
+    pub fn current_operation(&self) -> Option<OperationId> {
+        match self.state {
+            TaskState::Queued(_) | TaskState::Cancelled => None,
+            _ => self.operation,
+        }
+    }
+
     /// An initial launch is free of the retry gate, even under a zero budget.
     pub fn retry_exhausted(&self, maximum: u16) -> bool {
         self.attempts != 0 && self.attempts >= maximum

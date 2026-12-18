@@ -342,7 +342,7 @@ def check_desktop(app):
     app.screenshot("inbox-en-1920x1080")
     app.activate(REFRESH)
     assert_inbox(app)
-    app.activate(r"View (original )?task")
+    app.activate(r"^Open task in Pipeline")
     app.pressed(TASKS[2])
 
     original_engine = wait_for("the original engine lock", app.engine_pid)
@@ -355,7 +355,7 @@ def check_desktop(app):
     app.button(REVIEW_DECISION)
     app.activate(REVIEW_DECISION)
     assert_inbox(app)
-    app.activate(r"View (original )?task")
+    app.activate(r"^Open task in Pipeline")
     app.pressed(TASKS[2])
     app.close()
     app.start((1440, 900))

@@ -282,6 +282,22 @@ async fn failed_repair_keeps_the_branch_and_cannot_start_a_new_review() {
     db.start_review(run, &reviewer).await.unwrap();
     let review = db.inspect_review(run, &reviewer).await.unwrap();
     db.repair_review(run, review.revision).await.unwrap();
+    let schedule = db.schedule(run, &provider()).await.unwrap().unwrap();
+    let projected = db.execution_plans(schedule.project).await.unwrap();
+    let tasks = &projected
+        .iter()
+        .find(|g| g.input.run == run)
+        .unwrap()
+        .plan()
+        .unwrap()
+        .tasks;
+    assert!(tasks.len() > 1);
+    assert!(
+        tasks
+            .iter()
+            .map(|t| &t.id)
+            .eq(schedule.tasks.iter().map(|t| &t.id))
+    );
     let failed = writer(dir.path(), &db, "broken", false).await;
     assert!(failed.path.exists());
     assert!(db.start_review(run, &reviewer).await.is_err());

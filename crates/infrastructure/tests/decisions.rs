@@ -8,7 +8,7 @@ use axiom_engine::{
         Role, Scope, State, Task,
     },
 };
-use axiom_infrastructure::SqliteJournal;
+use axiom_infrastructure::{SqliteJournal, timeline::Disposition};
 use std::num::NonZeroU64;
 
 fn options() -> Question {
@@ -274,7 +274,7 @@ async fn task_question_expires_on_a_new_head_even_if_the_question_text_is_unchan
     let expired = db.decision_archive(Some(g.input.project)).await.unwrap();
     assert_eq!(expired.len(), 1);
     assert_eq!(expired[0].0.context, original);
-    assert!(!expired[0].1);
+    assert_eq!(expired[0].1, Disposition::Expired);
     assert_eq!(
         decisions::answer(&db, &original, reply()).await,
         Err(Error::PlanChanged)
@@ -345,7 +345,7 @@ async fn archive_and_elapsed_time_survive_reopening_without_reoffering_an_answer
     let read = SqliteJournal::open_read_only(dir.path()).await.unwrap();
     assert_eq!(
         read.decision_archive(Some(project)).await.unwrap(),
-        vec![(question, true)]
+        vec![(question, Disposition::Resolved)]
     );
     assert!(read.inbox(None).await.unwrap().is_empty());
     assert!(

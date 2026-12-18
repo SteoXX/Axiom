@@ -359,14 +359,17 @@ fn Queue(
                 Some(Ok(rows)) if !rows.is_empty()=>rsx!{
                     details {class:"inbox-archive",
                         summary {"{language.live().archive} · {rows.len()}"}
-                        for (entry,resolved) in rows {
+                        for (entry,disposition) in rows {
                             article {key:"{entry.context.id}",
-                                if *resolved {small {class:"resolved","{language.live().resolved}"}}
+                                if *disposition==axiom_infrastructure::timeline::Disposition::Resolved {small {class:"resolved","{language.live().resolved}"}}
                                 else {small {class:"expired","{language.live().expired}"}}
                                 code {"{labels.run} · {entry.context.run} · {labels.plan} v{entry.context.revision.0}"}
                                 strong {"{entry.question.as_ref().map_or(labels.native,|q|&q.question)}"}
                                 if let Some(head)=&entry.context.candidate {code {"SHA · {head}"}}
-                                Jump {entry:entry.clone(),language,open_run,disabled}
+                                details {
+                                    summary {"{labels.original}"}
+                                    Source {entry:entry.clone(),language}
+                                }
                             }
                         }
                     }
@@ -391,7 +394,7 @@ fn Jump(
         task: entry.task.map(|t| t.id),
     };
     let label = if target.task.is_some() {
-        language.inbox().view_task
+        language.live().open_task
     } else {
         language.inbox().open_run
     };
@@ -403,7 +406,7 @@ fn Jump(
 #[component]
 fn Original(entry: Decision, language: Language) -> Element {
     let labels = language.inbox();
-    let c = entry.context;
+    let c = &entry.context;
     let title = if entry.task.is_some() {
         labels.view_task
     } else {
@@ -423,6 +426,16 @@ fn Original(entry: Decision, language: Language) -> Element {
                     dioxus_document::eval("document.getElementById('inbox-source').close(); document.getElementById('inbox-original').focus()");
                 }, "{labels.back}" }
             }
+            Source {entry,language}
+        }
+    }
+}
+
+#[component]
+fn Source(entry: Decision, language: Language) -> Element {
+    let labels = language.inbox();
+    let c = entry.context;
+    rsx! {
             p { "{entry.brief}" }
             if let Some(task) = entry.task {
                 h3 { "{task.title} · {task.id}" }
@@ -450,7 +463,6 @@ fn Original(entry: Decision, language: Language) -> Element {
             code { "{language.messages().request} · {c.request}" }
             code { "{labels.run} · {c.run}" }
             code { "{labels.plan} · {c.id.plan}" }
-        }
     }
 }
 

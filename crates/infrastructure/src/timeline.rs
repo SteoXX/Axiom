@@ -12,6 +12,12 @@ use axiom_engine::{
 };
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disposition {
+    Resolved,
+    Expired,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Details {
     pub operation: Option<axiom_engine::ids::OperationId>,
@@ -23,6 +29,37 @@ pub struct Details {
 }
 
 impl SqliteJournal {
+    /// Reuse the scheduler's extension projection for repairs and additional
+    /// checks. Never write these derived tasks back into a planning revision.
+    pub async fn execution_plans(
+        &self,
+        project: ProjectId,
+    ) -> Result<Vec<axiom_engine::planning::Generation>, Error> {
+        let mut plans = self.generations(project).await.map_err(storage)?;
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        let extended: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT e.run_id FROM schedule_extensions e JOIN current_schedules s
+             ON s.run_id=e.run_id AND e.sequence<=s.sequence WHERE s.project_id=?",
+        )
+        .bind(project.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(storage)?;
+        for run in extended {
+            let run = RunId::parse(&run).map_err(storage)?;
+            if let Some(plan) = plans.iter_mut().find(|g| g.input.run == run)
+                && let Some((_, projected)) = crate::scheduler::load(&mut tx, run)
+                    .await
+                    .map_err(storage)?
+                && projected.input.project == project
+            {
+                *plan = projected;
+            }
+        }
+        tx.commit().await.map_err(storage)?;
+        Ok(plans)
+    }
+
     /// Elapsed wall time from original intent through the last workflow
     /// receipt. For an active run use SQLite's UTC clock. Never substitute
     /// the desktop launch time when a historical timestamp is absent.
@@ -78,11 +115,11 @@ impl SqliteJournal {
             return Ok(Details::default());
         };
         let mut details = Details {
-            operation: task.operation,
+            operation: task.current_operation(),
             attempts: task.attempts.into(),
             ..Details::default()
         };
-        let Some(op) = task.operation else {
+        let Some(op) = details.operation else {
             return Ok(details);
         };
         let events: Vec<(String, String)> = sqlx::query_as(

@@ -335,9 +335,12 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
         db.revalidate_worker(run, operation).await,
         Err(feature::Error::Stale)
     );
+    let backend_task = b.task.id.clone();
     db.control(RequestId::new(), &snapshot, Control::Retry(b.task.id))
         .await
         .unwrap();
+    let queued = db.task_details(run, &backend_task).await.unwrap();
+    assert!(queued.operation.is_none() && queued.files.is_empty() && queued.diff.is_none());
     let updated_backend = reserve(&db, "backend").await;
     assert_ne!(updated_backend.lease.operation, b.lease.operation);
     let updated_threads = Threads {

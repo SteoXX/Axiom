@@ -80,5 +80,6 @@
 .map-node[data-state=failed] { border-color:#ff8d8d; }
 .map-node[aria-pressed=true] { box-shadow:0 0 0 3px #88b9ff70; }
 .map-list .map-node[aria-pressed=true] { box-shadow:inset 3px 0 #88b9ff; }
-.map-breakpoint { width:100%; height:1px; margin-bottom:-1px; }
+.plan-map { position:relative; }
+.map-breakpoint { position:absolute; visibility:hidden; pointer-events:none; width:100%; height:36rem; }
 @media (max-width:760px) { .map-breakpoint { width:min(100%, 460px); } }

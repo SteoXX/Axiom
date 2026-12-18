@@ -165,7 +165,7 @@ pub(crate) fn use_snapshot(
             let operation = schedule
                 .as_ref()
                 .and_then(|s| s.tasks.iter().find(|t| Some(&t.id) == id.as_ref()))
-                .and_then(|t| t.operation);
+                .and_then(|t| t.current_operation());
             let worker = match operation {
                 Some(op) => db.worker_run(op).await.map_err(worker_error)?,
                 None => None,

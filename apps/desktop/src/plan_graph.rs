@@ -111,10 +111,10 @@ pub(crate) struct Viewport {
     offset: (f64, f64),
 }
 
-fn automatic_scale(width: f64, grid: &Layout) -> f64 {
-    ((width - 18.) / grid.width.max(1) as f64)
-        .min(540. / grid.height.max(1) as f64)
-        .clamp(0.75, 1.0)
+fn automatic_scale(width: f64, height: f64, grid: &Layout) -> f64 {
+    ((width - 18.).max(1.) / grid.width.max(1) as f64)
+        .min((height - 18.).max(1.) / grid.height.max(1) as f64)
+        .min(1.0)
 }
 
 #[component]
@@ -129,6 +129,7 @@ pub(crate) fn PlanGraph(
 ) -> Element {
     let labels = language.graph();
     let mut width = use_signal(|| 0.0);
+    let mut height = use_signal(|| 0.0);
     let local = use_signal(Viewport::default);
     let mut view = viewport.unwrap_or(local);
     let mut buttons = use_signal(BTreeMap::<TaskId, Rc<MountedData>>::new);
@@ -143,7 +144,7 @@ pub(crate) fn PlanGraph(
     let scale = view
         .read()
         .zoom
-        .unwrap_or_else(|| automatic_scale(width(), &grid));
+        .unwrap_or_else(|| automatic_scale(width(), height(), &grid));
     let percentage = (scale * 100.).round() as u16;
     let live = language.live();
     let measured = width() > 0.;
@@ -181,7 +182,7 @@ pub(crate) fn PlanGraph(
         style { {include_str!("plan_graph.css")} }
         div { class:"plan-map",
             div {class:"map-breakpoint", "aria-hidden":"true",onresize:move|event|{
-                if let Ok(size)=event.get_content_box_size(){width.set(size.width);}
+                if let Ok(size)=event.get_content_box_size(){width.set(size.width);height.set(size.height);}
             }}
             div {class:"map-tools",
                 if valid {
@@ -189,7 +190,7 @@ pub(crate) fn PlanGraph(
                     button {aria_pressed:list,onclick:move |_|view.write().list=Some(true),"{labels.list}"}
                 } else { strong {"{labels.list}"} }
                 if !list {
-                    button {aria_label:labels.zoom_out,disabled:scale<=0.65,onclick:move |_|view.write().zoom=Some((scale-0.1).max(0.65)),"−"}
+                    button {aria_label:labels.zoom_out,disabled:scale<=0.1,onclick:move |_|view.write().zoom=Some((scale-0.1).max(0.1)),"−"}
                     code {"{percentage}%"}
                     button {onclick:move |_|{view.write().zoom=None;view.write().offset=(0.,0.);dioxus_document::eval("document.querySelector('.map-window')?.scrollTo(0,0)");},"{labels.fit}"}
                     button {aria_label:labels.zoom_in,disabled:scale>=1.6,onclick:move |_|view.write().zoom=Some((scale+0.1).min(1.6)),"+"}
@@ -271,6 +272,19 @@ pub(crate) fn PlanGraph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fit_includes_every_branch_and_depth() {
+        let layout = Layout {
+            width: 992,
+            height: 1188,
+            ..Layout::default()
+        };
+        for (width, height) in [(600., 900.), (1440., 540.)] {
+            let zoom = automatic_scale(width, height, &layout);
+            assert!(zoom > 0. && 992. * zoom <= width && 1188. * zoom <= height);
+        }
+    }
+
     #[test]
     fn places_fork_and_join_in_order_even_if_join_was_first() {
         assert_eq!(

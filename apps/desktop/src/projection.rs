@@ -11,7 +11,9 @@ async fn journal() -> Result<SqliteJournal, Error> {
         .map_err(|_| Error::Storage)
 }
 
-pub(crate) async fn archive(project: Option<ProjectId>) -> Result<Vec<(Decision, bool)>, Error> {
+pub(crate) async fn archive(
+    project: Option<ProjectId>,
+) -> Result<Vec<(Decision, axiom_infrastructure::timeline::Disposition)>, Error> {
     journal()
         .await?
         .decision_archive(project)

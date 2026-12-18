@@ -512,7 +512,10 @@ fn private_output(output: &str) -> bool {
         "api-key",
         "apikey",
         "access_key",
-        "token",
+        "token=",
+        "token:",
+        "token ",
+        "token\"",
         "bearer ",
         "cookie:",
         "ghp_",
@@ -530,8 +533,13 @@ fn private_output(output: &str) -> bool {
         || output.split_whitespace().any(|word| {
             word.contains('@')
                 || word
-                    .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '/'))
-                    .any(|value| value.len() >= 32 && !value.bytes().all(|c| c.is_ascii_hexdigit()))
+                    .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+                    .any(|value| {
+                        value.len() >= 32
+                            && !value.bytes().all(|c| c.is_ascii_hexdigit())
+                            && value.bytes().any(|c| c.is_ascii_digit())
+                            && value.bytes().any(|c| c.is_ascii_uppercase())
+                    })
         })
 }
 

@@ -29,7 +29,7 @@ async fn load(id: ProjectId) -> Result<Snapshot, Error> {
             .disputed_reviews(Some(id))
             .await
             .map_err(|_| Error::Storage)?,
-        plans: db.generations(id).await.map_err(|_| Error::Storage)?,
+        plans: db.execution_plans(id).await?,
         decisions: db.inbox(Some(id)).await.map_err(|_| Error::Storage)?,
         stops: db.budget_inbox(Some(id)).await?,
     })

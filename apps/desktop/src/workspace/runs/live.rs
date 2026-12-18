@@ -40,6 +40,14 @@ pub(super) fn Pipeline(
     let labels = language.live();
     let entries = &data.history.entries;
     let selected = focus.read().choose_run(entries);
+    let default_run = selected.map(|entry| entry.run);
+    use_effect(use_reactive((&default_run,), move |(run,)| {
+        if let Some(run) = run
+            && focus.peek().run != Some(run)
+        {
+            focus.write().run = Some(run);
+        }
+    }));
     let picker = entries.iter().map(|entry| entry.run).collect::<Vec<_>>();
     rsx! {
         style {{include_str!("../../planning.css")}}
@@ -151,7 +159,13 @@ fn Execution(
     let schedule = snapshot.and_then(|s| s.schedule.as_ref());
     let operation = schedule
         .and_then(|s| s.tasks.iter().find(|t| t.id == id))
-        .and_then(|t| t.operation);
+        .and_then(|t| t.current_operation());
+    let mut selection = use_reactive((&id, &operation), |selection| selection);
+    let details = use_resource(move || {
+        crate::lifecycle::epoch();
+        let (task, _) = selection();
+        projection::details(run, task)
+    });
     let bound = snapshot.filter(|view| operation.is_some() && view.operation == operation);
     let controls = snapshot.map(|view| {
         let mut current = view.clone();
@@ -171,14 +185,16 @@ fn Execution(
         .iter()
         .any(|t| t.as_ref().is_none_or(|task| *task == id));
     let worker = bound.and_then(|v| v.worker.as_ref());
-    let scope = task.scopes.first().and_then(|scope| {
-        generation
-            .workspace
-            .as_ref()?
-            .registrations
-            .iter()
-            .find(|r| r.id == scope.repository)
-    });
+    let scope = axiom_engine::execution::writer(task)
+        .or_else(|| task.scopes.first())
+        .and_then(|scope| {
+            generation
+                .workspace
+                .as_ref()?
+                .registrations
+                .iter()
+                .find(|r| r.id == scope.repository)
+        });
     let target = scope.map(|r| match &r.registration.target {
         Target::Local(path) => path
             .file_name()
@@ -211,7 +227,7 @@ fn Execution(
                             for node in nodes {option {value:"{node.id}",selected:node.id==id,"{node.id} · {node.title}"}}
                         }
                     }
-                    for selected in [id.clone()] {Changes {key:"{run}-{selected}-{operation:?}",language,run,task:selected,operation}}
+                    for selected in [id.clone()] {Changes {key:"{run}-{selected}-{operation:?}",language,details,operation}}
                 }else{
                     PlanGraph {language,viewport,tasks:nodes.to_vec(),schedule:schedule.cloned(),selected:id.clone(),waiting:owner.or_else(||stops.iter().flatten().next().cloned()),
                         onselect:move|task|{let mut f=focus.write();f.run=Some(run);f.task=Some((run,task));}}
@@ -241,7 +257,7 @@ fn Execution(
                     let mut f=focus.write();f.run=Some(run);f.task=Some((run,counterpart.clone()));drop(f);
                     navigate.call(other);
                 },"{language.view(other)} →"}
-                for selected in [task] {Facts {key:"{run}-{selected.id}-{operation:?}",language,run,task:selected.clone(),view:snapshot.cloned(),scheduled:schedule.is_some(),bound:bound.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
+                for selected in [task] {Facts {key:"{run}-{selected.id}-{operation:?}",language,details,task:selected.clone(),view:snapshot.cloned(),scheduled:schedule.is_some(),bound:bound.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
             }
         }
         if changes && let Some(view)=controls.as_ref() && schedule.is_some(){
@@ -250,21 +266,14 @@ fn Execution(
     }
 }
 
-fn use_details(run: RunId, task: TaskId) -> Resource<Result<projection::Details, Error>> {
-    use_resource(move || {
-        crate::lifecycle::epoch();
-        projection::details(run, task.clone())
-    })
-}
+type Details = Resource<Result<projection::Details, Error>>;
 
 #[component]
 fn Changes(
     language: Language,
-    run: RunId,
-    task: TaskId,
+    details: Details,
     operation: Option<axiom_engine::ids::OperationId>,
 ) -> Element {
-    let details = use_details(run, task);
     let labels = language.implementation_messages();
     rsx! {
         div {class:"changes-body",
@@ -290,7 +299,7 @@ fn Changes(
 #[component]
 fn Facts(
     language: Language,
-    run: RunId,
+    details: Details,
     task: Task,
     view: Option<pipeline::Snapshot>,
     scheduled: bool,
@@ -299,7 +308,6 @@ fn Facts(
 ) -> Element {
     let l = language.live();
     let checks = language.implementation_messages();
-    let details = use_details(run, task.id.clone());
     let source = details.read();
 
     let scheduled_task = view
@@ -309,7 +317,7 @@ fn Facts(
     let meta = source
         .as_ref()
         .and_then(|r| r.as_ref().ok())
-        .filter(|data| data.operation == scheduled_task.and_then(|t| t.operation));
+        .filter(|data| data.operation == scheduled_task.and_then(|t| t.current_operation()));
     let worker = view
         .as_ref()
         .filter(|_| bound)

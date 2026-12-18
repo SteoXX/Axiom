@@ -35,7 +35,7 @@ impl Selection {
             "{} {view} {} {} {} {}",
             self.project,
             run.map_or("-".into(), |r| r.to_string()),
-            task.map_or("-".into(), |t| t.to_string()),
+            task.map_or(".".into(), |t| t.to_string()),
             id.map_or("-".into(), |i| i.plan.to_string()),
             id.map_or("-".into(), |i| i.sequence.to_string())
         )
@@ -57,7 +57,7 @@ impl Selection {
             id => Some(RunId::parse(id).ok()?),
         };
         let task = match parts.next()? {
-            "-" => None,
+            "." => None,
             id => Some((run?, TaskId::try_from(id.to_owned()).ok()?)),
         };
         let decision = match (parts.next()?, parts.next()?) {
@@ -198,6 +198,8 @@ mod tests {
         assert!(Selection::decode(&saved.encode()).as_ref() == Some(&saved));
         assert!(Selection::decode(&saved.encode().replace("join", "<bad>")).is_none());
         assert!(Selection::decode(&saved.encode().replace("pipeline", "implementation")).is_none());
+        saved.focus.task = Some((run, TaskId::try_from("-".to_owned()).unwrap()));
+        assert!(Selection::decode(&saved.encode()).as_ref() == Some(&saved));
         saved.view = WorkspaceView::Implementation;
         saved.focus.run = Some(RunId::new());
         let next = Selection::decode(&saved.encode()).unwrap();
