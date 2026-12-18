@@ -374,7 +374,10 @@ async fn engine_crash_rechecks_the_original_receipt_before_admission() {
     fs::remove_file(path.join("hold-inspection")).unwrap();
     let client = connect(path).await;
     let notice = db.recovery_inbox(None).await.unwrap().pop().unwrap();
-    let target = Target::Clarification(RunId::try_from(original.id).unwrap());
+    let target = Target::Clarification(
+        original.id.try_into().unwrap(),
+        original.id.try_into().unwrap(),
+    );
     assert_eq!(notice.target, target);
     assert_eq!(notice.cause, Cause::ProviderUnavailable);
     assert_eq!(Journal::current(&db).await.unwrap(), Some(original.clone()));
@@ -436,19 +439,61 @@ async fn a_live_engine_reports_a_lost_start_receipt_without_dispatching_again() 
     let db = SqliteJournal::open_read_only(path).await.unwrap();
     let original = Journal::current(&db).await.unwrap().unwrap();
     assert_eq!(original.phase, Phase::Launching);
-    let target = Target::Clarification(RunId::try_from(original.id).unwrap());
+    let run_id = RunId::try_from(original.id).unwrap();
+    let target = Target::Clarification(run_id, original.id.try_into().unwrap());
     let notices = db.recovery_inbox(None).await.unwrap();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].target, target);
     assert_eq!(notices[0].cause, Cause::ProviderUnavailable);
+    let Reply::Clarification(result) = client
+        .workflow(Command::Clarify(original.revision, Clarify::Inspect))
+        .await
+        .unwrap()
+    else {
+        panic!("wrong reply");
+    };
+    let (waiting, question) = result.unwrap().unwrap();
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    assert_eq!(waiting.id, original.id);
+    assert_eq!(waiting.phase, Phase::Waiting);
+    assert!(matches!(
+        client.workflow(Command::Clarify(
+            waiting.revision,
+            Clarify::Answer(question.unwrap(), "Thursday".into()),
+        )).await,
+        Ok(Reply::Clarification(result)) if result.is_err()
+    ));
+    let answer = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(answer.phase, Phase::Sending);
+    let answer_target =
+        Target::Clarification(run_id, answer.answer_key.unwrap().try_into().unwrap());
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].target, answer_target);
     assert!(matches!(
         client.workflow(Command::Recover(target)).await,
         Ok(Reply::Recovery(Ok(())))
     ));
+    assert_eq!(Journal::current(&db).await.unwrap(), Some(answer));
+    assert!(!path.join("answer-inspected").exists());
+    assert_eq!(db.recovery_inbox(None).await.unwrap(), notices);
+    assert!(matches!(
+        client.workflow(Command::Recover(answer_target)).await,
+        Ok(Reply::Recovery(Ok(())))
+    ));
+    assert!(path.join("answer-inspected").exists());
+    assert_eq!(
+        Journal::current(&db).await.unwrap().unwrap().phase,
+        Phase::Completed
+    );
     assert!(db.recovery_inbox(None).await.unwrap().is_empty());
-    let waiting = Journal::current(&db).await.unwrap().unwrap();
-    assert_eq!(waiting.id, original.id);
-    assert_eq!(waiting.phase, Phase::Waiting);
+    assert_eq!(
+        fs::read_to_string(path.join("sends"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
     assert_eq!(
         fs::read_to_string(path.join("starts"))
             .unwrap()

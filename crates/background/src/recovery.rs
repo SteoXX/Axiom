@@ -130,17 +130,12 @@ pub(crate) fn feature_problem(error: feature::Error) -> Option<Cause> {
     }
 }
 
-pub(crate) async fn offline_workers(ctx: &Context) -> Result<(), Error> {
+pub(crate) async fn offline_workers(ctx: &Context, error: ProviderError) -> Result<(), Error> {
     for launch in ctx.db.active().await? {
         if ctx.stopping() {
             return Ok(());
         }
-        observe(
-            &ctx.db,
-            Pending::Worker(Box::new(launch)),
-            Err(ProviderError::Unavailable),
-        )
-        .await?;
+        observe(&ctx.db, Pending::Worker(Box::new(launch)), Err(error)).await?;
     }
     Ok(())
 }
@@ -158,7 +153,7 @@ fn needs_provider(operation: &Pending) -> bool {
     }
 }
 
-async fn local() -> Result<LocalCli, ProviderError> {
+pub(crate) async fn local() -> Result<LocalCli, ProviderError> {
     let (_, cli) = T3.local().await.map_err(|error| match error {
         DiscoveryError::Timeout => ProviderError::Timeout,
         DiscoveryError::Denied => ProviderError::Denied,

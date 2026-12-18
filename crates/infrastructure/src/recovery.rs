@@ -7,15 +7,15 @@ use axiom_engine::{
     feature::{self, AgentStatus, Worktrees},
     ids::{OperationId, PlanId, RepositoryId, RunId},
     implementation::Stage,
-    planning::{Generation, TaskId},
+    planning::{Generation, Revision, TaskId},
     scheduler::{Error, Launch},
 };
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
-    Clarification(RunId),
-    Planning(RunId, PlanId),
+    Clarification(RunId, OperationId),
+    Planning(RunId, PlanId, Revision),
     Implementation(RunId),
     Draft(RunId),
     Worker(RunId, OperationId),
@@ -26,8 +26,8 @@ pub enum Target {
 impl Target {
     pub fn run(self) -> RunId {
         match self {
-            Self::Clarification(run)
-            | Self::Planning(run, _)
+            Self::Clarification(run, _)
+            | Self::Planning(run, _, _)
             | Self::Implementation(run)
             | Self::Draft(run)
             | Self::Worker(run, _)
@@ -107,8 +107,20 @@ fn storage<T>(_: T) -> Error {
 impl Pending {
     pub fn target(&self) -> Result<Target, Error> {
         Ok(match self {
-            Self::Clarification(run) => Target::Clarification(run.id.try_into().map_err(storage)?),
-            Self::Planning(plan) => Target::Planning(plan.input.run, plan.id),
+            Self::Clarification(run) => {
+                let operation = match run.phase {
+                    clarification::Phase::Launching | clarification::Phase::Asking => run.id,
+                    clarification::Phase::Sending | clarification::Phase::Finishing => {
+                        run.answer_key.ok_or(Error::Storage)?
+                    }
+                    _ => return Err(Error::Stale),
+                };
+                Target::Clarification(
+                    run.id.try_into().map_err(storage)?,
+                    operation.try_into().map_err(storage)?,
+                )
+            }
+            Self::Planning(plan) => Target::Planning(plan.input.run, plan.id, plan.revision),
             Self::Implementation(run) => {
                 Target::Implementation(run.id.try_into().map_err(storage)?)
             }
@@ -175,7 +187,13 @@ impl SqliteJournal {
         if let Some(run) = clarification::Journal::current(self)
             .await
             .map_err(storage)?
-            && !run.phase.terminal()
+            && matches!(
+                run.phase,
+                clarification::Phase::Launching
+                    | clarification::Phase::Asking
+                    | clarification::Phase::Sending
+                    | clarification::Phase::Finishing
+            )
         {
             pending.push(Pending::Clarification(run));
         }

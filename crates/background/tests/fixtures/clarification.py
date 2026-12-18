@@ -58,6 +58,14 @@ elif args[:2] == ["thread", "start"]:
         sys.exit(1)
     print(json.dumps(dict(threadId=thread["threadId"], projectId=thread["projectId"],
                           runId=thread["latestRunId"])))
+elif args[:2] == ["thread", "send"]:
+    assert args[2] == thread["threadId"]
+    answer = sys.stdin.read()
+    assert answer.endswith("\nThursday")
+    (root / "answer").write_text(answer)
+    with (root / "sends").open("a") as out:
+        print("sent", file=out)
+    sys.exit(1)
 elif args[:2] == ["thread", "show"]:
     assert args[2] == thread["threadId"]
     if (root / "hold-inspection").is_file():
@@ -72,6 +80,14 @@ elif args[:2] == ["thread", "show"]:
         sys.exit(1)
     thread["title"] = (root / "starts").read_text().strip()
     report["messages"][0]["text"] = thread["title"] + "\nfixture"
+    if (root / "answer").exists():
+        (root / "answer-inspected").touch()
+        turn = thread["latestRunId"].removesuffix("1") + "2"
+        thread.update(runCount=2, latestRunId=turn)
+        report["messages"].extend([
+            dict(role="user", runId=turn, text=(root / "answer").read_text()),
+            dict(role="assistant", runId=turn, text='{"result":"Thursday"}'),
+        ])
     if (root / "checkout").exists():
         thread["branch"] = "axiom/" + Path((root / "checkout").read_text()).name
         thread["worktreePath"] = None

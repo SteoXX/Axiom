@@ -10,7 +10,7 @@ use axiom_infrastructure::{
     worker::{self, Step},
     worktree_root,
 };
-use axiom_providers::{T3, WorkerCli};
+use axiom_providers::WorkerCli;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,
@@ -110,12 +110,10 @@ pub fn worker_error(error: WorkerError) -> Error {
 }
 
 pub(crate) async fn worker() -> Result<WorkerCli, Error> {
-    T3.local()
+    recovery::local()
         .await
-        .ok()
-        .and_then(|(_, cli)| cli)
         .map(|cli| cli.worker())
-        .ok_or(Error::Offline)
+        .map_err(|_| Error::Offline)
 }
 
 pub(crate) async fn dispatch(
@@ -206,11 +204,11 @@ async fn scan(ctx: &Context) -> Result<(), Error> {
     if !ctx.db.has_worker_work().await? {
         return Ok(());
     }
-    let cli = match worker().await {
-        Ok(cli) => cli,
+    let cli = match recovery::local().await {
+        Ok(cli) => cli.worker(),
         Err(error) => {
-            recovery::offline_workers(ctx).await?;
-            return Err(error);
+            recovery::offline_workers(ctx, error).await?;
+            return Err(Error::Offline);
         }
     };
     coordinate(ctx, &cli).await
@@ -236,22 +234,27 @@ impl Batch {
 }
 
 async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
+    #[derive(Clone, Copy)]
+    enum Mode {
+        Start,
+        Inspect,
+        Recover,
+    }
+
     let db = &ctx.db;
     let root = worktree_root(&ctx.profile)
         .await
         .map_err(|_| Error::Storage)?;
     let driver = ctx.driver();
     let admissions = &driver.admissions;
-    let queue = |batch: &mut Batch, launch: Launch, fresh: bool, inspect_only: bool| {
+    let queue = |batch: &mut Batch, launch: Launch, mode: Mode| {
         let (db, cli, root) = (db.clone(), cli.clone(), root.clone());
         let owner = (launch.generation.input.run, launch.lease.operation);
         let handle = batch.jobs.spawn(async move {
-            let step = if fresh {
-                Step::Start(&root)
-            } else if inspect_only {
-                Step::Recover
-            } else {
-                Step::Inspect
+            let step = match mode {
+                Mode::Start => Step::Start(&root),
+                Mode::Recover => Step::Recover,
+                Mode::Inspect => Step::Inspect,
             };
             let result = worker::drive(&db, &launch, cli, step).await;
             recovery::worker_result(&db, &launch, result).await?;
@@ -275,7 +278,7 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
                 .unwrap()
                 .starting
                 .insert(launch.lease.operation);
-            queue(batch, launch, true, false);
+            queue(batch, launch, Mode::Start);
             ctx.changed();
         }
         Ok::<_, Error>(pool)
@@ -283,10 +286,14 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
     let mut delay = 3;
     while !ctx.stopping() {
         let mut batch = Batch::default();
-        let paused = ctx.paused().await;
+        let mode = if ctx.paused().await {
+            Mode::Recover
+        } else {
+            Mode::Inspect
+        };
         for launch in db.active().await? {
             if launch.scopes_valid() {
-                queue(&mut batch, launch, false, paused);
+                queue(&mut batch, launch, mode);
             }
         }
         let mut pool = admit(&mut batch).await;

@@ -28,7 +28,7 @@ impl Language {
 
     pub(crate) fn recovery_title(self, target: Target) -> &'static str {
         match target {
-            Target::Clarification(_) => self.translated("Clarification", "Chiarimento"),
+            Target::Clarification(..) => self.translated("Clarification", "Chiarimento"),
             Target::Planning(..) => self.translated("Plan generation", "Generazione del piano"),
             Target::Implementation(_) => self.translated("Implementation", "Implementazione"),
             Target::Draft(_) => self.translated("Draft pull request", "Bozza di pull request"),

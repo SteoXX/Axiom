@@ -21,6 +21,9 @@ fn cli(dir: &Path) {
         r#"#!/bin/sh
 case "$*" in
   --version)
+    if test -f "$T3CODE_HOME/timeout-discovery"; then
+      exec sleep 120
+    fi
     if test -f "$T3CODE_HOME/hold-discovery"; then
       touch "$T3CODE_HOME/discovering"
       for i in $(seq 1 400); do
@@ -44,7 +47,9 @@ esac
         "axiom-single-worker-v2\n1\nNo managed policy on this machine. Every setting belongs to the user. The running server (pid 1, started now) runs without a policy, as installed.\n").unwrap();
 }
 
-struct Plan;
+struct Plan {
+    writer: bool,
+}
 
 impl PlanningThreads for Plan {
     async fn preflight(&self, _: &Generation) -> Result<(), ProviderError> {
@@ -70,12 +75,20 @@ impl PlanningThreads for Plan {
             dependencies: vec![],
             project: g.input.project,
             target: linked::Target::Local,
-            role: Role::Verifier,
-            capabilities: vec![Capability::Read, Capability::Check],
+            role: if self.writer {
+                Role::Developer
+            } else {
+                Role::Verifier
+            },
+            capabilities: if self.writer {
+                vec![Capability::Read, Capability::Write, Capability::Check]
+            } else {
+                vec![Capability::Read, Capability::Check]
+            },
             scopes: vec![Scope {
                 repository: repo.id,
                 read: vec![".".into()],
-                write: vec![],
+                write: repo.write.clone(),
             }],
             checks: vec![Check {
                 criterion: 1.try_into().unwrap(),
@@ -95,6 +108,10 @@ impl PlanningThreads for Plan {
 }
 
 async fn approved(dir: &Path) -> (SqliteJournal, Generation) {
+    approved_plan(dir, false).await
+}
+
+async fn approved_plan(dir: &Path, writer: bool) -> (SqliteJournal, Generation) {
     let repo = dir.join("original checkout");
     fs::create_dir(&repo).unwrap();
     let git = |args: &[&str]| {
@@ -157,7 +174,7 @@ exit 1
     let settings = db.settings(owner).await.unwrap().effective().unwrap();
     let planner = Planner {
         journal: db,
-        threads: Plan,
+        threads: Plan { writer },
     };
     let request = planning::review::Request {
         request: RequestId::new(),
@@ -168,7 +185,11 @@ exit 1
         repositories: vec![Scope {
             repository: project.repositories[0].id,
             read: vec![".".into()],
-            write: vec![],
+            write: if writer {
+                vec!["verify.sh".into()]
+            } else {
+                vec![]
+            },
         }],
         impacts: Default::default(),
     };
@@ -368,6 +389,93 @@ async fn admission_waits_for_the_first_outstanding_lease_scan() {
     host.stopped().await;
     assert!(!dir.join("checks").exists());
     assert!(!dir.join("unexpected").exists());
+}
+
+#[tokio::test]
+async fn a_discovery_timeout_stays_distinct_after_the_scheduler_scan() {
+    use axiom_engine::{
+        execution::WorkerThreads,
+        feature::{self, FeatureThreads, LaunchError},
+        scheduler::{Error as ScheduleError, Launch},
+    };
+    use axiom_infrastructure::{
+        recovery::{Cause, Target},
+        worker::{Step, drive},
+        worktree_root,
+    };
+
+    struct LostStart;
+
+    impl WorkerThreads for LostStart {
+        fn for_grant(self, _: &Launch) -> Self {
+            self
+        }
+    }
+
+    impl FeatureThreads for LostStart {
+        async fn register(&self, run: &feature::Run) -> Result<ProjectId, ProviderError> {
+            ProjectId::parse(&run.id.to_string())
+        }
+
+        async fn launch(&self, _: &feature::Run, _: &str) -> Result<feature::Binding, LaunchError> {
+            Err(LaunchError::PossiblySent(ProviderError::Unavailable))
+        }
+
+        async fn find(&self, _: &feature::Run) -> Result<Option<feature::Binding>, ProviderError> {
+            unreachable!("the fixture only establishes a lost launch receipt")
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    cli(dir);
+    let (db, generation) = approved_plan(dir, true).await;
+    db.enqueue_local(RequestId::new(), &generation, Default::default(), true)
+        .await
+        .unwrap();
+    let launch = db.reserve(&Provider::local(1)).await.unwrap().unwrap();
+    let root = worktree_root(dir).await.unwrap();
+    assert_eq!(
+        drive(&db, &launch, LostStart, Step::Start(&root)).await,
+        Err(feature::Error::Provider(ProviderError::Unavailable))
+    );
+    let operation = launch.lease.operation;
+    assert_eq!(
+        db.worker_run(operation).await.unwrap().unwrap().phase,
+        feature::Phase::Launching
+    );
+
+    fs::write(dir.join("timeout-discovery"), "").unwrap();
+    let mut host = Host::start(dir);
+    // Both the startup and scheduling probes exercise the real 15-second
+    // discovery deadline. Wait for the second probe before reading the notice.
+    let client = timeout(Duration::from_secs(45), async {
+        loop {
+            if let Ok(client) = Client::attach(dir).await
+                && let Ok(status) = client.status().await
+                && !status.reconciling
+                && !status.working
+                && status.worker_error == Some(ScheduleError::Offline)
+            {
+                break client;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("scheduler did not settle the timeout");
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].target,
+        Target::Worker(generation.input.run, operation)
+    );
+    assert_eq!(notices[0].cause, Cause::Timeout);
+    assert!(db.active().await.unwrap()[0].lease.unknown);
+    assert!(!dir.join("unexpected").exists());
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
 }
 
 #[tokio::test]

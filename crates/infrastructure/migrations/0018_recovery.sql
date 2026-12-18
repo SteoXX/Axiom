@@ -14,8 +14,11 @@ SELECT n.* FROM recovery_notices n, json_each(n.target) target
 WHERE CASE target.key
     WHEN 'Clarification' THEN EXISTS (
         SELECT 1 FROM (SELECT state FROM clarifications ORDER BY revision DESC LIMIT 1) c
-        WHERE json_extract(c.state,'$.id')=target.value
-        AND json_extract(c.state,'$.phase') IN ('Launching','Asking','Waiting','Sending','Finishing')
+        WHERE json_extract(c.state,'$.id')=json_extract(n.target,'$.Clarification[0]')
+        AND json_extract(c.state,'$.phase') IN ('Launching','Asking','Sending','Finishing')
+        AND CASE WHEN json_extract(c.state,'$.phase') IN ('Launching','Asking')
+            THEN json_extract(c.state,'$.id') ELSE json_extract(c.state,'$.answer_key')
+            END=json_extract(n.target,'$.Clarification[1]')
     )
     WHEN 'Implementation' THEN EXISTS (
         SELECT 1 FROM (SELECT state FROM features ORDER BY revision DESC LIMIT 1) f
@@ -32,6 +35,7 @@ WHERE CASE target.key
     WHEN 'Planning' THEN EXISTS (
         SELECT 1 FROM planning p WHERE p.run_id=json_extract(target.value,'$[0]')
         AND p.plan_id=json_extract(target.value,'$[1]')
+        AND json_extract(p.state,'$.revision')=json_extract(target.value,'$[2]')
         AND p.sequence=(SELECT max(sequence) FROM planning WHERE run_id=p.run_id)
         AND json_extract(p.state,'$.state') IN ('Launching','Running','NativePending')
     )

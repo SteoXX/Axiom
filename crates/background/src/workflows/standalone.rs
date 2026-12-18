@@ -97,7 +97,7 @@ fn observe(ctx: &Context, planner: Planner<SqliteJournal, LocalCli>, mut current
                             &owner,
                             |item| {
                                 matches!(item, Pending::Planning(plan)
-                            if plan.id == current.id)
+                            if plan.id == current.id && plan.revision == current.revision)
                             },
                             cause,
                         )

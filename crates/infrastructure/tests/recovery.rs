@@ -88,7 +88,10 @@ async fn v17_profile_keeps_original_turn_and_engine_pause_with_stable_notices() 
         .unwrap();
     assert_eq!(
         notice.target,
-        Target::Clarification(run.id.try_into().unwrap())
+        Target::Clarification(
+            run.id.try_into().unwrap(),
+            run.answer_key.unwrap().try_into().unwrap()
+        )
     );
     assert_eq!(notice.project, Some(owner));
     db.save_recovery_notice(&notice).await.unwrap();
@@ -111,4 +114,58 @@ async fn v17_profile_keeps_original_turn_and_engine_pause_with_stable_notices() 
         .await
         .unwrap();
     assert!(reader.recovery_inbox(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_new_planning_revision_expires_the_old_recovery_target() {
+    use axiom_engine::ids::PlanId;
+    use axiom_engine::planning::{Generation, Journal, Model, Protocol, Revision, State};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let input = serde_json::from_str::<axiom_engine::planning::Input>(include_str!(
+        "../examples/planning/simple.json"
+    ))
+    .unwrap();
+    let run = input.run;
+    let original = Generation {
+        id: PlanId::new(),
+        revision: Revision::FIRST,
+        sequence: 1,
+        t3_project: input.project,
+        input,
+        model: Model::SolMedium,
+        protocol: Protocol::V3,
+        workspace: None,
+        binding: None,
+        state: State::Launching,
+    };
+    Journal::append(&db, &original).await.unwrap();
+    let mut pending = db.pending_recovery().await.unwrap();
+    let notice = pending
+        .pop()
+        .unwrap()
+        .notice(&db, Cause::Timeout)
+        .await
+        .unwrap();
+    assert_eq!(
+        notice.target,
+        Target::Planning(run, original.id, original.revision)
+    );
+    db.save_recovery_notice(&notice).await.unwrap();
+    assert_eq!(db.recovery_inbox(None).await.unwrap(), [notice]);
+
+    let continuation = Generation {
+        revision: Revision(original.revision.0.checked_add(1).unwrap()),
+        sequence: 2,
+        ..original
+    };
+    Journal::append(&db, &continuation).await.unwrap();
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    let mut pending = db.pending_recovery().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending.pop().unwrap().target().unwrap(),
+        Target::Planning(run, continuation.id, continuation.revision)
+    );
 }

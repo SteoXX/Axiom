@@ -233,15 +233,19 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
         Command::Plan(input) => {
             let run = input.request.run;
             let result = standalone::plan(ctx, *input).await;
-            note_plan(ctx, run, &result).await;
+            note_plan(ctx, run, planning::Revision::FIRST, &result).await;
             Reply::Plan(result)
         }
         Command::Revise(expected, action) => {
             let run = expected.input.run;
-            let observe = !matches!(action, Revision::Edit(_));
+            let revision = match &action {
+                Revision::Inspect => Some(expected.revision),
+                Revision::Resume => expected.revision.0.checked_add(1).map(planning::Revision),
+                Revision::Edit(_) => None,
+            };
             let result = standalone::revise(ctx, *expected, action).await;
-            if observe {
-                note_plan(ctx, run, &result).await;
+            if let Some(revision) = revision {
+                note_plan(ctx, run, revision, &result).await;
             }
             Reply::Plan(result)
         }
@@ -312,7 +316,12 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
     }
 }
 
-async fn note_plan(ctx: &Context, run: RunId, result: &Result<(), planning::Error>) {
+async fn note_plan(
+    ctx: &Context,
+    run: RunId,
+    revision: planning::Revision,
+    result: &Result<(), planning::Error>,
+) {
     if let Err(error) = result
         && let Some(cause) = recovery::planning_problem(error)
     {
@@ -320,7 +329,7 @@ async fn note_plan(ctx: &Context, run: RunId, result: &Result<(), planning::Erro
             ctx,
             |item| {
                 matches!(item, Pending::Planning(plan)
-            if plan.input.run == run)
+            if plan.input.run == run && plan.revision == revision)
             },
             cause,
         )
