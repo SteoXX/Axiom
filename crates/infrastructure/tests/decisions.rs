@@ -271,6 +271,10 @@ async fn task_question_expires_on_a_new_head_even_if_the_question_text_is_unchan
     db.append(&g).await.unwrap();
     let latest = g.ask_task(&id, Some(head("b")), options()).unwrap();
     db.append(&latest).await.unwrap();
+    let expired = db.decision_archive(Some(g.input.project)).await.unwrap();
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].0.context, original);
+    assert!(!expired[0].1);
     assert_eq!(
         decisions::answer(&db, &original, reply()).await,
         Err(Error::PlanChanged)
