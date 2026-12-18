@@ -28,6 +28,7 @@ impl Selection {
             WorkspaceView::Pipeline => "pipeline",
             WorkspaceView::Changes => "changes",
             WorkspaceView::Runs => "runs",
+            WorkspaceView::Analytics => "analytics",
             WorkspaceView::Inbox => "inbox",
             _ => "overview",
         };
@@ -48,6 +49,7 @@ impl Selection {
             "pipeline" => WorkspaceView::Pipeline,
             "changes" => WorkspaceView::Changes,
             "runs" => WorkspaceView::Runs,
+            "analytics" => WorkspaceView::Analytics,
             "inbox" => WorkspaceView::Inbox,
             "overview" => WorkspaceView::Overview,
             _ => return None,

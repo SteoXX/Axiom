@@ -67,6 +67,7 @@ enum Action {
 pub(crate) enum WorkspaceView {
     Overview,
     Agents,
+    Analytics,
     Request,
     Runs,
     Pipeline,
@@ -314,6 +315,7 @@ pub fn Canvas(
         },
         WorkspaceView::Overview
         | WorkspaceView::Agents
+        | WorkspaceView::Analytics
         | WorkspaceView::Request
         | WorkspaceView::Runs
         | WorkspaceView::Pipeline

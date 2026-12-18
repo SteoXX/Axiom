@@ -158,6 +158,20 @@ def main():
         if not any(line.startswith(marker) for line in output.splitlines()):
             raise SystemExit(f"Desktop produced no WebView layout result for {args.platform}")
 
+        exports = list(Path(workdir).glob("analytics-*.json"))
+        if len(exports) != 1:
+            raise SystemExit("Expected one local analytics export")
+        data = exports[0].read_text(encoding="utf-8")
+        report = json.loads(data)
+        if (report.get("schema_version") != 1
+                or report.get("units", {}).get("time") != "seconds"
+                or report["units"].get("money") != "millionths of USD"
+                or len(report.get("runs", [])) != 2
+                or [r["active"] for r in report["runs"] if r.get("active") is not None]
+                != [{"seconds": 42, "method": "Measured"}]
+                or any(value in data for value in ("Project 3", "Project 4", "43000000-", "Check component", workdir))):
+            raise SystemExit("Analytics export lost its units or included private data")
+
     print("Desktop rendered the workspace heading and exited with status 0")
 
 

@@ -2,6 +2,7 @@
 mod routing;
 
 mod agents;
+mod analytics;
 mod canvas;
 mod catalog;
 mod discovery;

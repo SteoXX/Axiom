@@ -1,0 +1,56 @@
+.analytics {font-variant-numeric:tabular-nums;}
+.analytics .workspace-title {margin-bottom:1.55rem;}
+.analytics .workspace-title h1 {margin:0;}
+.analytics h2 {margin:0;font-size:1.14rem;}
+.analytics h3 {margin:.3rem 0;font-size:.96rem;}
+.analytics small {display:block;line-height:1.45;font-size:.82rem;}
+.analytics code {color:var(--muted);font-size:.77rem;overflow-wrap:anywhere;}
+.analytics-row {display:flex;align-items:center;justify-content:space-between;gap:.7rem;flex-wrap:wrap;}
+.analytics .text-link {font-size:.86rem;}
+.metric-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--line);border-radius:.7rem;background:var(--surface);}
+.metric-grid > div {padding:1.15rem 1.35rem;min-width:0;}
+.metric-grid > div + div {border-left:1px solid var(--line);}
+.metric-grid strong {display:block;font-weight:600;letter-spacing:-.03em;font-size:clamp(1.3rem,1.9vw,1.85rem);line-height:1.2;margin:.4rem 0;overflow-wrap:anywhere;}
+.analytics .metric-positive {color:#81dabb;}
+.usage-group {margin:1.85rem 0;}
+.usage-table {overflow-x:auto;margin:.9rem 0 .65rem;border:1px solid var(--line);border-radius:.7rem;}
+.usage-table table {border-collapse:collapse;width:100%;font-size:.88rem;text-align:right;}
+.usage-table th,.usage-table td {padding:.72rem .95rem;font-weight:450;}
+.usage-table thead th {font-size:.8rem;color:var(--muted);background:#191b1f;}
+.usage-table tbody tr {border-top:1px solid var(--line);}
+.usage-table th:first-child {text-align:left;min-width:13rem;}
+.usage-table tbody th {font-weight:550;}
+.usage-table tbody small {font-weight:normal;}
+.analytics-split {display:grid;grid-template-columns:minmax(13rem,27%) minmax(0,1fr);gap:2rem;margin-top:1.35rem;}
+.analytics-list {min-width:0;max-height:34rem;overflow:auto;padding:.22rem;}
+.analytics-list h2 {margin:.45rem 0 .85rem;}
+.analytics-list button {display:flex;align-items:center;gap:.7rem;justify-content:space-between;width:100%;background:transparent;border:1px solid transparent;text-align:left;font-size:.91rem;white-space:normal;}
+.analytics-list button[aria-pressed=true]{color:var(--accent);border-color:#445c7c;background:#202936;}
+.analytics-list button:hover {background:#23272f;}
+.analytics-detail {padding:1rem 1.3rem;border-radius:.7rem;border:1px solid var(--line);background:var(--surface);min-width:0;}
+.analytics-facts {display:grid;grid-template-columns:repeat(auto-fit,minmax(9.2rem,1fr));gap:.9rem;margin:1.15rem 0;font-size:.92rem;}
+.analytics-facts small {margin-bottom:.28rem;}
+.analytics-detail .route-history {margin:.8rem 0 1.1rem;}
+.analytics-detail .route-history > summary {color:var(--accent);}
+.active-time {padding-top:.75rem;border-top:1px solid var(--line);}
+.active-time fieldset {border:0;margin:.7rem 0 0;padding:0;display:flex;align-items:end;gap:.65rem;flex-wrap:wrap;min-width:0;}
+.active-time fieldset label {display:grid;gap:.33rem;min-width:0;font-size:.82rem;color:#c0c6d0;}
+.active-time input,.active-time select,.active-time button {height:2.28rem;padding:.4rem .8rem;font-size:.86rem;}
+.active-time input,.active-time select {border:1px solid #42464e;background:#121418;color:#eee;border-radius:.45rem;max-width:10rem;}
+.active-time [role] {margin-top:.7rem;}
+#analytics-receipt {overflow-wrap:anywhere;font-size:.86rem;color:#81dabb;}
+@media (max-width:1060px) {
+  .metric-grid {grid-template-columns:repeat(2,minmax(0,1fr));}
+  .metric-grid > div:nth-child(3) {border-left:none;}
+  .metric-grid > div:nth-child(n+3) {border-top:1px solid var(--line);}
+  .analytics-split {grid-template-columns:1fr;gap:1.1rem;}
+  .analytics-list {max-height:14rem;}
+}
+@media (max-width:650px){.metric-grid > div {padding:.85rem;}.analytics-detail {padding:.85rem;}}
+.analytics-filter {display:flex;align-items:center;gap:.55rem;font-size:.81rem;color:var(--muted);}
+.analytics-filter select {color:#eef1f7;font-size:.86rem;background:var(--surface);border:1px solid #444953;border-radius:.45rem;padding:.5rem;}
+.run-usage > summary {cursor:pointer;color:var(--accent);font-size:.88rem;line-height:1.45;}
+.run-usage .usage-group {margin:.8rem 0;}
+.run-usage .usage-table th,.run-usage .usage-table td {padding:.6rem;font-size:.8rem;}
+.run-usage .usage-table th:first-child {min-width:11rem;}
+.analytics .workspace-title {flex-wrap:wrap;}
