@@ -299,12 +299,28 @@ await waitFor("#catalog-new[aria-pressed=true]:enabled");
 // while switching questions must detach both the text and the submit action.
 dioxus.send("inbox");
 (await waitFor("#inbox:enabled")).click();
+const recovery = '[data-recovery-run="43000000-0000-4000-8000-000000000031"]';
+const recoveryAction = await waitFor(recovery + " .inbox-footer button:enabled");
+recoveryAction.focus();
+if (document.activeElement !== recoveryAction) throw new Error("Recovery action cannot receive focus");
+recoveryAction.click();
+await until(() => (shell.querySelector(recovery + " [role=status]")?.textContent || "")
+    .includes(initialLanguage === "it" ? "Controllo dello stato terminato" : "Status check finished"),
+    () => "Original recovery status could not be checked");
+if (shell.querySelectorAll("[data-recovery-run]").length !== 2) {
+    throw new Error("Recovery status check duplicated a notice");
+}
 const answer = await waitFor("#decision-answer:enabled");
 answer.value = "Only for question one";
 answer.dispatchEvent(new Event("input", { bubbles: true }));
 await waitFor("#save-answer:enabled");
 languageButton.click();
 await verifyMetadata(nextLanguage);
+if (!(await waitFor(recovery + " .inbox-footer button:enabled")).textContent.includes(
+    nextLanguage === "it" ? "Controlla lo stato originale" : "Check original status"
+)) {
+    throw new Error("Recovery action did not change language");
+}
 if ((await waitFor("#decision-answer")).value !== answer.value) {
     throw new Error("Language switch cleared the pending answer");
 }
@@ -469,13 +485,16 @@ stop.click();
 await waitFor(".inbox-heading h1");
 (await until(() => shell.querySelector(".budget-decision .inbox-footer .primary:enabled"),
     () => "Budget decision did not load in Inbox", 6000)).click();
-await until(() => shell.querySelector(".inbox-heading h1")?.textContent.endsWith("· 0")
-    && !shell.querySelector(".budget-decision"), () => "Budget stop was not answered");
+await until(() => shell.querySelector(".inbox-heading h1")?.textContent.endsWith("· 1")
+    && !shell.querySelector(".budget-decision")
+    && shell.querySelector('[data-recovery-run="43000000-0000-4000-8000-000000000041"]'),
+    () => "Budget response did not leave the original project recovery notice");
 (await waitFor("#overview:enabled")).click();
 await waitFor(".workspace-repo");
-if (shell.querySelector(".decision-cards, #inbox .badge")) {
-    throw new Error("Answered budget stop remained in Overview");
-}
+await until(() => shell.querySelector('[data-recovery-overview="43000000-0000-4000-8000-000000000041"]')
+    && shell.querySelector("#inbox .badge")?.textContent === "1"
+    && !shell.querySelector(".decision-cards [data-budget]"),
+    () => "Overview did not retain only the original recovery item");
 for (const index of [4, 3]) {
     if (index === 3) await switchTo(3, "dashboard");
     const running = await waitFor(`[data-run="43000000-0000-4000-8000-0000000000${index}1"]`);

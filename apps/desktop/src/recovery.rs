@@ -53,7 +53,7 @@ fn Item(language: Language, notice: Notice, open_run: EventHandler<RunTarget>) -
     let description = language.recovery_guidance(notice.cause);
     let copy = language.recovery();
     rsx! {
-        section { class: "inbox-detail",
+        section { class: "inbox-detail", "data-recovery-run": "{run}",
             div { class: "inbox-heading",
                 strong { "{title}" }
                 code { "{run}" }

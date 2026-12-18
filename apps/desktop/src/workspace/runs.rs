@@ -145,7 +145,7 @@ fn Overview(
             h2 { "{copy.waiting}" small { class: "badge", "{pending}" } }
             div { class: "decision-cards",
                 for notice in recovery {
-                    button { key: "{notice.target:?}", class: "decision-card",
+                    button { key: "{notice.target:?}", class: "decision-card", "data-recovery-overview": "{notice.target.run()}",
                         onclick: move |_| {
                             focus.write().decision = None;
                             navigate.call(WorkspaceView::Inbox);
