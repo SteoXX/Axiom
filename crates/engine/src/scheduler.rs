@@ -192,6 +192,7 @@ enum ScopeStatus {
 pub struct Launch {
     scopes: ScopeStatus,
     pub generation: Generation,
+    pub routing: Option<Box<crate::routing::Decision>>,
     pub task: Task,
     pub lease: Lease,
     pub requirements: Requirements,
@@ -202,6 +203,30 @@ pub struct Launch {
 }
 
 impl Launch {
+    pub fn worker_profile(
+        &self,
+    ) -> Result<Option<crate::clarification::Profile>, crate::clarification::Error> {
+        use crate::{clarification::Error, profiles::Slot};
+        if let Some(preview) = self.generation.routing(
+            Slot::Worker,
+            self.routing.as_ref().is_some_and(|d| d.request.repair),
+        )? {
+            let decision = self.routing.as_deref().ok_or(Error::Denied)?;
+            if decision.chosen != preview.chosen
+                || !decision.admitted_by(&preview)
+                || decision.request.target != self.task.target
+                || u32::from(decision.request.slots) != self.lease.slots
+            {
+                return Err(Error::Denied);
+            }
+            return decision.profile().map(Some);
+        }
+        self.generation
+            .agent(Slot::Worker)?
+            .map(|pin| pin.route().map_err(|_| Error::Denied))
+            .transpose()
+    }
+
     pub fn scopes_valid(&self) -> bool {
         self.scopes != ScopeStatus::Invalid
     }
@@ -874,6 +899,7 @@ impl Schedule {
             .ok_or(Error::Storage)?;
         Ok(Launch {
             scopes: self.scope_status(g, task),
+            routing: None,
             generation: g.clone(),
             task: task.clone(),
             lease,

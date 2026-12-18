@@ -175,6 +175,20 @@ impl Journal for SqliteJournal {
                 return Err(Error::Limit);
             }
         }
+        if let Some(provider) = &profile
+            && let Some(decision) = next.routing(axiom_engine::profiles::Slot::Planner, false)?
+        {
+            let decision =
+                crate::routing::admitted(decision, provider, 1).map_err(|_| Error::Limit)?;
+            crate::routing::record(
+                &mut tx,
+                next,
+                axiom_engine::routing::Point::Planning(next.revision),
+                &decision,
+            )
+            .await
+            .map_err(|_| Error::Storage)?;
+        }
         if let Some(profile) = profile
             && !crate::history::within_capacity(&mut tx, next.input.run, &profile)
                 .await

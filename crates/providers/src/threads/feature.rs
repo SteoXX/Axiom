@@ -287,7 +287,7 @@ impl WorkerThreads for WorkerCli {
             .generation
             .agent(axiom_engine::profiles::Slot::Worker)?
         {
-            self.route = pin.route().map_err(|_| Error::Denied)?;
+            self.route = launch.worker_profile()?.ok_or(Error::Denied)?;
             self.custom = !pin.profile.builtin;
             self.timeout_secs = pin.profile.definition.timeout_secs;
         }

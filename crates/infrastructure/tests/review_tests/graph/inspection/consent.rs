@@ -26,8 +26,11 @@ async fn restoring_limits_during_a_pending_review_does_not_restore_consent() {
     assert_ne!(restored, shown);
     let reviewed = db.inspect_review(run, &reviewer).await.unwrap();
     assert!(reviewed.repairable());
-    assert_eq!(reviewed.requested_route, None);
-    assert_eq!(reviewed.observed_route, None);
+    assert_eq!(
+        reviewed.requested_route,
+        Some(axiom_engine::clarification::Profile::LocalCodex)
+    );
+    assert_eq!(reviewed.observed_route, reviewed.requested_route);
     assert_eq!(
         db.repair_review_at(RequestId::new(), run, reviewed.revision, shown)
             .await,

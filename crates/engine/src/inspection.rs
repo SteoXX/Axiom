@@ -62,6 +62,8 @@ pub struct Packet {
 pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Box<crate::profiles::Pin>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<Box<crate::routing::Decision>>,
     pub id: OperationId,
     pub project: ProjectId,
     pub packet: Packet,

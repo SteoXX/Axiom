@@ -246,6 +246,7 @@ pub async fn drive(
     if !saved.scopes_valid()
         || saved.generation != launch.generation
         || saved.task != launch.task
+        || saved.routing != launch.routing
         || saved.requirements != launch.requirements
         || saved.lease.provider_capacity != launch.lease.provider_capacity
         || saved.lease.slots != launch.lease.slots

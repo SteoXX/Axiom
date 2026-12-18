@@ -383,6 +383,25 @@ impl Decision {
         self.policy.select(self.slot, self.request, candidates)
     }
 
+    /// A recovered dispatch may carry observations, but it must still be a
+    /// permitted model for this exact profile, slot, target and billing class.
+    pub fn admitted_by(&self, preview: &Self) -> bool {
+        let request = Request {
+            slots: self.request.slots,
+            repair: self.request.repair,
+            ..preview.request
+        };
+        self.slot == preview.slot
+            && self.policy == preview.policy
+            && self.request == request
+            && self.chosen.is_some()
+            && self.replay() == *self
+            && preview
+                .alternatives
+                .iter()
+                .any(|a| Some(a.model) == self.chosen && a.score.is_some())
+    }
+
     pub fn profile(&self) -> Result<crate::clarification::Profile, crate::clarification::Error> {
         use crate::clarification::{Error, Profile};
         match self.chosen {
@@ -390,5 +409,58 @@ impl Decision {
             Some(Model::TerraHigh) => Ok(Profile::TerraHigh),
             _ => Err(Error::ModelUnavailable),
         }
+    }
+}
+
+/// Only successful inspection of the original operation establishes an
+/// outcome. These are elapsed-to-result and completion statistics, not
+/// token usage or an independent estimate of model quality.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct History {
+    pub slot: Slot,
+    pub repair: bool,
+    pub model: Model,
+    pub samples: u64,
+    pub latency_ms: u64,
+    pub success_per_mille: u64,
+    pub observed_at: u64,
+}
+
+impl crate::settings::EffectiveSettings {
+    /// Consent and dispatch use the same frozen comparison population.
+    /// Wall time annotates the displayed measurements, never the ranking.
+    pub fn routing_preview(
+        &self,
+        slot: Slot,
+        explicit: Option<Model>,
+        fix: bool,
+    ) -> Option<Decision> {
+        let pin = self.profiles.as_ref()?.agents.get(&slot)?;
+        let policy = self.routing.as_deref()?;
+        let mut preview = policy.preview(slot, pin, explicit);
+        preview.request.repair = fix;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let candidates =
+            preview.alternatives.iter().map(|a| {
+                let mut c = a.candidate;
+                if let Some(h) = self.routing_history.iter().find(|h| {
+                    h.slot == slot && h.repair == fix && h.model == a.model && h.samples >= 3
+                }) {
+                    let measured = |value| {
+                        Some(Measurement {
+                            value,
+                            source: Source::History,
+                            age_secs: now.saturating_sub(h.observed_at),
+                        })
+                    };
+                    c.latency_ms = measured(h.latency_ms);
+                    c.success_per_mille = measured(h.success_per_mille);
+                }
+                c
+            });
+        Some(preview.recheck(candidates))
     }
 }

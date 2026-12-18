@@ -340,6 +340,7 @@ fn bounded_prompt_only_exposes_review_context() {
     advance(&mut packet);
     let mut job = Job {
         agent: None,
+        routing: None,
         id: OperationId::new(),
         project: packet.candidate.input.project,
         packet,
@@ -468,6 +469,7 @@ fn grouped_instructions_preserve_earlier_launch_receipts() {
     let packet = grouped(Severity::High, Severity::High);
     let mut job = Job {
         agent: None,
+        routing: None,
         id: OperationId::new(),
         project: packet.candidate.input.project,
         packet,

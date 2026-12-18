@@ -56,6 +56,9 @@ impl Reviewer {
 }
 
 impl ReviewThreads for Reviewer {
+    fn review_route(&self, _: &Job) -> Option<axiom_engine::clarification::Profile> {
+        Some(axiom_engine::clarification::Profile::LocalCodex)
+    }
     async fn preflight(&self, job: &Job) -> Result<Provider, ProviderError> {
         assert!(job.prompt().unwrap().contains(CONTRACT_CHECK));
         Ok(provider())
