@@ -18,6 +18,7 @@ pub(crate) struct State {
     pub(crate) data: Catalog,
     page: Option<Page>,
     pub busy: bool,
+    pub(crate) refreshing: bool,
     pub(crate) error: Option<Error>,
     draft: Draft,
     generation: u64,
@@ -174,10 +175,12 @@ pub(crate) fn dispatch(mut state: Signal<State>, mut count: Signal<usize>, chang
     let refresh = change.is_none();
     let revision = state.peek().data.revision;
     state.write().busy = true;
+    state.write().refreshing = refresh;
     spawn(async move {
         let result = load(revision, change).await;
         let mut state = state.write();
         state.busy = false;
+        state.refreshing = false;
         match result {
             Ok(data) => {
                 count.set(data.projects.len());
