@@ -537,7 +537,62 @@ for (const index of [4, 3]) {
         throw new Error("Missing localized linked origin or offline notice");
     }
 }
-return `${width}x${height}, Axiom, T3 setup, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
+dioxus.send("agents");
+(await waitFor("#agents:enabled")).click();
+await waitFor('[data-agents-revision="0"]');
+const baseline = '.agent-row[data-role="Developer"][data-template="true"]';
+if (shell.querySelectorAll('.agent-row[data-template="true"]').length !== 12 || shell.querySelector("#agent-save")) {
+    throw new Error("Missing or mutable built-in profiles");
+}
+(await waitFor(baseline)).click();
+await waitFor(baseline + '[aria-pressed=true]');
+(await waitFor("#agent-duplicate:enabled")).click();
+await waitFor('[data-agents-revision="1"]');
+const originalName = (await waitFor("#agent-name:enabled")).value;
+await enter("#agent-name", "Scoped worker");
+await enter("#agent-limit-0", "0");
+await waitFor(".agent-panel [role=alert]");
+if (!shell.querySelector("#agent-save:disabled")) throw new Error("Invalid deadline could be saved");
+await enter("#agent-limit-0", "10");
+const network = await waitFor("#agent-tool-Network");
+network.focus();
+if (document.activeElement !== network) throw new Error("Permission is not focusable");
+network.click();
+await waitFor("#agent-unsupported");
+languageButton.click();
+await verifyMetadata(nextLanguage);
+if (network.checked || shell.querySelector("#agent-name").value !== "Scoped worker") {
+    throw new Error("Language switch discarded draft agent permissions");
+}
+(await waitFor("#agent-save:enabled")).click();
+await waitFor('[data-agents-revision="2"]');
+await waitFor('[data-profile-version="2"]');
+(await waitFor("#agent-select-Worker:enabled")).click();
+await waitFor('[data-agents-revision="3"]');
+if (!shell.querySelector('[data-slot="Worker"]').textContent.includes("Scoped worker")) {
+    throw new Error("Worker assignment lost");
+}
+(await waitFor("#new-request:enabled")).click();
+const preview = await waitFor(".agent-restrictions");
+if (!preview.textContent.includes("Scoped worker") || !preview.querySelector(".notice")) {
+    throw new Error("The new request hid unsupported worker permissions");
+}
+(await waitFor("#agents:enabled")).click();
+(await waitFor('[data-slot="Worker"]')).click();
+await waitFor("#agent-unsupported");
+(await waitFor("#agent-reset:enabled")).click();
+await waitFor('[data-agents-revision="4"]');
+if ((await waitFor("#agent-name")).value !== originalName || !shell.querySelector("#agent-tool-Network").checked) {
+    throw new Error("Reset did not restore the built-in profile");
+}
+(await waitFor(baseline)).click();
+await waitFor(baseline + '[aria-pressed=true]');
+if (shell.querySelector("#agent-save") || shell.querySelector(baseline).textContent.includes("Scoped worker")) {
+    throw new Error("Editing a duplicate mutated the original");
+}
+languageButton.click();
+await verifyMetadata(initialLanguage);
+return `${width}x${height}, Axiom, T3 setup, agent profiles, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
 
 } catch (error) {
     return "SMOKE_ERROR " + error.message;

@@ -193,8 +193,26 @@ fn Library(project: ProjectId, language: Language, initial: Catalog) -> Element 
                     button {id:"agent-refresh",class:"text-link",disabled:locked,onclick:reload,"{lang.workspace().refresh}"}
                 }
                 if let Some(error)=issue() { p {role:"alert",class:"notice","{lang.agent_error(error)}"} }
-                Editor {key:"{id}-{revision}-{generation}",language, profile:profile.clone(),selected,locked,submit}
+                for current in [profile] {
+                    Editor {key:"{id}-{revision}-{generation}",language, profile:current.clone(),selected:selected.clone(),locked,submit}
+                }
             }
         }
+    }
+}
+
+/// Only a legacy generation or an inherited preference uses the original
+/// worker default. An unsupported profile must never preview a local fallback.
+pub(crate) fn selection(
+    language: Language,
+    g: &axiom_engine::planning::Generation,
+    slot: Slot,
+) -> &'static str {
+    match g.agent(slot) {
+        Ok(pin) => language.model(
+            pin.and_then(|p| p.profile.definition.preferred)
+                .unwrap_or(Model::SolMedium),
+        ),
+        Err(_) => language.agent_error(Error::Unsupported),
     }
 }

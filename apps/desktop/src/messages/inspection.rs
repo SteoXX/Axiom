@@ -51,12 +51,12 @@ impl Language {
             inspect: tr("Check original review", "Controlla revisione originale"),
             repair: tr("Repair and recheck", "Correggi e verifica"),
             instructions: tr(
-                "Send the diff and checks to a new T3 Codex Sol Medium session. Repair also authorizes the original workers to make scoped fixes, rerun checks and repeat review within these limits.",
-                "Invia le modifiche e le verifiche a una nuova sessione T3 Codex Sol Medium. La correzione autorizza anche i worker originali a intervenire nel proprio ambito, rieseguire le verifiche e ripetere la revisione entro questi limiti.",
+                "Send the diff and checks to a new T3 Codex session. Repair also authorizes the original workers to make scoped fixes, rerun checks and repeat review within these limits.",
+                "Invia le modifiche e le verifiche a una nuova sessione T3 Codex. La correzione autorizza anche i worker originali a intervenire nel proprio ambito, rieseguire le verifiche e ripetere la revisione entro questi limiti.",
             ),
             batch: tr(
-                "Authorize one batch of fixes, checks and a new Sol Medium review.",
-                "Autorizza un ciclo di correzioni, verifiche e una nuova revisione Sol Medium.",
+                "Authorize one batch of fixes, checks and a new independent review.",
+                "Autorizza un ciclo di correzioni, verifiche e una nuova revisione indipendente.",
             ),
             ready: tr("Ready for review", "Pronto per la revisione"),
             checking: tr("Checking progress…", "Controllo in corso…"),

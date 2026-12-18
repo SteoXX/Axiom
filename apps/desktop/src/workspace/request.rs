@@ -102,7 +102,7 @@ pub(super) fn NewRequest(
                             None => rsx! { small { "{language.catalog().loading}" } },
                         }
                         if let Some(Ok(settings)) = settings.read().as_ref() && let Some(pins) = settings.profiles.as_deref() {
-                            crate::agents::Restrictions { language, pins:pins.clone(), planning:None }
+                            crate::agents::Restrictions { language, pins:pins.clone(), planning:Some(text.planning.model) }
                             button {class:"text-link", onclick:move |_|navigate.call(WorkspaceView::Agents), "{language.view(WorkspaceView::Agents)} →"}
                         }
                         strong { "{copy.destinations} · {text.repositories.len()}" }

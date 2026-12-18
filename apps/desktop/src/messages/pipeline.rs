@@ -120,8 +120,8 @@ impl Language {
                 "Controlla il profilo worker originale, la ricevuta del server, l’accesso al modello e le impostazioni di delega.",
             ),
             consent: tr(
-                "Authorize local Codex Sol Medium and the listed checks. Worktrees do not sandbox commands.",
-                "Autorizzo Codex Sol Medium locale e le verifiche indicate. I worktree non isolano i comandi.",
+                "Authorize local Codex and the listed checks. Worktrees do not sandbox commands.",
+                "Autorizzo Codex locale e le verifiche indicate. I worktree non isolano i comandi.",
             ),
             checks_consent: tr(
                 "Authorize only the listed local checks. Worktrees do not sandbox commands.",
