@@ -97,7 +97,7 @@ impl PlanningThreads for Plan {
             }],
         };
         Ok((
-            self.launch(g).await?,
+            self.launch(g).await.expect("infallible fixture"),
             Response::Proposed(Proposal::Assessed {
                 rationale: "Single independent check".into(),
                 tasks: vec![task],
