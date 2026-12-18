@@ -238,6 +238,24 @@ async fn keep_feature_evidence_and_clarification_owner_after_reusing_a_path_and_
     assert_eq!(check.exit_code, Some(0));
     assert!(history.entries[0].request.brief.is_none());
     assert!(db.history(b).await.unwrap().entries.is_empty());
+    let report = db.analytics(a).await.unwrap();
+    assert!(db.analytics(b).await.unwrap().runs.is_empty());
+    let totals = report.totals();
+    assert_eq!(totals.runs, 2);
+    assert_eq!(totals.interventions, 1);
+    assert_eq!((totals.checks_passed, totals.checks_failed), (1, 0));
+    assert_eq!(totals.providers[0].confirmed_turns, 2);
+    let export = report.export_json().unwrap();
+    for secret in [
+        "feature.txt",
+        "private",
+        "turn-1",
+        "Città nuova",
+        "python3",
+        "Add a file",
+    ] {
+        assert!(!export.contains(secret));
+    }
 }
 
 #[tokio::test]

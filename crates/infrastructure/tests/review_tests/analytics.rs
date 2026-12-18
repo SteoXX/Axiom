@@ -1,0 +1,218 @@
+use super::*;
+use axiom_engine::{
+    analytics::{ActiveTime, Error as AnalyticsError, Method, Provider, Work},
+    scheduler::{Control, Observation},
+};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+fn work(seconds: u64, method: Method) -> Work {
+    Work {
+        revision: 0,
+        active: Some(ActiveTime { seconds, method }),
+    }
+}
+
+#[tokio::test]
+async fn stale_time_edits_cannot_cross_projects_or_overwrite_missing_and_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let other = scheduler::project(dir.path(), db, "Other").await;
+    let g = scheduler::graph(&p, &a, &request, &["src"]).await;
+    let run = g.input.run;
+    let reader = SqliteJournal::open_read_only(dir.path()).await.unwrap();
+    let measured = work(0, Method::Measured);
+    let estimated = work(135, Method::Estimated);
+    assert_eq!(
+        db.save_active_time(RequestId::new(), other.id, run, measured)
+            .await,
+        Err(AnalyticsError::Missing)
+    );
+    assert_eq!(
+        db.save_active_time(
+            RequestId::new(),
+            a.id,
+            run,
+            work(u64::MAX, Method::Estimated)
+        )
+        .await,
+        Err(AnalyticsError::Invalid)
+    );
+    assert!(reader.analytics(other.id).await.unwrap().runs.is_empty());
+    assert_eq!(
+        reader
+            .analytics(a.id)
+            .await
+            .unwrap()
+            .totals()
+            .active_missing,
+        1
+    );
+    let original = RequestId::new();
+    let saved = db
+        .save_active_time(original, a.id, run, measured)
+        .await
+        .unwrap();
+    assert_eq!(saved.revision, 1);
+    assert_eq!(
+        reader.analytics(a.id).await.unwrap().totals().measured_secs,
+        Some(0)
+    );
+    assert_eq!(
+        db.save_active_time(RequestId::new(), a.id, run, estimated)
+            .await,
+        Err(AnalyticsError::Stale)
+    );
+    let saved = db
+        .save_active_time(
+            RequestId::new(),
+            a.id,
+            run,
+            Work {
+                revision: 1,
+                ..estimated
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.revision, 2);
+    // Retrying the first command with a fresh revision cannot append it again.
+    assert_eq!(
+        db.save_active_time(original, a.id, run, saved).await,
+        Err(AnalyticsError::Stale)
+    );
+    let mut audit = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(dir.path().join("clarifications.sqlite3"))
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let row: (i64, i64, i64) = sqlx::query_as(
+        "SELECT revision, format_version, unixepoch(recorded_at) FROM active_time WHERE command_id=?"
+    ).bind(original.to_string()).fetch_one(&mut audit).await.unwrap();
+    assert_eq!((row.0, row.1), (1, 1));
+    assert!(row.2 > 0);
+    audit.close().await.unwrap();
+    assert!(
+        reader
+            .save_active_time(RequestId::new(), a.id, run, saved)
+            .await
+            .is_err()
+    );
+    let totals = reader.analytics(a.id).await.unwrap().totals();
+    assert_eq!(totals.measured_secs, None);
+    assert_eq!(totals.estimated_secs, Some(135));
+    assert_eq!(totals.active_missing, 0);
+    db.save_active_time(
+        RequestId::new(),
+        a.id,
+        run,
+        Work {
+            revision: 2,
+            active: None,
+        },
+    )
+    .await
+    .unwrap();
+    reader.close().await;
+    p.journal.close().await;
+    let reopened = SqliteJournal::open(dir.path()).await.unwrap();
+    let report = reopened.analytics(a.id).await.unwrap();
+    assert_eq!(
+        report.runs[0].work,
+        Work {
+            revision: 3,
+            active: None
+        }
+    );
+    assert_eq!(report.totals().active_missing, 1);
+}
+
+#[tokio::test]
+async fn route_reservations_do_not_claim_turns_and_exports_have_no_private_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, mut request) = setup(dir.path()).await;
+    let db = &p.journal;
+    request.brief = "A confidential question for a private team".into();
+    request.criteria = vec!["sensitive receipt".into()];
+    request.impacts.insert(Impact::SharedContract);
+    let g = scheduler::graph(&p, &a, &request, &["secret_task"]).await;
+    let g = edit(db, &g, Edit::Approve).await.unwrap();
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let first = db.reserve(&scheduler::provider()).await.unwrap().unwrap();
+    let run = g.input.run;
+    let report = db.analytics(a.id).await.unwrap();
+    let summary = &report.runs[0];
+    assert_eq!(summary.approvals, 1);
+    assert_eq!(summary.interventions, 0);
+    assert_eq!(summary.providers.len(), 1);
+    let usage = summary.providers[0];
+    assert_eq!(usage.provider, Provider::T3Codex);
+    assert_eq!(usage.model, Some(Model::SolMedium));
+    assert_eq!((usage.reservations, usage.confirmed_turns), (2, 1));
+    assert_eq!(
+        (usage.tokens, usage.charged_micros, usage.estimated_micros),
+        (None, None, None)
+    );
+    assert_eq!(summary.accepted, None);
+    assert_eq!((summary.checks_passed, summary.checks_failed), (0, 0));
+    db.observe(first.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    let current = scheduler::view(db, &g).await;
+    db.control(RequestId::new(), &current, Control::Retry(first.task.id))
+        .await
+        .unwrap();
+    assert_eq!(db.analytics(a.id).await.unwrap().totals().retries, 0);
+    let _retry = db.reserve(&scheduler::provider()).await.unwrap().unwrap();
+    let report = db.analytics(a.id).await.unwrap();
+    assert_eq!(report.totals().retries, 1);
+    assert_eq!(report.totals().interventions, 1);
+    assert_eq!(report.totals().providers[0].reservations, 3);
+    let export = report.export_json().unwrap();
+    for secret in [
+        "secret_task",
+        "confidential",
+        "sensitive",
+        "Example",
+        "cargo test",
+        &run.to_string(),
+        &a.id.to_string(),
+        &first.lease.operation.to_string(),
+        &dir.path().to_string_lossy(),
+    ] {
+        assert!(!export.contains(secret), "private value leaked");
+    }
+    let value: serde_json::Value = serde_json::from_str(&export).unwrap();
+    assert_eq!(value["units"]["time"], "seconds");
+    assert_eq!(value["units"]["money"], "millionths of USD");
+    assert_eq!(value["runs"][0]["providers"][0]["confirmed_turns"], 1);
+    assert!(value["runs"][0]["providers"][0]["charged_micros"].is_null());
+}
+
+#[tokio::test]
+async fn v20_upgrade_preserves_run_and_does_not_infer_human_time_from_wall_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let g = scheduler::graph(&p, &a, &request, &["src"]).await;
+    p.journal.close().await;
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql("DROP VIEW run_durations; DROP TABLE active_time; PRAGMA user_version=20;")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let report = db.analytics(a.id).await.unwrap();
+    assert_eq!(report.runs[0].run, g.input.run);
+    assert_eq!(report.runs[0].work, Work::default());
+    assert!(report.runs[0].elapsed_secs.is_some());
+    assert_eq!(report.runs[0].providers[0].confirmed_turns, 1);
+}

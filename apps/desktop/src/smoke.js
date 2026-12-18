@@ -608,9 +608,25 @@ if (!shell.querySelector('.route-entry[data-chosen="true"] summary').textContent
 (await waitFor("#new-request:enabled")).click();
 await waitFor("#request-routing .route-log:nth-of-type(3)");
 if (!shell.querySelector("#request-routing").textContent.toLowerCase().includes("terra")) throw new Error("Lost project routing policy");
+dioxus.send("analytics");
+(await waitFor("#analytics:enabled")).click();
+await waitFor(".analytics-detail .route-history");
+if (shell.querySelectorAll(".analytics-list button").length !== 2 ||
+    shell.querySelector("#analytics-measured").textContent === "0 s") {
+    throw new Error("Missing project data or fabricated hands-on time");
+}
+await enter("#analytics-seconds", "-1");
+await waitFor(".active-time [role=alert]");
+if (!shell.querySelector("#analytics-save:disabled")) throw new Error("Negative time can be saved");
+await enter("#analytics-seconds", "42");
+(await waitFor("#analytics-save:enabled")).click();
+await until(() => shell.querySelector("#analytics-measured")?.textContent === "42 s" &&
+    shell.querySelector('[data-time-revision="1"]'), () => "Active seconds were not saved");
+(await waitFor("#analytics-export:enabled")).click();
+await waitFor("#analytics-receipt");
 languageButton.click();
 await verifyMetadata(initialLanguage);
-return `${width}x${height}, Axiom, T3 setup, agent profiles and routing, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
+return `${width}x${height}, Axiom, T3 setup, agent profiles, routing and analytics, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
 
 } catch (error) {
     return "SMOKE_ERROR " + error.message;

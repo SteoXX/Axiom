@@ -37,3 +37,19 @@ Do not release on a failed or missing required gate. Explain failures, link repa
 The [M5 Catalog pilot](benchmarks/m5/results.md) compares one cross-repository feature against direct Codex. The [pre-registration](benchmarks/m5/protocol.md) defines the timed pair. Active human time remains unknown.
 
 The [M7C desktop trial](benchmarks/m7c/results.md) compares two projects, including a real engine interruption and a reviewed correction. Scripted delays provide an interaction estimate. Measured human time remains unknown.
+
+## Project analytics
+
+Select **Analytics** in a project. Filter by provider, then inspect one run, expand its usage and open the routing decisions for the original planning revision, task, fix or review. Expand any model for the [recorded inputs and fallback reasons](AGENTS.md#choosing-a-project-policy). The filter selects entire runs involving that provider. A run with no attributed provider is available under **Unattributed**. The report works offline and does not launch a comparison or change a model.
+
+| Observation | Interpretation |
+| --- | --- |
+| Hands-on time | Enter whole seconds for one run and select Measured for timed work or Estimated for an approximation. Clear and save to restore unknown. Totals keep the two methods separate and count missing runs. |
+| Elapsed time | Seconds from the recorded start to the latest observation, or the snapshot time for active work. Waiting is not hands-on time. |
+| Interventions | Recorded answers, task edits or declines, budget responses, dispute decisions and manual retry requests. Required plan approvals have a separate count. |
+| Retries and fixes | Additional granted attempts or repeated review starts on the same schedule revision. A first grant for a correction counts as a fix. A queued retry alone is not an attempt. |
+| Provider usage | Reservations and confirmed turns are different counts. A binding can confirm a turn before the result arrives. Local check-only tasks do not spend a turn. |
+| Delivery quality | Count each completed check receipt once. A timeout or signal without a numeric exit code counts as a failure. A pending command without a receipt contributes no result. An independent acceptance verdict remains unknown without separate evidence. |
+| Tokens and billing | Current local T3 receipts omit token counts and measured charges. An available route estimate remains separate. Only complete coverage permits a total for a group. |
+
+**Export local JSON** saves the selected runs to a new file under the local Axiom data directory. The receipt shows the file location. Version 1 uses seconds, tokens, events and millionths of a US dollar. JSON null represents an unavailable quantity. The [export contract](adr/022-analytics.md) omits free text, identifiers, paths and conversations. It includes the provider, model and reasoning level when recorded. It contains no prompts, responses or changes to configuration.

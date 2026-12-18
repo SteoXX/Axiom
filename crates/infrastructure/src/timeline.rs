@@ -31,6 +31,11 @@ pub struct Details {
     pub events: Vec<(String, String)>,
 }
 
+pub(crate) fn elapsed_secs(status: Status, now: Option<i64>, last: Option<i64>) -> Option<u64> {
+    let seconds = if status == Status::Active { now } else { last };
+    seconds.and_then(|t| u64::try_from(t).ok())
+}
+
 impl SqliteJournal {
     /// Reuse the scheduler's extension projection for repairs and additional
     /// checks. Never write these derived tasks back into a planning revision.
@@ -71,16 +76,8 @@ impl SqliteJournal {
     pub async fn durations(&self, project: ProjectId) -> Result<BTreeMap<RunId, u64>, Error> {
         type Row = (String, String, Option<i64>, Option<i64>);
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT substr(r.run_id,-36),coalesce(s.status,p.status),unixepoch('now')-unixepoch(r.created),
-            unixepoch(coalesce(s.recorded_at,
-                CASE json_extract(q.intent,'$.workflow')
-                    WHEN 'Planning' THEN (SELECT recorded_at FROM planning WHERE run_id=substr(r.run_id,-36) AND sequence=p.revision)
-                    WHEN 'Implementation' THEN (SELECT recorded_at FROM features WHERE revision=p.revision AND json_extract(state,'$.id')=substr(r.run_id,-36))
-                    WHEN 'Clarification' THEN (SELECT recorded_at FROM clarifications WHERE revision=p.revision AND json_extract(state,'$.id')=substr(r.run_id,-36))
-                END))-unixepoch(r.created)
-            FROM runs r JOIN requests q USING(request_id) JOIN progress p USING(run_id)
-            LEFT JOIN current_schedules s USING(run_id)
-            WHERE q.project_id=? AND p.revision=(SELECT max(revision) FROM progress WHERE run_id=r.run_id)"
+            "SELECT substr(run_id,-36), status, live_seconds, last_seconds
+             FROM run_durations WHERE project_id=?",
         )
         .bind(project.to_string())
         .fetch_all(&self.pool)
@@ -88,12 +85,7 @@ impl SqliteJournal {
         .map_err(storage)?;
         let mut times = BTreeMap::new();
         for (run, status, now, last) in rows {
-            let time = if decode::<Status>(&status)? == Status::Active {
-                now
-            } else {
-                last
-            };
-            if let Some(seconds) = time.and_then(|t| u64::try_from(t).ok()) {
+            if let Some(seconds) = elapsed_secs(decode(&status)?, now, last) {
                 times.insert(RunId::parse(&run).map_err(storage)?, seconds);
             }
         }

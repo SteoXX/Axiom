@@ -155,6 +155,9 @@ async fn only_proven_unsent_review_can_be_explicitly_requested_again_on_the_same
     assert_eq!(first.stage, Stage::Unsent);
     assert!(!first.pending() && !first.clear() && first.can_start(first.candidate().sequence));
     assert!(db.catalog().await.unwrap().active.is_empty());
+    let owner = first.candidate().input.project;
+    let before = db.analytics(owner).await.unwrap().totals();
+    assert_eq!((before.retries, before.interventions), (0, 0));
     reviewer.unsent = false;
     let second = db.start_review(run, &reviewer).await.unwrap().unwrap();
     assert_eq!(second.job.packet, first.job.packet);
@@ -162,6 +165,8 @@ async fn only_proven_unsent_review_can_be_explicitly_requested_again_on_the_same
     assert!(!second.can_start(second.candidate().sequence));
     assert!(db.inspect_review(run, &reviewer).await.unwrap().clear());
     assert!(db.start_review(run, &reviewer).await.is_err());
+    let after = db.analytics(owner).await.unwrap().totals();
+    assert_eq!((after.retries, after.interventions), (1, 1));
     assert_eq!(reviewer.starts.get(), 1);
     assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
 }

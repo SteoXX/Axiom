@@ -1,4 +1,5 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
+mod analytics;
 mod candidate;
 pub mod catalog;
 mod coordination;
@@ -103,7 +104,7 @@ pub struct SqliteJournal {
     start_profile: StartProfile,
 }
 
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 impl SqliteJournal {
     /// Read the live worker eligibility and the shared ceiling immediately
@@ -280,6 +281,12 @@ impl SqliteJournal {
         }
         if version < 20 {
             sqlx::raw_sql(include_str!("../migrations/0020_routing.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 21 {
+            sqlx::raw_sql(include_str!("../migrations/0021_active_time.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;

@@ -179,6 +179,9 @@ pub(crate) fn ProjectScreen(
     let mut focus = session.focus;
     use WorkspaceView::*;
     match current {
+        Analytics => {
+            rsx! { crate::analytics::Analytics { project:project.id, name:project.name, archived:project.archived, language, focus, navigate } }
+        }
         Agents => rsx! { crate::agents::Agents {project:project.id, language, discovery} },
         History | Settings => rsx! {
             ProjectPage { language, project: project.id, archived: project.archived, name: project.name,

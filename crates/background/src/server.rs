@@ -190,6 +190,7 @@ impl Context {
                                 | Workflow::Catalog(..)
                                 | Workflow::Filter(..)
                                 | Workflow::Preferences(..)
+                                | Workflow::ActiveTime(..)
                                 | Workflow::Routing(..)
                                 | Workflow::Profiles(..)
                         )
@@ -227,7 +228,7 @@ impl Context {
             }
             Command::Workflow(command) => {
                 let _activity = changes.then(|| self.activity());
-                let result = workflows::dispatch(self, *command).await;
+                let result = workflows::dispatch(self, request.id, *command).await;
                 Ok(Answer::Workflow(Box::new(result)))
             }
         }

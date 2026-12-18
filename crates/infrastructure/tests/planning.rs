@@ -424,6 +424,7 @@ async fn native_recheck_cannot_observe_a_replacement_or_revive_a_stale_prompt() 
 }
 
 mod review_tests {
+    mod analytics;
     mod graph;
     mod limits;
     mod profiles;
@@ -600,6 +601,13 @@ mod review_tests {
         assert_eq!(resumed.workspace.as_ref().unwrap().answers.len(), 1);
         let reviewed = propose(&p, &resumed, vec![task], &[Impact::ConsequentialData]).await;
         assert_eq!(reviewed.plan().unwrap().disposition, Disposition::Awaiting);
+        let report = db.analytics(project.id).await.unwrap();
+        assert_eq!(report.totals().providers[0].confirmed_turns, 2);
+        assert_eq!(
+            (report.totals().interventions, report.totals().approvals),
+            (1, 0)
+        );
+        assert!(!report.export_json().unwrap().contains("archived items"));
         let declined = edit(db, &reviewed, Edit::Decline).await.unwrap();
         assert_eq!(declined.plan().unwrap().disposition, Disposition::Declined);
         assert_eq!(edit(db, &declined, Edit::Approve).await, Err(Error::Stale));
