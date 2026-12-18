@@ -1,5 +1,6 @@
 //! Approved M4 graph, production SQLite journal and disposable Git checkouts.
 //! The only simulated boundary is the T3 worker.
+mod alpha;
 mod inspection;
 use super::{
     scheduler::{provider, view},
@@ -148,15 +149,23 @@ async fn enqueue_with_review(
         .request(&project, request, Model::SolMedium, settings)
         .await
         .unwrap();
-    let mut contract = task(&g, "contract", &[]);
+    let approved = propose(&planner, &g, fork_tasks(&g), &[]).await;
+    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    (planner.journal, approved, source, base)
+}
+
+fn fork_tasks(g: &Generation) -> Vec<Task> {
+    let mut contract = task(g, "contract", &[]);
     contract.checks[0].command = CONTRACT_CHECK.into();
-    let mut backend = task(&g, "backend", &["contract"]);
+    let mut backend = task(g, "backend", &["contract"]);
     backend.scopes[0].read.push(CONTRACT.into());
     backend.checks[0].command = BACKEND_CHECK.into();
-    let mut ui = task(&g, "ui", &["contract"]);
+    let mut ui = task(g, "ui", &["contract"]);
     ui.scopes[0].read.push(CONTRACT.into());
     ui.checks[0].command = UI_CHECK.into();
-    let mut integration = task(&g, "integration", &["backend", "ui"]);
+    let mut integration = task(g, "integration", &["backend", "ui"]);
     integration.role = Role::Verifier;
     integration
         .capabilities
@@ -170,11 +179,7 @@ async fn enqueue_with_review(
             ..integration.checks[0].clone()
         })
         .collect();
-    let approved = propose(&planner, &g, vec![contract, backend, ui, integration], &[]).await;
-    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
-        .await
-        .unwrap();
-    (planner.journal, approved, source, base)
+    vec![contract, backend, ui, integration]
 }
 
 async fn reserve(db: &SqliteJournal, expected: &str) -> Launch {
