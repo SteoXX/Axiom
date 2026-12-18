@@ -234,9 +234,12 @@ async fn v18_approval_does_not_inherit_the_next_projects_profiles() {
     .await
     .unwrap();
     sqlx::raw_sql(
-        "DROP TABLE agent_profiles;
-        UPDATE runs SET settings=json_remove(settings,'$.profiles');
-        UPDATE planning SET state=json_remove(state,'$.workspace.settings.profiles');
+        "DROP TABLE route_outcomes;
+        DROP TABLE route_decisions;
+        DROP TABLE routing_policies;
+        DROP TABLE agent_profiles;
+        UPDATE runs SET settings=json_remove(settings,'$.profiles','$.routing');
+        UPDATE planning SET state=json_remove(state,'$.workspace.settings.profiles','$.workspace.settings.routing');
         PRAGMA user_version=18;",
     )
     .execute(&mut conn)

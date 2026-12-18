@@ -103,7 +103,9 @@ pub struct Candidate {
     pub tools: bool,
     pub context_tokens: Option<u64>,
     pub capacity: Option<u16>,
+    /// USD millionths per task.
     pub cost_micros: Option<Measurement>,
+    /// Provider-reported remaining turns.
     pub quota_remaining: Option<Measurement>,
     pub latency_ms: Option<Measurement>,
     pub success_per_mille: Option<Measurement>,
@@ -227,7 +229,9 @@ impl Policy {
         if r.target != c.target || r.target == Target::Linked(None) {
             return Some(Reason::Target);
         }
-        if c.available == Some(false) || c.adapter == Adapter::Direct && r.target != Target::Local {
+        if c.available == Some(false)
+            || r.target != Target::Local && (c.adapter != Adapter::T3 || c.available != Some(true))
+        {
             return Some(Reason::Adapter);
         }
         if r.billing != c.billing {
@@ -244,7 +248,12 @@ impl Policy {
         {
             return Some(Reason::Context);
         }
-        if c.access == Some(false) {
+        if c.access == Some(false)
+            || (c.billing == Billing::Paid
+                || c.adapter == Adapter::Direct
+                || c.target != Target::Local)
+                && c.access.is_none()
+        {
             return Some(Reason::Access);
         }
         if r.slots == 0 || c.capacity.is_some_and(|n| n < r.slots) {
@@ -404,6 +413,16 @@ impl Decision {
 
     pub fn profile(&self) -> Result<crate::clarification::Profile, crate::clarification::Error> {
         use crate::clarification::{Error, Profile};
+        if self.request.target != Target::Local
+            || self.request.billing != Billing::Subscription
+            || self.replay() != *self
+            || !self
+                .alternatives
+                .iter()
+                .any(|a| Some(a.model) == self.chosen && a.candidate.adapter == Adapter::T3)
+        {
+            return Err(Error::Denied);
+        }
         match self.chosen {
             Some(Model::SolMedium) => Ok(Profile::LocalCodex),
             Some(Model::TerraHigh) => Ok(Profile::TerraHigh),

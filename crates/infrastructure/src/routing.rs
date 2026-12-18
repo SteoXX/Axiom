@@ -226,7 +226,10 @@ pub(super) async fn restore(
     launch: &mut Launch,
     fix: bool,
 ) -> Result<(), Error> {
-    if axiom_engine::execution::writer(&launch.task).is_none()
+    // A corrupted task keeps its lease and conflicts. The scheduler rejects
+    // it before dispatch without preventing healthy projects from progressing.
+    if !launch.scopes_valid()
+        || axiom_engine::execution::writer(&launch.task).is_none()
         || launch
             .generation
             .workspace

@@ -198,6 +198,20 @@ async fn reviewer_budget_counts_a_lost_receipt_across_repair_and_catalog_reset()
     );
     db.repair_review(run, review.revision).await.unwrap();
     writer(dir.path(), &db, "filter-v1 repaired", true).await;
+    use axiom_engine::routing::Point;
+    let routes = db.routes(run).await.unwrap();
+    assert!(matches!(
+        routes.last().unwrap().point,
+        Point::Worker { fix: true, .. }
+    ));
+    assert_eq!(
+        routes
+            .iter()
+            .find(|r| r.point == Point::Review(review.job.id))
+            .unwrap()
+            .decision,
+        *review.job.routing.unwrap()
+    );
     assert_eq!(
         db.start_review(run, &reviewer).await,
         Err(feature::Error::Provider(ProviderError::Limit))
