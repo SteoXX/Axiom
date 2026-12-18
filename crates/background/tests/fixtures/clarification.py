@@ -31,6 +31,8 @@ elif args[:2] == ["thread", "start"]:
     assert sys.stdin.read().startswith(title + "\n")
     with (root / "starts").open("a") as out:
         print(title, file=out)
+    if (root / "lose-start-receipt").is_file():
+        sys.exit(1)
     for _ in range(500):
         if (root / "release").is_file():
             break

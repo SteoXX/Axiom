@@ -1,7 +1,7 @@
 //! Own the continuation after a successful launch even when the requesting
 //! window has gone away. Observations never carry a fresh start grant.
 use super::{Clarification, Clarify, Implementation, NewPlan, Revision, provider};
-use crate::Context;
+use crate::{Context, recovery};
 use axiom_engine::{
     clarification::{self, Phase},
     delivery,
@@ -9,7 +9,7 @@ use axiom_engine::{
     implementation::{Stage, inspect_local},
     planning::{self, Generation, Planner, State, review},
 };
-use axiom_infrastructure::{Git, Github, SqliteJournal, worktree_root};
+use axiom_infrastructure::{Git, Github, SqliteJournal, recovery::Pending, worktree_root};
 use axiom_providers::LocalCli;
 use std::time::Duration;
 
@@ -89,10 +89,23 @@ fn observe(ctx: &Context, planner: Planner<SqliteJournal, LocalCli>, mut current
     ctx.spawn(async move {
         while matches!(current.state, State::Running) && !owner.stopping() {
             tokio::time::sleep(INTERVAL).await;
-            let Ok(next) = planner.inspect_exact(&current).await else {
-                break;
-            };
-            current = next;
+            match planner.inspect_exact(&current).await {
+                Ok(next) => current = next,
+                Err(error) => {
+                    if let Some(cause) = recovery::planning_problem(&error) {
+                        recovery::note(
+                            &owner,
+                            |item| {
+                                matches!(item, Pending::Planning(plan)
+                            if plan.id == current.id)
+                            },
+                            cause,
+                        )
+                        .await;
+                    }
+                    break;
+                }
+            }
         }
     });
 }
@@ -120,18 +133,22 @@ pub async fn implement(
             let Some(run) = inspect_local(db, &Git).await? else {
                 return Ok(None);
             };
-            if (matches!(
+            if matches!(
                 run.phase,
                 feature::Phase::Preparing | feature::Phase::Launching
-            ) || running(&run))
-                && let Ok(threads) = provider().await
+            ) || running(&run)
             {
-                let engine = Feature {
-                    journal: db.clone(),
-                    git: Git,
-                    threads,
-                };
-                return engine.reconcile().await.map(Some);
+                match provider().await {
+                    Ok(threads) => {
+                        let engine = Feature {
+                            journal: db.clone(),
+                            git: Git,
+                            threads,
+                        };
+                        return engine.reconcile_exact(&run).await.map(Some);
+                    }
+                    Err(error) => note_implementation(ctx, &run, error.into()).await,
+                }
             }
             return Ok(Some(run));
         }
@@ -179,7 +196,10 @@ async fn follow(ctx: &Context, engine: Local, mut run: Run) {
                 Ok(Some(next)) if next.revision > run.revision => next,
                 _ => return,
             },
-            Err(_) => return,
+            Err(error) => {
+                note_implementation(ctx, &run, error).await;
+                return;
+            }
         };
         if next.id != id {
             return;
@@ -195,6 +215,22 @@ async fn follow(ctx: &Context, engine: Local, mut run: Run) {
         && !ctx.paused().await
     {
         // The workflow checks the expected revision again before each effect.
-        let _ = engine.verify_candidate(run.revision).await;
+        if let Err(error) = engine.verify_candidate(run.revision).await {
+            note_implementation(ctx, &run, error).await;
+        }
+    }
+}
+
+async fn note_implementation(ctx: &Context, run: &Run, error: feature::Error) {
+    if let Some(cause) = recovery::feature_problem(error) {
+        recovery::note(
+            ctx,
+            |item| {
+                matches!(item, Pending::Implementation(current)
+            if current.id == run.id)
+            },
+            cause,
+        )
+        .await;
     }
 }

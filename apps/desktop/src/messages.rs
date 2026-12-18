@@ -8,6 +8,7 @@ mod inspection;
 pub(crate) mod pipeline;
 mod planning;
 mod publication;
+mod recovery;
 mod workspace;
 
 use axiom_engine::linked::{Access, Link, LinkError, Status};
@@ -244,10 +245,7 @@ impl Language {
                 "Agent limit reached. Wait for active work to finish before starting another turn.",
                 "Limite di agenti raggiunto. Attendi la conclusione delle attività prima di avviare un altro turno.",
             ),
-            Quota => self.translated(
-                "The provider reported exhausted quota. Check the original T3 profile.",
-                "Il provider ha segnalato che la quota è esaurita. Controlla il profilo T3 originale.",
-            ),
+            Quota => self.recovery_guidance(axiom_infrastructure::recovery::Cause::Quota),
             Storage => self.translated(
                 "Cannot read or save local state. Check storage and restart.",
                 "Impossibile leggere o salvare i dati locali. Verifica lo spazio e riavvia.",

@@ -312,6 +312,6 @@ cargo test --locked -p axiom-infrastructure --test planning restart_
 cargo test --locked -p axiom-infrastructure --test planning publication
 ```
 
-The Unix process fixture kills the background engine after T3 records a start and before Axiom receives its receipt. It delays the original lookup and checks that new admission waits. After reconnect, temporary outage and duplicate matching threads keep the same operation in the Inbox. A matching original reply settles it. The fixture verifies a single start.
+The Unix process fixture kills the background engine after T3 records a start and before Axiom receives its receipt. It delays the original lookup and checks that new admission waits. After reconnect, temporary outage and duplicate matching threads keep the same operation in the Inbox. A separate case loses the receipt without killing the engine and checks that the Inbox updates during normal operation. In both cases a matching original reply settles the intent, and the fixture verifies a single start.
 
 The journal fixtures reopen earlier schemas, interrupt a commit or integrated check between writes, move a worker checkout, cancel a task through an outage and drop replies to push, pull request creation and merge. They compare the original operation, exact candidate and review budget. A foreign branch or PR head cannot settle an intent. The standalone draft fixture confirms a push without starting a PR from recovery. Live T3, live GitHub and an operating system reboot require separate qualification.

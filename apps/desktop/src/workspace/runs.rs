@@ -153,7 +153,7 @@ fn Overview(
                         Icon { view: WorkspaceView::Inbox }
                         span {
                             code { "{short(notice.target.run())} · {inbox.title}" }
-                            strong { "{crate::recovery::title(language, notice.target)}" }
+                            strong { "{language.recovery_title(notice.target)}" }
                         }
                         span { aria_hidden: "true", "→" }
                     }

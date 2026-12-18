@@ -70,6 +70,66 @@ pub async fn refresh(ctx: &Context, target: Target) -> Result<(), Error> {
     observe(&ctx.db, operation, provider).await
 }
 
+/// Project a runtime failure only after its original intent was recorded.
+/// A lost notice cannot change the result of the command or authorize a retry.
+pub(crate) async fn note(ctx: &Context, matches: impl Fn(&Pending) -> bool, cause: Cause) {
+    let Ok(pending) = ctx.db.pending_recovery().await else {
+        return;
+    };
+    for operation in pending.into_iter().filter(matches) {
+        let cause = match &operation {
+            Pending::Implementation(run) => checkout_cause(run).unwrap_or(cause),
+            Pending::Draft(_) | Pending::Publication(_) => Cause::UnconfirmedDelivery,
+            _ => cause,
+        };
+        if let Ok(notice) = operation.notice(&ctx.db, cause).await
+            && ctx.db.save_recovery_notice(&notice).await.is_ok()
+        {
+            ctx.changed();
+        }
+    }
+}
+
+pub(crate) fn planning_problem(error: &planning::Error) -> Option<Cause> {
+    match error {
+        planning::Error::Provider(error) => provider_problem(*error),
+        planning::Error::Storage => Some(Cause::OriginalSession),
+        _ => None,
+    }
+}
+
+pub(crate) fn provider_problem(error: ProviderError) -> Option<Cause> {
+    match error {
+        ProviderError::InvalidInput | ProviderError::Stale | ProviderError::Limit => None,
+        _ => Some(error.into()),
+    }
+}
+
+pub(crate) fn feature_problem(error: feature::Error) -> Option<Cause> {
+    use feature::Error as E;
+    match error {
+        E::Stale | E::Busy | E::InvalidInput => None,
+        E::Provider(error) => provider_problem(error),
+        E::Unowned | E::Git | E::InvalidCandidate => Some(Cause::CheckoutChanged),
+        _ => Some(Cause::OriginalSession),
+    }
+}
+
+pub(crate) async fn offline_workers(ctx: &Context) -> Result<(), Error> {
+    for launch in ctx.db.active().await? {
+        if ctx.stopping() {
+            return Ok(());
+        }
+        observe(
+            &ctx.db,
+            Pending::Worker(Box::new(launch)),
+            Err(ProviderError::Unavailable),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 fn needs_provider(operation: &Pending) -> bool {
     match operation {
         Pending::Draft(_) | Pending::Publication(_) => false,

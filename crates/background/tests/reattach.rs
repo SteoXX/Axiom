@@ -243,3 +243,43 @@ async fn wait_for(path: std::path::PathBuf) {
     .await
     .unwrap_or_else(|_| panic!("missing {}", path.display()));
 }
+
+#[tokio::test]
+async fn a_live_engine_reports_a_lost_start_receipt_without_dispatching_again() {
+    let dir = fixture();
+    let path = dir.path();
+    fs::write(path.join("lose-start-receipt"), "").unwrap();
+    let mut engine = launch_engine(path);
+    let client = ready(path).await;
+    let project = create_project(&client).await;
+    let launch = Command::Clarify(0, Clarify::Start(project, "Choose a date".into()));
+    assert!(matches!(
+        client.workflow(launch).await,
+        Ok(Reply::Clarification(result)) if result.is_err()
+    ));
+    let db = SqliteJournal::open_read_only(path).await.unwrap();
+    let original = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(original.phase, Phase::Launching);
+    let target = Target::Clarification(RunId::try_from(original.id).unwrap());
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].target, target);
+    assert_eq!(notices[0].cause, Cause::ProviderUnavailable);
+    assert!(matches!(
+        client.workflow(Command::Recover(target)).await,
+        Ok(Reply::Recovery(Ok(())))
+    ));
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    let waiting = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(waiting.id, original.id);
+    assert_eq!(waiting.phase, Phase::Waiting);
+    assert_eq!(
+        fs::read_to_string(path.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    assert!(engine.0.wait().unwrap().success());
+}

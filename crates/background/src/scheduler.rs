@@ -202,7 +202,13 @@ async fn scan(ctx: &Context) -> Result<(), Error> {
     if !ctx.db.has_worker_work().await? {
         return Ok(());
     }
-    let cli = worker().await?;
+    let cli = match worker().await {
+        Ok(cli) => cli,
+        Err(error) => {
+            recovery::offline_workers(ctx).await?;
+            return Err(error);
+        }
+    };
     coordinate(ctx, &cli).await
 }
 

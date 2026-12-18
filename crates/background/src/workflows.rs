@@ -3,7 +3,7 @@
 //! intent, expected revisions, authorization, leases and effect receipts.
 pub mod review;
 mod standalone;
-use crate::Context;
+use crate::{Context, recovery};
 use axiom_engine::{
     catalog::{self, Change, Project},
     clarification::{self, ProjectId},
@@ -16,7 +16,10 @@ use axiom_engine::{
     quality::{Exhaustion, ProblemId, Resolution},
     settings::{EffectiveSettings, Overrides, Scope, Settings},
 };
-use axiom_infrastructure::{Github, recovery::Target as RecoveryTarget};
+use axiom_infrastructure::{
+    Github,
+    recovery::{Cause, Pending, Target as RecoveryTarget},
+};
 use axiom_providers::{LocalCli, T3};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -138,14 +141,73 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
             db.save_settings(project, expected, scope, patch).await,
         )),
         Command::Clarify(rev, action) => {
-            Reply::Clarification(Box::new(standalone::clarify(ctx, rev, action).await))
+            let inspecting = matches!(action, Clarify::Inspect);
+            let result = standalone::clarify(ctx, rev, action).await;
+            if let Err(error) = &result
+                && let Some(cause) = recovery::provider_problem(*error)
+            {
+                recovery::note(ctx, |item| {
+                    matches!(item, Pending::Clarification(run)
+                        if inspecting || (run.revision > rev && run.revision <= rev.saturating_add(2)))
+                }, cause).await;
+            }
+            Reply::Clarification(Box::new(result))
         }
         Command::Implement(rev, action) => {
-            Reply::Implementation(Box::new(standalone::implement(ctx, rev, action).await))
+            let draft = matches!(
+                action,
+                Implementation::Publish(..) | Implementation::Reconcile
+            );
+            let inspect = matches!(action, Implementation::Inspect);
+            let cancel = matches!(action, Implementation::Cancel);
+            let result = standalone::implement(ctx, rev, action).await;
+            if let Err(error) = &result
+                && let Some(cause) = recovery::feature_problem(*error)
+            {
+                recovery::note(
+                    ctx,
+                    |item| match item {
+                        Pending::Draft(run) if draft => run.revision >= rev,
+                        Pending::Implementation(run) if !draft => inspect || run.revision > rev,
+                        _ => false,
+                    },
+                    cause,
+                )
+                .await;
+            }
+            if cancel
+                && let Ok(Some(run)) = &result
+                && run
+                    .binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.status == feature::AgentStatus::Running)
+            {
+                recovery::note(
+                    ctx,
+                    |item| {
+                        matches!(item, Pending::Implementation(current)
+                    if current.id == run.id)
+                    },
+                    Cause::CancelRequested,
+                )
+                .await;
+            }
+            Reply::Implementation(Box::new(result))
         }
-        Command::Plan(input) => Reply::Plan(standalone::plan(ctx, *input).await),
+        Command::Plan(input) => {
+            let run = input.request.run;
+            let result = standalone::plan(ctx, *input).await;
+            note_plan(ctx, run, &result).await;
+            Reply::Plan(result)
+        }
         Command::Revise(expected, action) => {
-            Reply::Plan(standalone::revise(ctx, *expected, action).await)
+            let run = expected.input.run;
+            let observe = !matches!(action, Revision::Edit(_));
+            let result = standalone::revise(ctx, *expected, action).await;
+            if observe {
+                note_plan(ctx, run, &result).await;
+            }
+            Reply::Plan(result)
         }
         Command::Decide(context, answer) => Reply::Decision(match answer {
             Some(answer) => decisions::answer(db, &context, answer).await.map(drop),
@@ -168,20 +230,78 @@ pub async fn dispatch(ctx: &Context, command: Command) -> Reply {
                     _ => decisions::Error::Storage,
                 }),
         ),
-        Command::Review(request, action) => Reply::Effect(review::run(ctx, request, action).await),
-        Command::Publish(release, target, revision) => Reply::Effect(
-            db.publish(&release, target, RequestId::new(), revision, &Github)
-                .await
-                .map(drop),
-        ),
-        Command::Refresh(run, repo, revision) => Reply::Effect(
-            db.refresh_publication(run, repo, RequestId::new(), Some(revision), &Github)
-                .await
-                .map(drop),
-        ),
+        Command::Review(request, action) => {
+            let result = review::run(ctx, request, action).await;
+            if let Err(error) = result
+                && let Some(cause) = recovery::feature_problem(error)
+            {
+                recovery::note(
+                    ctx,
+                    |item| {
+                        matches!(item, Pending::Review(review)
+                    if review.candidate().run == request.run)
+                    },
+                    cause,
+                )
+                .await;
+            }
+            Reply::Effect(result)
+        }
+        Command::Publish(release, target, revision) => {
+            let result = db
+                .publish(&release, target, RequestId::new(), revision, &Github)
+                .await;
+            if matches!(
+                result,
+                Err(feature::Error::Storage | feature::Error::Uncertain)
+            ) || result.as_ref().is_ok_and(|record| record.pending())
+            {
+                note_publication(ctx, release.run, release.repository).await;
+            }
+            Reply::Effect(result.map(drop))
+        }
+        Command::Refresh(run, repo, revision) => {
+            let result = db
+                .refresh_publication(run, repo, RequestId::new(), Some(revision), &Github)
+                .await;
+            if result.as_ref().is_err_and(|e| *e != feature::Error::Stale)
+                || result.as_ref().is_ok_and(|record| record.pending())
+            {
+                note_publication(ctx, run, repo).await;
+            }
+            Reply::Effect(result.map(drop))
+        }
         Command::Preview(run) => Reply::Preview(db.delivery_candidates(run).await),
         Command::Recover(target) => Reply::Recovery(crate::recovery::refresh(ctx, target).await),
     }
+}
+
+async fn note_plan(ctx: &Context, run: RunId, result: &Result<(), planning::Error>) {
+    if let Err(error) = result
+        && let Some(cause) = recovery::planning_problem(error)
+    {
+        recovery::note(
+            ctx,
+            |item| {
+                matches!(item, Pending::Planning(plan)
+            if plan.input.run == run)
+            },
+            cause,
+        )
+        .await;
+    }
+}
+
+async fn note_publication(ctx: &Context, run: RunId, repo: RepositoryId) {
+    recovery::note(
+        ctx,
+        |item| {
+            matches!(item, Pending::Publication(record)
+        if record.destination.run == run && record.destination.repository == repo)
+        },
+        Cause::UnconfirmedDelivery,
+    )
+    .await;
 }
 
 async fn recheck(ctx: &Context, expected: &decisions::Context) -> Result<(), decisions::Error> {
