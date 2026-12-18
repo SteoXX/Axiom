@@ -21,6 +21,7 @@ struct Reviewer {
     reused: bool,
     extra: bool,
     contested_extra: bool,
+    cosmetic: bool,
     path: &'static str,
     backend: bool,
     starts: Cell<usize>,
@@ -36,6 +37,7 @@ impl Reviewer {
             reused: false,
             extra: false,
             contested_extra: false,
+            cosmetic: false,
             path: CONTRACT,
             backend: false,
             starts: Cell::new(0),
@@ -101,6 +103,26 @@ impl ReviewThreads for Reviewer {
             report.resolutions.push(Resolution {
                 key: first.key.clone(),
                 evidence: "+filter-v1 fixed".into(),
+            });
+        }
+        if self.cosmetic {
+            report.findings.push(Item {
+                severity: Severity::Cosmetic,
+                description: "Align spacing".into(),
+                impact: "Inconsistent layout".into(),
+                evidence: format!(
+                    "+{}",
+                    if self.value == "clean" {
+                        "filter-v1 fixed"
+                    } else {
+                        self.value
+                    }
+                ),
+                repository: c.input.repositories[0].id,
+                path: self.path.into(),
+                criterion: Some(1),
+                kind: Kind::Behavior,
+                disputed: false,
             });
         }
         if self.extra {
@@ -413,4 +435,33 @@ async fn a_dispute_does_not_defer_or_reopen_a_confirmed_stop() {
     assert!(!resolved.repairable());
     assert_eq!(db.budget_inbox(None).await.unwrap().len(), 1);
     assert!(db.disputed_reviews(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn optional_note_survives_a_verified_repair_without_another_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) = ready(dir.path()).await;
+    let mut reviewer = Reviewer::reporting(VERSION);
+    reviewer.cosmetic = true;
+    db.start_review(run, &reviewer).await.unwrap();
+    let review = db.inspect_review(run, &reviewer).await.unwrap();
+    assert_eq!(review.findings.len(), 2);
+    assert_eq!(review.findings[0].key, review.findings[1].key);
+    db.repair_review(run, review.revision).await.unwrap();
+    let spent = db.repair_budget(run).await.unwrap();
+    assert_eq!(spent.cycles, 1);
+    assert_eq!(spent.attempts[&review.findings[0].key], 1);
+    writer(dir.path(), &db, "filter-v1 fixed", true).await;
+    db.close().await;
+
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    reviewer.value = "clean";
+    db.start_review(run, &reviewer).await.unwrap();
+    let result = db.inspect_review(run, &reviewer).await.unwrap();
+    assert!(result.clear());
+    assert!(!result.repairable());
+    assert_eq!(result.findings.len(), 2);
+    assert!(db.repair_budget(run).await.unwrap().attempts.is_empty());
+    assert_eq!(db.repair_budget(run).await.unwrap().cycles, 1);
+    assert_eq!(reviewer.starts.get(), 2);
 }

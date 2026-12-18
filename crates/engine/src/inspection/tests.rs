@@ -550,10 +550,10 @@ fn a_repeat_cannot_drop_or_downgrade_a_shared_blocker() {
 #[test]
 fn informational_lines_and_rewording_do_not_add_blockers() {
     let mut p = grouped(Severity::Cosmetic, Severity::High);
-    assert_eq!(
-        p.prior[0].blocking_evidence,
-        BTreeSet::from(["+second".into()])
-    );
+    assert!(p.prior[0].blocking());
+    assert_eq!(p.prior[0].evidence, "+second");
+    assert_eq!(p.prior[0].description, "Merge duplicate names");
+    assert_eq!(p.prior[1].disposition, Disposition::Informational);
     assert!(p.assess(resolution(&p, "-second")).is_ok());
     p.candidate.changes.values_mut().next().unwrap().diff =
         PATCH.replace("+first\n", "").replace("+1,2 @@", "+1 @@");
@@ -706,4 +706,52 @@ fn dropping_a_replacement_citation_cannot_clear_a_surviving_blocker() {
         assert!(remaining[0].blocking());
         assert_eq!(remaining[0].evidence, "+first");
     }
+}
+
+#[test]
+fn a_cosmetic_repeat_allows_only_a_verified_resolution_of_the_shared_blocker() {
+    let mut p = grouped(Severity::Cosmetic, Severity::High);
+    let mut r = report(&p);
+    r.findings[0].severity = Severity::Cosmetic;
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    r.resolutions = resolution(&p, "-second").resolutions;
+    let reviewed = p.assess(r.clone()).unwrap();
+    assert_eq!(reviewed.len(), 2);
+    assert!(reviewed.iter().all(|f| !f.blocking()));
+    assert!(
+        reviewed
+            .iter()
+            .any(|f| f.disposition == Disposition::Resolved && f.evidence == "-second")
+    );
+    assert!(
+        reviewed
+            .iter()
+            .any(|f| f.disposition == Disposition::Informational && f.evidence == "+first")
+    );
+    p.prior.reverse();
+    assert_eq!(p.assess(r.clone()).unwrap(), reviewed);
+    r.resolutions[0].evidence = "-first".into();
+    assert_eq!(p.assess(r), Err(Error::InvalidInput));
+}
+
+#[test]
+fn confirming_a_dispute_does_not_authorize_an_optional_edit() {
+    let p = packet();
+    let mut r = report(&p);
+    r.findings[0].disputed = true;
+    r.findings.push(Observation {
+        description: "Align spacing".into(),
+        evidence: "+second".into(),
+        severity: Severity::Cosmetic,
+        ..r.findings[0].clone()
+    });
+    let mut findings = p.assess(r).unwrap();
+    let key = findings[0].key.clone();
+    decide_finding(&mut findings, &key, true).unwrap();
+    let authorized: Vec<_> = findings.iter().filter(|f| f.actionable(false)).collect();
+    assert_eq!(authorized.len(), 1);
+    assert_eq!(authorized[0].evidence, "+first");
+    assert!(!authorized[0].description.contains("Align spacing"));
+    assert_eq!(findings.iter().filter(|f| f.actionable(true)).count(), 2);
+    assert!(findings.iter().all(|f| f.key == key));
 }

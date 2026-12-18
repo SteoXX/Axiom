@@ -235,9 +235,7 @@ impl Finding {
             self.blocking_evidence = self.blocking_citations();
         }
         self.blocking_evidence.extend(other.blocking_citations());
-        if other.disposition == Disposition::Confirmed {
-            self.disposition = Disposition::Confirmed;
-        }
+        debug_assert_eq!(self.disposition, other.disposition);
         self.severity = self.severity.max(other.severity);
         for (field, extra) in [
             (&mut self.description, other.description),
@@ -353,13 +351,10 @@ pub fn decide_finding(
     }
     let mut confirmed = findings.remove(index);
     confirmed.disposition = Disposition::Confirmed;
-    if let Some(previous) = findings.iter_mut().find(|f| {
-        &f.key == key
-            && matches!(
-                f.disposition,
-                Disposition::Confirmed | Disposition::Informational
-            )
-    }) {
+    if let Some(previous) = findings
+        .iter_mut()
+        .find(|f| &f.key == key && f.disposition == Disposition::Confirmed)
+    {
         if confirmed.severity > previous.severity {
             std::mem::swap(previous, &mut confirmed);
         }
@@ -374,18 +369,16 @@ impl Packet {
     pub fn assess(&self, report: Report) -> Result<Vec<Finding>, Error> {
         self.candidate.validate()?;
         let unmet = self.candidate.decisions(&report)?;
-        // The dispute has its own evidence and decision, but the same budget key.
-        let mut findings = BTreeMap::<(ProblemId, bool), Finding>::new();
+        // Share the budget key without mixing optional edits into a confirmed
+        // repair brief or a dispute awaiting a decision.
+        let mut findings = BTreeMap::<(ProblemId, Disposition), Finding>::new();
         let mut observations = report.findings;
         observations.sort_unstable();
         observations.dedup();
         // Put the highest-severity reproductions first in bounded worker briefs.
         for item in observations.into_iter().rev() {
             let finding = self.candidate.finding(item, &unmet)?;
-            let key = (
-                finding.key.clone(),
-                finding.disposition == Disposition::Disputed,
-            );
+            let key = (finding.key.clone(), finding.disposition);
             if let Some(first) = findings.get_mut(&key) {
                 first.merge(finding);
             } else {
@@ -407,18 +400,22 @@ impl Packet {
                 return Err(Error::InvalidInput);
             }
         }
-        for prior in self.prior.iter().filter(|f| {
-            !matches!(
-                f.disposition,
-                Disposition::Resolved | Disposition::Dismissed
-            )
-        }) {
-            let key = (prior.key.clone(), false);
+        // A resolution belongs to the blocker first, regardless of the order
+        // of the saved observations. A purely optional fix can also be verified.
+        let blockers = self.prior.iter().filter(|f| f.blocking());
+        let optional = self
+            .prior
+            .iter()
+            .filter(|f| f.disposition == Disposition::Informational);
+        for prior in blockers.chain(optional) {
+            let key = (prior.key.clone(), Disposition::Confirmed);
             let resolution = resolutions.remove(&prior.key);
             if !prior.blocking() && resolution.is_none() {
                 continue;
             }
-            if resolution.is_some() && findings.contains_key(&(prior.key.clone(), true)) {
+            if resolution.is_some()
+                && findings.contains_key(&(prior.key.clone(), Disposition::Disputed))
+            {
                 return Err(Error::InvalidInput);
             }
             if let Some(next) = findings.get_mut(&key) {
@@ -441,11 +438,17 @@ impl Packet {
                 }
                 next.severity = next.severity.max(prior.severity);
             } else {
-                if prior.criterion.is_some_and(|n| unmet.contains(&n)) {
+                if prior.criterion.is_some_and(|n| unmet.contains(&n))
+                    || (!prior.blocking()
+                        && findings.contains_key(&(prior.key.clone(), Disposition::Informational)))
+                {
                     return Err(Error::InvalidInput);
                 }
                 let evidence = resolution.ok_or(Error::InvalidInput)?;
-                findings.insert(key, prior.resolve(self, evidence, None)?);
+                findings.insert(
+                    (prior.key.clone(), Disposition::Resolved),
+                    prior.resolve(self, evidence, None)?,
+                );
             }
         }
         if !resolutions.is_empty() {

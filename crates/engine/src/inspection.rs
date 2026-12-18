@@ -162,7 +162,7 @@ pub struct Observation {
     pub disputed: bool,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Disposition {
     Confirmed,
     Disputed,
