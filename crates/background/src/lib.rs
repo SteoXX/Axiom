@@ -70,6 +70,10 @@ pub struct Client {
 }
 
 impl Client {
+    pub fn instance(&self) -> Option<RequestId> {
+        self.instance
+    }
+
     /// Explicit startup only. Routine polling never respawns a quit engine.
     pub async fn start(profile: &Path) -> Result<Self, Error> {
         let path = transport::profile(profile).await?;
@@ -175,25 +179,22 @@ impl Client {
         }
     }
 
-    /// A quit reply acknowledges the durable pause. The profile becomes
-    /// idle only after the final owned check and journal connection close.
+    /// A quit reply acknowledges the durable pause. Checks may take minutes
+    /// to drain. Wait for this owner only, even when a new window has already
+    /// started a replacement between observations of the profile lock.
     pub async fn wait_for_shutdown(&self) -> Result<(), Error> {
-        timeout(Duration::from_secs(10), async {
-            loop {
-                let profile = self.profile.clone();
-                let idle = tokio::task::spawn_blocking(move || {
-                    transport::lock(&profile).map(|owner| owner.is_some())
-                })
-                .await
-                .map_err(|_| Error::Storage)??;
-                if idle {
-                    return Ok(());
-                }
-                sleep(Duration::from_millis(50)).await;
+        loop {
+            let profile = self.profile.clone();
+            let idle = tokio::task::spawn_blocking(move || {
+                transport::lock(&profile).map(|owner| owner.is_some())
+            })
+            .await
+            .map_err(|_| Error::Storage)??;
+            if idle || matches!(self.status().await, Err(Error::Stale)) {
+                return Ok(());
             }
-        })
-        .await
-        .unwrap_or(Err(Error::Uncertain))
+            sleep(Duration::from_millis(100)).await;
+        }
     }
 
     pub async fn schedule(&self, command: ScheduleCommand) -> Result<(), Error> {
@@ -208,5 +209,28 @@ impl Client {
             Answer::Workflow(reply) => Ok(*reply),
             _ => Err(Error::Protocol),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_continues_waiting_through_a_long_accepted_check() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = transport::profile(&temp.path().join("private"))
+            .await
+            .unwrap();
+        let owner = transport::lock(&profile).unwrap().unwrap();
+        let client = Client {
+            profile,
+            instance: Some(RequestId::new()),
+        };
+        let wait = client.wait_for_shutdown();
+        tokio::pin!(wait);
+        assert!(timeout(Duration::from_secs(30), &mut wait).await.is_err());
+        drop(owner);
+        assert_eq!(wait.await, Ok(()));
     }
 }

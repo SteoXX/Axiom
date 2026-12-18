@@ -253,6 +253,40 @@ async fn identical_requests_isolate_committed_base_and_leave_two_dirty_trees_byt
 }
 
 #[tokio::test]
+async fn paused_profile_accepts_only_cancellation_of_the_original_unresolved_launch() {
+    let repo = Repo::new();
+    let fake = Fake::default();
+    fake.lose_launch.set(true);
+    let engine = repo.feature(&fake).await;
+    assert_eq!(
+        engine
+            .start(0, &repo.main, &repo.root, "synthetic request")
+            .await,
+        Err(Error::Provider(ProviderError::Timeout))
+    );
+    let db = &engine.journal;
+    let intent = db.current().await.unwrap().unwrap();
+    assert_eq!(intent.phase, Phase::Launching);
+    db.pause_engine(0, true).await.unwrap();
+    let mut invalid = intent.clone();
+    invalid.revision += 1;
+    invalid.cancelled = true;
+    invalid.branch.push_str("-other");
+    assert_eq!(db.append(&invalid).await, Err(Error::Stale));
+    let cancelled = engine.cancel(intent.revision).await.unwrap();
+    assert!(cancelled.cancelled);
+    assert_eq!(cancelled.phase, Phase::Launching);
+    assert!(!cancelled.permits_replacement());
+    assert_eq!(cancelled.id, intent.id);
+    assert_eq!(cancelled.project, intent.project);
+    assert_eq!(db.engine_control().await, Ok((1, true)));
+    assert_eq!(fake.launches.get(), 1);
+    db.clone().close().await;
+    let reopened = repo.feature(&fake).await;
+    assert_eq!(reopened.journal.current().await.unwrap(), Some(cancelled));
+}
+
+#[tokio::test]
 async fn cancellation_does_not_stop_a_turn_or_discard_dirty_ignored_or_hidden_changes() {
     let repo = Repo::new();
     let fake = Fake::default();

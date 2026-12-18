@@ -3,30 +3,23 @@
 #![cfg(unix)]
 use axiom_background::{
     Client, Error,
-    workflows::{Clarify, Command, Reply},
+    workflows::{Clarify, Command, Implementation, Reply},
 };
 use axiom_engine::{
     catalog::Change,
     clarification::{Journal, Phase, ProjectId},
+    feature,
+    implementation::{Request, Stage},
 };
 use axiom_infrastructure::SqliteJournal;
 use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    process::{Child, Command as Process},
-    time::Duration,
+    fs, os::unix::fs::PermissionsExt, path::Path, process::Command as Process, time::Duration,
 };
 
-struct Owner(Child);
-impl Drop for Owner {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+mod common;
+use common::{Host, connect};
 
-#[tokio::test]
-async fn closing_the_only_client_during_dispatch_preserves_the_original_question() {
+fn profile() -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
         .prefix("engine è ")
         .tempdir()
@@ -46,28 +39,31 @@ async fn closing_the_only_client_during_dispatch_preserves_the_original_question
         )
         .unwrap();
     }
-    let mut engine = Owner(
-        Process::new(env!("CARGO_BIN_EXE_axiom-background"))
-            .arg("--axiom-engine")
-            .arg(path)
-            .env("AXIOM_T3_PATH", &cli)
+    dir
+}
+
+fn server(path: &Path) -> Process {
+    let mut command = Process::new(env!("CARGO_BIN_EXE_axiom-background"));
+    command
+        .arg("--axiom-engine")
+        .arg(path)
+        .env("AXIOM_T3_PATH", path.join("fixture"))
+        .env("T3CODE_HOME", path);
+    command
+}
+
+#[tokio::test]
+async fn closing_the_only_client_during_dispatch_preserves_the_original_question() {
+    let dir = profile();
+    let path = dir.path();
+    let mut engine = Host(
+        server(path)
             .env("T3CODE_HOME", path.join("absent"))
             .spawn()
             .unwrap(),
     );
     let sleep = || tokio::time::sleep(Duration::from_millis(30));
-    let client = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Ok(client) = Client::attach(path).await
-                && !client.status().await.unwrap().reconciling
-            {
-                break client;
-            }
-            sleep().await;
-        }
-    })
-    .await
-    .unwrap();
+    let client = connect(path).await;
     let status = client.status().await.unwrap();
     let project = ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap();
     assert!(matches!(
@@ -132,6 +128,175 @@ async fn closing_the_only_client_during_dispatch_preserves_the_original_question
             .lines()
             .count(),
         1
+    );
+    other.quit(&paused).await.unwrap();
+    assert!(engine.0.wait().unwrap().success());
+}
+
+async fn implement(
+    client: &Client,
+    revision: i64,
+    action: Implementation,
+) -> Result<Option<feature::Run>, feature::Error> {
+    let Reply::Implementation(result) = client
+        .workflow(Command::Implement(revision, action))
+        .await
+        .unwrap()
+    else {
+        panic!("wrong reply");
+    };
+    *result
+}
+
+fn start_request(path: &Path) -> Implementation {
+    fs::create_dir(path.join("userdata")).unwrap();
+    let repo = path.join("repo");
+    fs::create_dir(&repo).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+            "--allow-empty",
+        ],
+    ] {
+        assert!(
+            Process::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    Implementation::Start(
+        repo,
+        Request {
+            brief: "Make a change".into(),
+            criteria: "One file".into(),
+            command: "git status".into(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn second_window_cannot_steal_preparation_or_commit_receipts() {
+    let dir = profile();
+    let path = dir.path();
+    let start = start_request(path);
+    fs::write(path.join("release"), "").unwrap();
+    let git = path.join("git");
+    fs::write(&git, include_bytes!("fixtures/git-barrier.sh")).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+    let original = std::env::var_os("PATH").unwrap();
+    let mut engine = Host(
+        server(path)
+            .env("AXIOM_FIXTURE_PATH", &original)
+            .env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(path.to_owned()).chain(std::env::split_paths(&original)),
+                )
+                .unwrap(),
+            )
+            .spawn()
+            .unwrap(),
+    );
+    let first = connect(path).await;
+    let other = connect(path).await;
+    let db = SqliteJournal::open_read_only(path).await.unwrap();
+    let launch = tokio::spawn(async move { implement(&first, 0, start).await });
+    let pause = || tokio::time::sleep(Duration::from_millis(25));
+    let inspect = async |gate: &str, phase, stage| {
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while !path.join(format!("held-{gate}")).exists() {
+                pause().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("missing Git barrier {gate}"));
+        let run = feature::Journal::current(&db).await.unwrap().unwrap();
+        assert_eq!(run.phase, phase);
+        assert_eq!(run.implementation.as_ref().unwrap().stage, stage);
+        assert_eq!(
+            implement(&other, run.revision, Implementation::Inspect).await,
+            Ok(Some(run.clone()))
+        );
+        assert_eq!(
+            implement(&other, run.revision, Implementation::Verify).await,
+            Err(feature::Error::Busy)
+        );
+        fs::write(path.join(format!("release-{gate}")), "").unwrap();
+    };
+    inspect("preparing", feature::Phase::Preparing, Stage::Worker).await;
+    let run = launch.await.unwrap().unwrap().unwrap();
+    assert_eq!(run.phase, feature::Phase::Bound);
+    inspect("committing", feature::Phase::Bound, Stage::Committing).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while other.status().await.unwrap().busy {
+            pause().await;
+        }
+    })
+    .await
+    .unwrap();
+    let done = feature::Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(done.id, run.id);
+    assert_eq!(done.implementation.unwrap().stage, Stage::Passed);
+    assert_eq!(
+        fs::read_to_string(path.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    other.quit(&other.status().await.unwrap()).await.unwrap();
+    assert!(engine.0.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn pause_and_cancel_reach_the_owner_while_a_launch_is_unresolved() {
+    let dir = profile();
+    let path = dir.path();
+    let start = start_request(path);
+    let mut engine = Host(server(path).spawn().unwrap());
+    let first = connect(path).await;
+    let other = connect(path).await;
+    let db = SqliteJournal::open_read_only(path).await.unwrap();
+    let launch = tokio::spawn(async move { implement(&first, 0, start).await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !path.join("starts").exists() {
+            assert!(!launch.is_finished());
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let run = feature::Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(run.phase, feature::Phase::Launching);
+    let paused = other
+        .pause(&other.status().await.unwrap(), true)
+        .await
+        .unwrap();
+    let cancelled = implement(&other, run.revision, Implementation::Cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(cancelled.cancelled);
+    assert_eq!(cancelled.id, run.id);
+    assert_eq!(cancelled.phase, run.phase);
+    assert!(!cancelled.permits_replacement());
+    fs::write(path.join("release"), "").unwrap();
+    assert_eq!(launch.await.unwrap(), Err(feature::Error::Stale));
+    assert_eq!(
+        feature::Journal::current(&db).await.unwrap(),
+        Some(cancelled)
     );
     other.quit(&paused).await.unwrap();
     assert!(engine.0.wait().unwrap().success());
