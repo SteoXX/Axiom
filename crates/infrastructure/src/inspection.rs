@@ -51,7 +51,7 @@ pub struct Review {
     cosmetics: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub cycles: u16,
     pub attempts: u16,

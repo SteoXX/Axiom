@@ -112,7 +112,7 @@ pub enum Response {
     Proposed(Proposal),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Error {
     Limit,
     Invalid(Invalid),

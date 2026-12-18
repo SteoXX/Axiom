@@ -1,7 +1,7 @@
 try {
 const shell = document.querySelector("main");
 const heading = shell?.querySelector("h1");
-const languageButton = shell?.querySelector("header button");
+const languageButton = shell?.querySelector("#language");
 const initialLanguage = shell?.lang;
 if (!heading || !languageButton || !["en", "it"].includes(initialLanguage)) {
     throw new Error("Unlocalized empty workspace or missing language control");
@@ -135,6 +135,9 @@ if ((await waitFor("#history-status:enabled")).value !== "1") {
 }
 (await waitFor("#project-back")).click();
 (await waitFor("#project-settings:enabled")).click();
+(await waitFor('#pause-engine[aria-pressed="false"]:enabled')).click();
+(await waitFor('#pause-engine[aria-pressed="true"]:enabled')).click();
+await waitFor('#pause-engine[aria-pressed="false"]:enabled');
 const agents = await waitFor("#settings-ProjectAgents:enabled");
 const defaults = {
     GlobalAgents: 5, ProjectAgents: 3, RepairCycles: 3, Attempts: 2, Depth: 2,

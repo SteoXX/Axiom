@@ -1,32 +1,25 @@
-//! Only a Canvas action can start or continue review. Automatic repair
-//! authority lives in that one action and expires on interruption.
-use super::{Driver, open, wake_workers};
+//! Canvas submits one explicit action. The background owner follows its receipt.
+use super::Driver;
 use crate::{
     canvas::{launcher, spawn_for_tool},
     discovery::Report,
     messages::Language,
 };
 use axiom_engine::{
-    clarification::Error as ProviderError,
-    feature::Error,
-    history::Status,
-    ids::{RequestId, RunId},
-    quality::RepairBudget,
-    scheduler::{Provider, Schedule, State},
+    feature::Error, history::Status, ids::RunId, quality::RepairBudget, scheduler::Schedule,
 };
 use axiom_infrastructure::{
     SqliteJournal,
-    inspection::{Consent, Limits, Review, Stage},
+    inspection::{Limits, Review, Stage},
 };
-use axiom_providers::LocalCli;
+
 use dioxus::prelude::*;
-use std::time::Duration;
 
 #[derive(Clone, PartialEq)]
-pub(super) struct View {
-    pub(super) current: Option<Review>,
-    budget: RepairBudget,
-    limits: Limits,
+pub(crate) struct View {
+    pub(crate) current: Option<Review>,
+    pub(crate) budget: RepairBudget,
+    pub(crate) limits: Limits,
 }
 
 impl View {
@@ -39,37 +32,25 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Action {
-    Checks,
-    Only,
-    Automatic,
-    Inspect,
-    Repair,
-}
-
-#[derive(Clone, Copy)]
-struct Request {
-    run: RunId,
-    sequence: i64,
-    revision: Option<i64>,
-    limits: Limits,
-}
-
+use axiom_background::workflows::{
+    Command,
+    review::{Action, Request},
+};
 fn dispatch(mut driver: Signal<Driver>, discovery: Report, request: Request, action: Action) {
     let run = request.run;
     if !driver.write().reviewing.insert(run) {
         return;
     }
     driver.write().review_failures.remove(&run);
-    let cli = launcher(discovery);
+    let available = launcher(discovery).is_some();
     spawn_for_tool(driver, async move {
-        let result = async {
-            let cli = cli.ok_or(ProviderError::Unavailable)?;
-            let db = open().await.map_err(|_| Error::Storage)?;
-            drive(&db, &cli, driver, request, action).await
-        }
-        .await;
+        let result = if available {
+            crate::lifecycle::effect(Command::Review(request, action)).await
+        } else {
+            Err(Error::Provider(
+                axiom_engine::clarification::Error::Unavailable,
+            ))
+        };
         let mut state = driver.write();
         if let Err(error) = result {
             state.review_failures.insert(run, error);
@@ -77,169 +58,6 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, request: Request, act
         state.reviewing.remove(&run);
         state.revision += 1;
     });
-}
-
-async fn schedule(db: &SqliteJournal, run: RunId) -> Result<Schedule, Error> {
-    db.schedule(run, &Provider::default())
-        .await
-        .map_err(|_| Error::Storage)?
-        .ok_or(Error::Stale)
-}
-
-fn batch_finished(prior: i64, sequence: i64, status: Status, working: bool) -> Result<bool, Error> {
-    if sequence <= prior {
-        return Err(Error::Stale);
-    }
-    if status == Status::Finished {
-        return Ok(true);
-    }
-    if !working || status == Status::Failed {
-        return Err(Error::Uncertain);
-    }
-    Ok(false)
-}
-
-// The normal scheduler owns starts and inspections, including other projects.
-// Follow only this run. Pausing, a lost result or timing out ends the loop.
-async fn finish_batch(
-    db: &SqliteJournal,
-    cli: &LocalCli,
-    mut driver: Signal<Driver>,
-    run: RunId,
-    prior: i64,
-) -> Result<i64, Error> {
-    driver.write().revision += 1;
-    wake_workers(db.clone(), cli.worker(), driver, run);
-    for _ in 0..150 {
-        // A newly admitted lease starts with unknown=true until the
-        // first worker observation. Do not interrupt a launch in progress.
-        let working = driver.peek().working;
-        let current = schedule(db, run).await?;
-        if current.derived.is_empty() || current.state != State::Running {
-            return Err(Error::Stale);
-        }
-        if batch_finished(prior, current.sequence, current.status(), working)? {
-            return Ok(current.sequence);
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-    Err(Error::Uncertain)
-}
-
-async fn drive(
-    db: &SqliteJournal,
-    cli: &LocalCli,
-    mut driver: Signal<Driver>,
-    request: Request,
-    action: Action,
-) -> Result<(), Error> {
-    let Request {
-        run,
-        mut sequence,
-        mut revision,
-        limits,
-    } = request;
-    if db.review(run).await?.map(|r| r.revision) != revision {
-        return Err(Error::Stale);
-    }
-    if action == Action::Inspect {
-        db.inspect_review_at(run, cli, RequestId::new(), revision.ok_or(Error::Stale)?)
-            .await?;
-        return Ok(());
-    }
-    if schedule(db, run).await?.sequence != sequence || db.review_limits(run).await? != limits {
-        return Err(Error::Stale);
-    }
-    if action == Action::Checks {
-        if db
-            .verify_delivery_at(
-                run,
-                Consent {
-                    request: RequestId::new(),
-                    sequence,
-                    revision,
-                    limits,
-                },
-            )
-            .await?
-        {
-            finish_batch(db, cli, driver, run, sequence).await?;
-        }
-        return Ok(());
-    }
-    if action == Action::Repair {
-        let batch = db
-            .repair_review_at(RequestId::new(), run, revision.ok_or(Error::Stale)?, limits)
-            .await?;
-        if batch.stage != Stage::Repairing {
-            return Ok(());
-        }
-        revision = Some(batch.revision);
-        sequence = finish_batch(db, cli, driver, run, sequence).await?;
-    }
-    // One initial review and at most one re-review per granted cycle.
-    // The journal also checks live limits and attempts for every problem.
-    for _ in 0..=limits.cycles {
-        let mut checks_queued = false;
-        let mut review = loop {
-            let current = schedule(db, run).await?;
-            if current.sequence != sequence
-                || current.status() != Status::Finished
-                || db.review(run).await?.map(|r| r.revision) != revision
-            {
-                return Err(Error::Stale);
-            }
-            if let Some(review) = db
-                .start_review_at(
-                    run,
-                    cli,
-                    Consent {
-                        request: RequestId::new(),
-                        sequence,
-                        revision,
-                        limits,
-                    },
-                )
-                .await?
-            {
-                break review;
-            }
-            if checks_queued {
-                return Err(Error::InvalidCandidate);
-            }
-            checks_queued = true;
-            sequence = finish_batch(db, cli, driver, run, sequence).await?;
-        };
-        driver.write().revision += 1;
-        let operation = review.job.id;
-        for _ in 0..90 {
-            if !review.pending() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            review = db
-                .inspect_review_at(run, cli, RequestId::new(), review.revision)
-                .await?;
-            if review.job.id != operation || review.candidate().sequence != sequence {
-                return Err(Error::Stale);
-            }
-        }
-        if action != Action::Automatic || !review.repairable() {
-            return Ok(());
-        }
-        if db.review_limits(run).await? != limits {
-            return Err(Error::Stale);
-        }
-        let batch = db
-            .repair_review_at(RequestId::new(), run, review.revision, limits)
-            .await?;
-        if batch.stage != Stage::Repairing {
-            return Ok(());
-        }
-        revision = Some(batch.revision);
-        sequence = finish_batch(db, cli, driver, run, sequence).await?;
-    }
-    Ok(())
 }
 
 #[component]
@@ -371,21 +189,4 @@ pub(super) fn Panel(
             }
         }
     }
-}
-
-#[test]
-fn re_review_requires_a_new_completed_schedule() {
-    assert_eq!(
-        batch_finished(5, 5, Status::Finished, false),
-        Err(Error::Stale)
-    );
-    assert_eq!(
-        batch_finished(5, 6, Status::Failed, true),
-        Err(Error::Uncertain)
-    );
-    for status in [Status::Active, Status::Waiting] {
-        assert_eq!(batch_finished(5, 6, status, true), Ok(false));
-        assert_eq!(batch_finished(5, 6, status, false), Err(Error::Uncertain));
-    }
-    assert_eq!(batch_finished(5, 7, Status::Finished, false), Ok(true));
 }

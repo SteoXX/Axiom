@@ -1,6 +1,7 @@
 //! Saved receipts are local. Only a scoped user action can contact GitHub.
 use super::open;
 use crate::{canvas::spawn_for_tool, messages::Language};
+use axiom_background::workflows::{Command, Reply};
 use axiom_engine::{
     catalog::{self, Repository},
     delivery::{
@@ -8,12 +9,9 @@ use axiom_engine::{
         publication::{Block, Effect, PullState, branch},
     },
     feature::Error,
-    ids::{RepositoryId, RequestId, RunId},
+    ids::{RepositoryId, RunId},
 };
-use axiom_infrastructure::{
-    Github,
-    publication::{Publication, Release, State},
-};
+use axiom_infrastructure::publication::{Publication, Release, State};
 use dioxus::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,22 +81,14 @@ fn dispatch(mut activity: Signal<Activity>, action: Action) {
     }
     activity.write().errors.remove(&key);
     spawn_for_tool(activity, async move {
-        let (run, repo) = key;
-        let result = async {
-            let db = open().await.map_err(|_| Error::Storage)?;
-            let request = RequestId::new();
-            match action {
-                Action::Publish(grant) => {
-                    db.publish(&grant.release, grant.target, request, expected, &Github)
-                        .await
-                }
-                Action::Refresh(_, _) => {
-                    db.refresh_publication(run, repo, request, expected, &Github)
-                        .await
-                }
+        let run = key.0;
+        let command = match action {
+            Action::Publish(grant) => {
+                Command::Publish(Box::new(grant.release), grant.target, expected)
             }
-        }
-        .await;
+            Action::Refresh((run, repo), revision) => Command::Refresh(run, repo, revision),
+        };
+        let result = crate::lifecycle::effect(command).await;
         let mut state = activity.write();
         state.busy.remove(&key);
         if let Err(e) = result {
@@ -130,7 +120,11 @@ async fn load(run: RunId, sequence: i64, stamp: (usize, usize)) -> Result<Snapsh
     }
     let mut preview_error = None;
     if stamp.0 != 0 {
-        match db.delivery_candidates(run).await {
+        let Ok(Reply::Preview(result)) = crate::lifecycle::submit(Command::Preview(run)).await
+        else {
+            return Err(Error::Uncertain);
+        };
+        match result {
             Err(e) => preview_error = Some(e),
             Ok(releases)
                 if releases

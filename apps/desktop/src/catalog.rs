@@ -143,7 +143,16 @@ async fn load(expected: i64, change: Option<Change>) -> Result<Catalog, Error> {
             _ => Error::Storage,
         })?;
     match change {
-        Some(change) => db.change_catalog(expected, change).await,
+        Some(change) => {
+            use axiom_background::workflows::{Command, Reply};
+            let Ok(Reply::Catalog(result)) =
+                crate::lifecycle::submit(Command::Catalog(expected, change)).await
+            else {
+                return Err(Error::Storage);
+            };
+            result?;
+            db.catalog().await
+        }
         None => db.catalog().await,
     }
 }

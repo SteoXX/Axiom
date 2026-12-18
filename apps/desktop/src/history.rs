@@ -1,4 +1,5 @@
 use crate::{messages::Language, profile_path};
+use axiom_background::workflows::{Command, Reply};
 use axiom_engine::{
     clarification::{self, ProjectId},
     decisions::Autonomy,
@@ -50,6 +51,7 @@ pub(crate) fn ProjectPage(
                 h1 { "{name} · {title}" }
                 button { id: "project-back", onclick: move |_| back.call(()), "{catalog.back}" }
             }
+            if page == Page::Settings { crate::lifecycle::Settings {language} }
             match loaded.read().as_ref() {
                 None => rsx! { p { role: "status", "{catalog.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.history_error(*error)}" } },
@@ -142,7 +144,10 @@ fn HistoryPanel(language: Language, project: ProjectId, initial: History) -> Ele
                 let filter = history.peek().filter;
                 save.write().busy = true;
                 spawn(async move {
-                    let result = async { journal().await?.save_filter(project, filter).await }.await;
+                    let result = match crate::lifecycle::submit(Command::Filter(project,filter)).await {
+                        Ok(Reply::Filter(result))=>result,
+                        _=>Err(Error::Storage),
+                    };
                     save.set(Save { error: result.err(), busy: false, saved: result.is_ok() });
                 });
             }, "{copy.filter}" }
@@ -404,7 +409,10 @@ fn SettingsPanel(
                         let revision = saved.peek().revision;
                         status.set(Save { busy:true, ..Save::default() });
                         spawn(async move {
-                            let result = async { journal().await?.save_settings(project, revision, current, patch).await }.await;
+                            let result = match crate::lifecycle::submit(Command::Preferences(project,revision,current,patch)).await {
+                                Ok(Reply::Preferences(result))=>*result,
+                                _=>Err(Error::Storage),
+                            };
                             match result {
                                 Ok(settings) => {
                                     draft.set(Draft::from(settings.layer(current)));
