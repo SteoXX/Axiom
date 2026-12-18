@@ -329,7 +329,9 @@ impl SqliteJournal {
         sqlx::query(
             "INSERT INTO recovery_notices VALUES(?,?,?)
              ON CONFLICT(target) DO UPDATE SET project_id=excluded.project_id,state=excluded.state
-             WHERE state<>excluded.state",
+             WHERE state<>excluded.state
+               AND NOT (json_extract(recovery_notices.state,'$.cancel_requested')=1
+                        AND json_extract(excluded.state,'$.cancel_requested')=0)",
         )
         .bind(history::encode(&notice.target).map_err(storage)?)
         .bind(notice.project.map(|id| id.to_string()))
@@ -341,11 +343,22 @@ impl SqliteJournal {
     }
 
     pub async fn clear_recovery_notice(&self, target: Target) -> Result<(), Error> {
-        sqlx::query("DELETE FROM recovery_notices WHERE target=?")
-            .bind(history::encode(&target).map_err(storage)?)
-            .execute(&self.pool)
-            .await
-            .map_err(storage)?;
+        // An unchanged Running observation may have started before a
+        // concurrent cancellation. Decide against the journal at deletion
+        // time, including on startup when cancellation remains available.
+        sqlx::query(
+            "DELETE FROM recovery_notices WHERE target=?1 AND NOT EXISTS (
+                 SELECT 1 FROM (SELECT state FROM features ORDER BY revision DESC LIMIT 1) f
+                 WHERE json_extract(f.state,'$.id')=json_extract(?1,'$.Implementation')
+                   AND json_extract(f.state,'$.cancelled')=1
+                   AND (json_extract(f.state,'$.phase')='Launching'
+                        OR json_extract(f.state,'$.binding.status')='Running')
+             )",
+        )
+        .bind(history::encode(&target).map_err(storage)?)
+        .execute(&self.pool)
+        .await
+        .map_err(storage)?;
         Ok(())
     }
 }

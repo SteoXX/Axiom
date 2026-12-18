@@ -323,6 +323,69 @@ async fn pause_and_cancel_reach_the_owner_while_a_launch_is_unresolved() {
     assert!(engine.0.wait().unwrap().success());
 }
 
+#[tokio::test]
+async fn late_running_receipt_cannot_erase_a_newer_cancellation() {
+    let dir = profile();
+    let path = dir.path();
+    let start = start_request(path);
+    fs::write(path.join("release"), "").unwrap();
+    fs::write(path.join("running-inspection"), "").unwrap();
+    let mut first = Host(server(path).spawn().unwrap());
+    let client = connect(path).await;
+    let original = implement(&client, 0, start).await.unwrap().unwrap();
+    assert_eq!(
+        original.binding.as_ref().unwrap().status,
+        feature::AgentStatus::Running
+    );
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+
+    // Hold the original Running receipt while a second window cancels it.
+    fs::write(path.join("hold-inspection"), "").unwrap();
+    let mut second = Host(server(path).spawn().unwrap());
+    wait_for(path.join("inspecting")).await;
+    let other = Client::attach(path).await.unwrap();
+    assert!(other.status().await.unwrap().reconciling);
+    let cancelled = implement(&other, original.revision, Implementation::Cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(cancelled.cancelled);
+    let db = SqliteJournal::open_read_only(path).await.unwrap();
+    let notices = db.recovery_inbox(None).await.unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].cause, Cause::CancelRequested);
+    fs::remove_file(path.join("hold-inspection")).unwrap();
+    let ready = connect(path).await;
+    assert_eq!(db.recovery_inbox(None).await.unwrap(), notices);
+    assert_eq!(
+        feature::Journal::current(&db).await.unwrap(),
+        Some(cancelled.clone())
+    );
+
+    // Only the original terminal observation can retire this guidance.
+    fs::remove_file(path.join("running-inspection")).unwrap();
+    let done = implement(&ready, cancelled.revision, Implementation::Inspect)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(done.cancelled);
+    assert_eq!(
+        done.binding.unwrap().status,
+        feature::AgentStatus::Completed
+    );
+    assert!(db.recovery_inbox(None).await.unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(path.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    ready.quit(&ready.status().await.unwrap()).await.unwrap();
+    assert!(second.0.wait().unwrap().success());
+}
+
 fn launch_engine(path: &Path) -> Host {
     Host(
         server(path)
