@@ -68,7 +68,7 @@ impl Language {
             first_hint: self.translated("Create a project to group repositories, save verification commands and track requests. You can start offline.", "Crea un progetto per raggruppare repository, salvare comandi di verifica e seguire le richieste. Puoi iniziare offline."),
             open: self.translated("Open runs", "Esecuzioni aperte"),
             waiting: self.translated("Needs your input", "Richiede il tuo intervento"),
-            recent: self.translated("Recent deliveries", "Consegne recenti"),
+            recent: self.translated("Recent results", "Risultati recenti"),
             no_active: self.translated("No active runs for this project.", "Nessuna esecuzione attiva per questo progetto."),
             no_repos: self.translated("No repositories attached.", "Nessun repository collegato."),
             local: self.translated("Local", "Locale"),

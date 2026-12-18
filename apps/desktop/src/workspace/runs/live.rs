@@ -211,7 +211,7 @@ fn Execution(
                             for node in nodes {option {value:"{node.id}",selected:node.id==id,"{node.id} · {node.title}"}}
                         }
                     }
-                    for selected in [id.clone()] {Changes {key:"{run}-{selected}",language,run,task:selected}}
+                    for selected in [id.clone()] {Changes {key:"{run}-{selected}-{operation:?}",language,run,task:selected,operation}}
                 }else{
                     PlanGraph {language,viewport,tasks:nodes.to_vec(),schedule:schedule.cloned(),selected:id.clone(),waiting:owner.or_else(||stops.iter().flatten().next().cloned()),
                         onselect:move|task|{let mut f=focus.write();f.run=Some(run);f.task=Some((run,task));}}
@@ -241,7 +241,7 @@ fn Execution(
                     let mut f=focus.write();f.run=Some(run);f.task=Some((run,counterpart.clone()));drop(f);
                     navigate.call(other);
                 },"{language.view(other)} →"}
-                for selected in [task] {Facts {key:"{run}-{selected.id}",language,run,task:selected.clone(),view:snapshot.cloned(),scheduled:schedule.is_some(),bound:bound.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
+                for selected in [task] {Facts {key:"{run}-{selected.id}-{operation:?}",language,run,task:selected.clone(),view:snapshot.cloned(),scheduled:schedule.is_some(),bound:bound.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
             }
         }
         if changes && let Some(view)=controls.as_ref() && schedule.is_some(){
@@ -258,7 +258,12 @@ fn use_details(run: RunId, task: TaskId) -> Resource<Result<projection::Details,
 }
 
 #[component]
-fn Changes(language: Language, run: RunId, task: TaskId) -> Element {
+fn Changes(
+    language: Language,
+    run: RunId,
+    task: TaskId,
+    operation: Option<axiom_engine::ids::OperationId>,
+) -> Element {
     let details = use_details(run, task);
     let labels = language.implementation_messages();
     rsx! {
@@ -266,6 +271,7 @@ fn Changes(language: Language, run: RunId, task: TaskId) -> Element {
             match details.read().as_ref(){
                 None=>rsx!{small {"{language.catalog().loading}"}},
                 Some(Err(error))=>rsx!{p {role:"alert","{language.history_error(*error)}"}},
+                Some(Ok(data)) if data.operation!=operation =>rsx!{small {"{language.catalog().loading}"}},
                 Some(Ok(data))=>rsx!{
                     if data.files.is_empty() && data.diff.is_none(){p {"{language.live().no_changes}"}}
                     else{
@@ -295,11 +301,15 @@ fn Facts(
     let checks = language.implementation_messages();
     let details = use_details(run, task.id.clone());
     let source = details.read();
-    let meta = source.as_ref().and_then(|r| r.as_ref().ok());
+
     let scheduled_task = view
         .as_ref()
         .and_then(|v| v.schedule.as_ref()?.tasks.iter().find(|t| t.id == task.id));
     let status = scheduled_task.map(|t| t.state);
+    let meta = source
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .filter(|data| data.operation == scheduled_task.and_then(|t| t.operation));
     let worker = view
         .as_ref()
         .filter(|_| bound)

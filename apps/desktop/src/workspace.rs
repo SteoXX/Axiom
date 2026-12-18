@@ -186,7 +186,7 @@ pub(crate) fn ProjectScreen(
             }
         },
         Request => rsx! {
-            request::NewRequest { project, language, discovery, draft: session.draft, review:move |run| {
+            request::NewRequest { project, language, discovery, navigate, draft: session.draft, review:move |run| {
                 focus.write().run=Some(run); navigate.call(Review);
             } }
         },

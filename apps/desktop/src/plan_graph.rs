@@ -227,6 +227,12 @@ pub(crate) fn PlanGraph(
                                     _=>"",
                                 };
                                 let status=if is_waiting { language.inbox().waiting } else if let Some(value)=state {crate::pipeline::label(language,value)} else {language.graph_role(task.role)};
+                                let role = language.graph_role(task.role);
+                                let description = if state.is_some() || is_waiting {
+                                    format!("{status} · {role}")
+                                } else {
+                                    status.to_string()
+                                };
                                 let ids=ids.clone();
                                 let active=selected.as_ref()==Some(&id);
                                 let (x,y)=grid.positions[i];
@@ -235,7 +241,7 @@ pub(crate) fn PlanGraph(
                                     format!("{} {}",labels.after,task.dependencies.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))
                                 };
                                 rsx! {
-                                    button { key:"{id}",class:"map-node","data-node":"{id}","data-state":marker,style:placement,aria_pressed:active,aria_label:"{id} · {task.title} · {status} · {parents}",title:"{task.title} · {status} · {parents}",
+                                    button { key:"{id}",class:"map-node","data-node":"{id}","data-state":marker,style:placement,aria_pressed:active,aria_label:"{id} · {task.title} · {description} · {parents}",title:"{task.title} · {description} · {parents}",
                                         onmounted:move |event|{buttons.write().insert(mount_id.clone(),event.data());},
                                         onclick:move |_| onselect.call(id.clone()),
                                         onkeydown:move |event|{

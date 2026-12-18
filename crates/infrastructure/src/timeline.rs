@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Details {
+    pub operation: Option<axiom_engine::ids::OperationId>,
     pub attempts: u32,
     pub seconds: Option<u64>,
     pub files: Vec<String>,
@@ -27,7 +28,7 @@ impl SqliteJournal {
     /// the desktop launch time when a historical timestamp is absent.
     pub async fn durations(&self, project: ProjectId) -> Result<BTreeMap<RunId, u64>, Error> {
         type Row = (String, String, Option<i64>, Option<i64>);
-        let rows: Vec<Row>=sqlx::query_as(
+        let rows: Vec<Row> = sqlx::query_as(
             "SELECT r.run_id,coalesce(s.status,p.status),unixepoch('now')-unixepoch(r.created),
             unixepoch(coalesce(s.recorded_at,
                 CASE json_extract(q.intent,'$.workflow')
@@ -38,7 +39,11 @@ impl SqliteJournal {
             FROM runs r JOIN requests q USING(request_id) JOIN progress p USING(run_id)
             LEFT JOIN current_schedules s USING(run_id)
             WHERE q.project_id=? AND p.revision=(SELECT max(revision) FROM progress WHERE run_id=r.run_id)"
-        ).bind(project.to_string()).fetch_all(&self.pool).await.map_err(storage)?;
+        )
+        .bind(project.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
         let mut times = BTreeMap::new();
         for (run, status, now, last) in rows {
             let time = if decode::<Status>(&status)? == Status::Active {
@@ -73,6 +78,7 @@ impl SqliteJournal {
             return Ok(Details::default());
         };
         let mut details = Details {
+            operation: task.operation,
             attempts: task.attempts.into(),
             ..Details::default()
         };

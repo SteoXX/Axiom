@@ -4,16 +4,11 @@ use axiom_engine::{
 };
 use axiom_infrastructure::SqliteJournal;
 pub(crate) use axiom_infrastructure::timeline::Details;
-use std::collections::BTreeMap;
 
 async fn journal() -> Result<SqliteJournal, Error> {
     crate::open_journal(&profile_path().ok_or(Error::Storage)?)
         .await
         .map_err(|_| Error::Storage)
-}
-
-pub(crate) async fn durations(project: ProjectId) -> Result<BTreeMap<RunId, u64>, Error> {
-    journal().await?.durations(project).await
 }
 
 pub(crate) async fn archive(project: Option<ProjectId>) -> Result<Vec<(Decision, bool)>, Error> {

@@ -83,3 +83,19 @@ impl Language {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn activity_only_renders_known_labels() {
+        for language in [Language::Italian, Language::English] {
+            assert_eq!(
+                language.activity("private diagnostic"),
+                language.activity("Unknown")
+            );
+            assert_ne!(language.activity("Succeeded"), language.activity("Unknown"));
+            assert!(!language.live().unknown.contains('0'));
+        }
+    }
+}

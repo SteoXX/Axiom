@@ -24,7 +24,7 @@ async fn load(id: ProjectId) -> Result<Snapshot, Error> {
     let db = journal().await?;
     Ok(Snapshot {
         history: db.history(id).await?,
-        durations: crate::projection::durations(id).await?,
+        durations: db.durations(id).await?,
         disputes: db
             .disputed_reviews(Some(id))
             .await
@@ -138,11 +138,14 @@ fn Overview(
         .iter()
         .filter(|e| matches!(e.status, Status::Active | Status::Waiting))
         .collect();
-    let delivered: Vec<_> = data
+    let recent: Vec<_> = data
         .history
         .entries
         .iter()
-        .filter_map(|e| e.evidence.as_ref()?.draft.as_ref().map(|url| (e, url)))
+        .filter(|e| {
+            matches!(e.status, Status::Finished | Status::Failed)
+                || e.evidence.as_ref().is_some_and(|ev| ev.draft.is_some())
+        })
         .take(5)
         .collect();
     let pending = data.decisions.len()
@@ -246,13 +249,22 @@ fn Overview(
                         }}
                     }
                 }
-                if !delivered.is_empty() {
+                if !recent.is_empty() {
                     h2 { "{copy.recent}" }
-                    for (entry, url) in delivered {
-                        div { class: "delivery-line",
-                            strong { "{entry.request.brief.as_deref().unwrap_or_default()}" }
-                            code { "{url}" }
-                        }
+                    for entry in recent {
+                        {{
+                            let id = entry.run;
+                            rsx!{
+                                button {class:"delivery-line", key:"{id}", onclick: move |_| {
+                                    focus.write().run=Some(id);
+                                    navigate.call(WorkspaceView::Changes);
+                                },
+                                    strong { "{entry.request.brief.as_deref().unwrap_or(language.workflow(entry.request.workflow))}" }
+                                    span { class:"run-status status-{entry.status:?}", "{language.run_status(entry.status)}" }
+                                    if let Some(url)=entry.evidence.as_ref().and_then(|e|e.draft.as_ref()) {code { "{url}" }}
+                                }
+                            }
+                        }}
                     }
                 }
             }
