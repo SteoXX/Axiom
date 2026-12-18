@@ -170,7 +170,8 @@ async fn reviewer_budget_counts_a_lost_receipt_across_repair_and_catalog_reset()
     let mut definition = AgentRole::CodeReviewer.definition();
     definition.instructions = "Check boundary cases".into();
     definition.budget = 1;
-    let (db, run, _) = ready_with_reviewer(dir.path(), Some(definition)).await;
+    let (db, run, _) =
+        ready_with(dir.path(), VERSION, Overrides::default(), Some(definition)).await;
     let mut reviewer = Reviewer::reporting(VERSION);
     reviewer.lost = true;
     assert_eq!(

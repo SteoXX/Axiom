@@ -79,6 +79,32 @@ async fn record_stop(
     Ok(())
 }
 
+/// Record an existing stop without re-evaluating the current ceiling or
+/// granting work. The caller checks prior_stop in the same write transaction.
+pub(super) async fn promote_stop(
+    db: &mut SqliteConnection,
+    run: RunId,
+    problems: BTreeSet<ProblemId>,
+    maximum: u16,
+    used: u16,
+) -> Result<(), Error> {
+    let id = OperationId::new();
+    record_stop(
+        db,
+        id.to_string(),
+        &Exhaustion {
+            id,
+            run,
+            limit: Limit::Attempts,
+            maximum,
+            used,
+            problems,
+            task: None,
+        },
+    )
+    .await
+}
+
 // These writes are only available inside the reviewer's transaction. The
 // scheduler cannot manufacture verification or individually reset attempts.
 pub(super) async fn reserve_repair(
