@@ -44,6 +44,7 @@ pub(crate) async fn connect(profile: &Path) -> Result<UnixStream, Error> {
 pub(crate) struct Listener {
     socket: UnixListener,
     path: PathBuf,
+    inode: u64,
 }
 
 impl Listener {
@@ -67,7 +68,14 @@ impl Listener {
         let socket = UnixListener::bind(&path).map_err(|_| Error::Unavailable)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
             .map_err(|_| Error::Storage)?;
-        Ok(Self { socket, path })
+        let inode = fs::symlink_metadata(&path)
+            .map_err(|_| Error::Storage)?
+            .ino();
+        Ok(Self {
+            socket,
+            path,
+            inode,
+        })
     }
 
     pub(crate) async fn accept(&mut self) -> Result<UnixStream, Error> {
@@ -78,11 +86,39 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if fs::symlink_metadata(&self.path)
+            .is_ok_and(|meta| meta.file_type().is_socket() && meta.ino() == self.inode)
+        {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
 pub(crate) fn detach(command: &mut Command) {
     // SAFETY: setsid is async-signal-safe and the child has no other hooks.
     unsafe { command.pre_exec(|| setsid().map(|_| ()).map_err(io::Error::from)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn private_socket_and_ownership_safe_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let path = address(profile);
+        let listener = Listener::bind(profile).unwrap();
+        assert_eq!(
+            fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "unowned").unwrap();
+        drop(listener);
+        assert!(matches!(Listener::bind(profile), Err(Error::Unauthorized)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "unowned");
+        fs::remove_file(path).unwrap();
+    }
 }
