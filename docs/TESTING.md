@@ -55,7 +55,7 @@ Report the tested SHA, versions, session and turn counts, reservations without a
 
 ### M11 product trial
 
-M11 started with a separate five-turn limit. The maintainer later authorized exactly two additional Terra High turns against the same ledger, bringing the total to seven. All seven have been used. The [Linux launcher](../scripts/m11/qualify_t3.py) shares the file lock, route checks and reservation code above. M8 and M10 histories are independent. Run `python3 -B scripts/m11/test_qualify_t3.py` offline. The original setup used the [dedicated server](#scheduled-workers), subscription and a protected directory. Never point a live client at an unguarded launcher.
+The M11 trial used nine turns on its own ledger. The original five were followed by two authorized repair and review pairs. The trial is complete and no further starts are authorized. The [Linux launcher](../scripts/m11/qualify_t3.py) shares the file lock, route checks and reservation code above. M8 and M10 histories are independent. Run `python3 -B scripts/m11/test_qualify_t3.py` offline. The original setup used the [dedicated server](#scheduled-workers), subscription and a protected directory. Never point a live client at an unguarded launcher.
 
 ```sh
 export AXIOM_M11_T3="$(command -v t3)"
@@ -65,7 +65,7 @@ for role in plan feature review fix finding; do "$AXIOM_T3_PATH" catalog "$role"
 "$AXIOM_T3_PATH" init  # Once only for M11. Never run again after a restart.
 ```
 
-The original five starts covered planning, two implementations and two independent reviews. A private launcher for this trial verified the original ledger prefix and allowed one scheduled repair and one independent review in that order. It used the shared guard with a cap of seven for those two reservations only. The repository launcher retains its five-turn default. Stop and seek separate authorization before any further start. Follow the [product workflow](WORKFLOWS.md#new-software--m11) and [trial record](m11-product.md). Verify the journal, checkout and original T3 thread on any interruption. Offline examples and qualification profiles must never change user defaults.
+The original five starts covered planning, two implementations and two independent reviews. For each authorized follow-up, a private launcher verified the entire preceding ledger prefix and allowed one scheduled repair followed by one independent review. The shared guard enforced caps of seven and then nine for those reservations only. The repository launcher retains its five-turn default. Stop and seek separate authorization before any further start. Follow the [product workflow](WORKFLOWS.md#new-software--m11) and [trial record](m11-product.md). Verify the journal, checkout and original T3 thread on any interruption. Offline examples and qualification profiles must never change user defaults.
 
 ## Native CI
 
