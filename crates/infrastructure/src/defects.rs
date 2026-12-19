@@ -9,6 +9,7 @@ use axiom_engine::{
     catalog::Repository,
     clarification::ProjectId,
     defects::{Error, Observation, Outcome, Probe, Receipt, Report, Source},
+    feature::{self, Run},
     ids::{DefectId, OperationId, RunId},
     implementation::TestCommand,
     parallel::{Pin, Resources},
@@ -42,30 +43,53 @@ async fn permitted(db: &mut SqliteConnection, probe: &Probe) -> Result<(), Error
     Ok(())
 }
 
-async fn execute(root: &Path, pin: &Pin, command: &TestCommand) -> Result<Receipt, Error> {
+async fn prepare_run(profile: &Path, pin: &Pin) -> Result<Run, Error> {
+    let root = crate::worktree_root(profile)
+        .await
+        .map_err(|_| Error::Unavailable)?;
     let repository = pin.path().map_err(|_| Error::Denied)?;
-    let (source, root) = git::checkout_paths(repository, root)
+    let (source, root) = git::checkout_paths(repository, &root)
         .await
         .map_err(|_| Error::Denied)?;
     if source != repository || root.starts_with(repository) {
         return Err(Error::Denied);
     }
     let mut run = pin
-        .writer(&root, pin.base.clone())
+        .writer(&root.join(OperationId::new().to_string()), pin.base.clone())
         .map_err(|_| Error::Invalid)?;
     // Clone the registered branch directly, without a worker branch or a remote.
     run.branch.clone_from(&pin.repository.registration.base);
-    let resources = Resources::for_run(&run, None);
-    prepare_output(&resources)
+    Ok(run)
+}
+
+// Create a fresh parent exclusively, so even a partial clone is ours to reap.
+// Check paths recovered from storage are display-only and never deleted here.
+async fn execute(
+    run: &Run,
+    resources: &Resources,
+    pin: &Pin,
+    command: &TestCommand,
+) -> Result<Receipt, Error> {
+    let dir = run.path.parent().ok_or(Error::Invalid)?;
+    tokio::fs::create_dir(dir)
         .await
         .map_err(|_| Error::Unavailable)?;
     let result = async {
-        prepare_copy(&run, pin.base.as_str())
+        prepare_output(resources)
             .await
-            .map_err(|_| Error::Stale)?;
-        let evidence = check_command(&run, &pin.base, command, &resources, None)
+            .map_err(|_| Error::Unavailable)?;
+        prepare_copy(run, pin.base.as_str())
             .await
-            .map_err(|_| Error::Uncertain)?;
+            .map_err(|err| match err {
+                feature::Error::Uncertain => Error::Uncertain,
+                _ => Error::Stale,
+            })?;
+        let evidence = check_command(run, &pin.base, command, resources, None)
+            .await
+            .map_err(|err| match err {
+                feature::Error::TestUnavailable => Error::Unavailable,
+                _ => Error::Uncertain,
+            })?;
         Ok(Receipt {
             exit: evidence.exit,
             output: evidence.output,
@@ -74,14 +98,10 @@ async fn execute(root: &Path, pin: &Pin, command: &TestCommand) -> Result<Receip
         })
     }
     .await;
-    // Never delete an unconfirmed child's working directory. Reap only
-    // directories allocated by this invocation, never an existing clone.
-    if result.is_ok() {
-        for dir in [run.check_path(), resources.output] {
-            tokio::fs::remove_dir_all(dir)
-                .await
-                .map_err(|_| Error::Unavailable)?;
-        }
+    if !matches!(result, Err(Error::Uncertain)) {
+        tokio::fs::remove_dir_all(dir)
+            .await
+            .map_err(|_| Error::Uncertain)?;
     }
     result
 }
@@ -100,7 +120,7 @@ impl SqliteJournal {
             failure_line,
         } = &probe.source
             && (!report.valid()
-                || failure_line.trim().is_empty()
+                || (!failure_line.is_empty() && failure_line.trim().is_empty())
                 || failure_line.len() > 4096
                 || failure_line.contains(['\n', '\r', '\0']))
         {
@@ -118,6 +138,8 @@ impl SqliteJournal {
         let mut receipts = vec![];
         let (outcome, report) = loop {
             let attempt = receipts.len() + 1;
+            let run = prepare_run(profile, &pin).await?;
+            let resources = Resources::for_run(&run, None);
             let mut tx = self
                 .pool
                 .begin_with("BEGIN IMMEDIATE")
@@ -131,22 +153,41 @@ impl SqliteJournal {
                     .bind(serde_json::to_string(&probe).map_err(storage)?)
                     .execute(&mut *tx).await.map_err(storage)?;
             }
-            sqlx::query("INSERT INTO functional_checks(operation,attempt) VALUES(?,?)")
+            sqlx::query("INSERT INTO functional_checks(operation,attempt,owner,checkout,output) VALUES(?,?,?,?,?)")
                 .bind(operation.to_string())
                 .bind(attempt as i64)
+                .bind(self.instance.to_string())
+                .bind(run.check_path().to_str().ok_or(Error::Invalid)?)
+                .bind(resources.output.to_str().ok_or(Error::Invalid)?)
                 .execute(&mut *tx)
                 .await
                 .map_err(storage)?;
             tx.commit().await.map_err(storage)?;
-            let root = crate::worktree_root(profile)
-                .await
-                .map_err(|_| Error::Unavailable)?;
-            let receipt = execute(&root, &pin, &command).await?;
-            sqlx::query("UPDATE functional_checks SET receipt=? WHERE operation=? AND attempt=? AND receipt IS NULL")
-                .bind(serde_json::to_string(&receipt).map_err(storage)?)
-                .bind(operation.to_string()).bind(attempt as i64)
-                .execute(&self.pool).await.map_err(storage)?;
-            receipts.push(receipt);
+            let result = execute(&run, &resources, &pin, &command).await;
+            let receipt = result
+                .as_ref()
+                .ok()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(storage)?;
+            // No owner after a normal return. Only uncertain completion still
+            // requires explicit confirmation that the original child exited.
+            let updated = sqlx::query(
+                "UPDATE functional_checks SET receipt=?,closed=?,owner=NULL
+                WHERE operation=? AND attempt=? AND receipt IS NULL AND closed=0 AND owner=?",
+            )
+            .bind(receipt)
+            .bind(!matches!(result, Err(Error::Uncertain)))
+            .bind(operation.to_string())
+            .bind(attempt as i64)
+            .bind(self.instance.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(storage)?;
+            if updated.rows_affected() != 1 {
+                return Err(Error::Stale);
+            }
+            receipts.push(result?);
             if parallel::pin(&probe.repository).await.as_ref() != Ok(&pin) {
                 return Err(Error::Stale);
             }
@@ -165,7 +206,11 @@ impl SqliteJournal {
                 .as_ref()
                 .filter(|r| r.valid())
                 .ok_or(Error::Invalid)?;
-            if receipts.len() != 2 || receipts.iter().any(|r| r.exit != Some(1) || r.changed) {
+            let verified = match &probe.source {
+                Source::Reported { .. } => probe.classify_report(&receipts),
+                Source::Journey => axiom_engine::journeys::classify(&probe, &receipts),
+            };
+            if receipts.len() != 2 || verified != (Outcome::Confirmed, Some(report.clone())) {
                 return Err(Error::Invalid);
             }
             let key = DefectId::new();
@@ -202,6 +247,7 @@ impl SqliteJournal {
         .map_err(storage)?;
         tx.commit().await.map_err(storage)?;
         Ok(Observation {
+            pending: None,
             operation,
             probe,
             base: pin.base,
@@ -213,10 +259,41 @@ impl SqliteJournal {
         })
     }
 
+    /// The user verified process exit. Relinquish this one lost attempt,
+    /// without inventing evidence, deleting directories or launching a retry.
+    pub async fn acknowledge_check(
+        &self,
+        project: ProjectId,
+        operation: OperationId,
+        attempt: u8,
+    ) -> Result<(), Error> {
+        let result = sqlx::query(
+            "UPDATE functional_checks SET closed=1
+            WHERE operation=? AND attempt=? AND receipt IS NULL AND closed=0 AND owner IS NOT ?
+              AND EXISTS(SELECT 1 FROM functional_probes p
+                         WHERE p.operation=functional_checks.operation AND p.project_id=?)",
+        )
+        .bind(operation.to_string())
+        .bind(i64::from(attempt))
+        .bind(self.instance.to_string())
+        .bind(project.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(storage)?;
+        if result.rows_affected() == 1 {
+            Ok(())
+        } else {
+            Err(Error::Stale)
+        }
+    }
+
     /// Retain incomplete observations without conferring a new launch.
     pub async fn observations(&self, project: ProjectId) -> Result<Vec<Observation>, Error> {
         let rows = sqlx::query(
             "SELECT p.operation,p.probe,p.base,r.outcome,r.report,r.defect_id,l.run_id,
+              (SELECT json_object('attempt',attempt,'owner',owner,'checkout',checkout,'output',output)
+                 FROM functional_checks c WHERE c.operation=p.operation AND c.receipt IS NULL AND c.closed=0
+                 ORDER BY attempt DESC LIMIT 1) AS pending,
               (SELECT json_group_array(json(receipt) ORDER BY attempt) FROM functional_checks c
                WHERE c.operation=p.operation AND receipt IS NOT NULL) AS receipts
              FROM functional_probes p LEFT JOIN functional_results r USING(operation)
@@ -241,6 +318,10 @@ impl SqliteJournal {
                         Source::Journey => None,
                     });
                 Ok(Observation {
+                    pending: field("pending")?
+                        .map(|s| serde_json::from_str(&s))
+                        .transpose()
+                        .map_err(storage)?,
                     operation: OperationId::parse(&required("operation")?).map_err(storage)?,
                     probe,
                     base: required("base")?.try_into().map_err(storage)?,

@@ -13,8 +13,15 @@ CREATE TABLE IF NOT EXISTS functional_checks (
     operation TEXT NOT NULL REFERENCES functional_probes(operation),
     attempt INTEGER NOT NULL CHECK(attempt IN (1,2)),
     receipt TEXT,
+    owner TEXT,
+    checkout TEXT,
+    output TEXT,
+    -- No receipt can be synthesized for a launch failure or an abandoned check.
+    closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0,1)),
     PRIMARY KEY (operation,attempt)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS pending_checks ON functional_checks(operation)
+    WHERE receipt IS NULL AND closed=0;
 CREATE TABLE IF NOT EXISTS functional_defects (
     defect_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,

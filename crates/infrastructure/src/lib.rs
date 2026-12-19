@@ -102,6 +102,7 @@ type StartProfile = fn() -> std::pin::Pin<Box<dyn Future<Output = Provider> + Se
 
 #[derive(Clone)]
 pub struct SqliteJournal {
+    instance: axiom_engine::ids::RequestId,
     pool: SqlitePool,
     start_profile: StartProfile,
 }
@@ -109,6 +110,11 @@ pub struct SqliteJournal {
 const SCHEMA_VERSION: i64 = 22;
 
 impl SqliteJournal {
+    /// The profile lock holder and all its journal clones share this identity.
+    pub fn instance(&self) -> axiom_engine::ids::RequestId {
+        self.instance
+    }
+
     /// Read the live worker eligibility and the shared ceiling immediately
     /// before a standalone clarification, implementation or planning intent.
     pub fn with_start_profile(mut self, probe: StartProfile) -> Self {
@@ -301,6 +307,7 @@ impl SqliteJournal {
         }
         tx.commit().await.map_err(|_| Error::Storage)?;
         Ok(Self {
+            instance: axiom_engine::ids::RequestId::new(),
             pool,
             start_profile: || {
                 Box::pin(async {

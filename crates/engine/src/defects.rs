@@ -3,7 +3,7 @@
 use crate::{
     catalog::Repository,
     clarification::ProjectId,
-    ids::{DefectId, OperationId, RunId},
+    ids::{DefectId, OperationId, RequestId, RunId},
     implementation::CommitId,
     inspection::Severity,
 };
@@ -129,7 +129,17 @@ pub enum Outcome {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    pub attempt: u8,
+    pub checkout: Option<std::path::PathBuf>,
+    pub output: Option<std::path::PathBuf>,
+    pub owner: Option<RequestId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
+    #[serde(default)]
+    pub pending: Option<Pending>,
     pub operation: OperationId,
     pub probe: Probe,
     pub base: CommitId,
