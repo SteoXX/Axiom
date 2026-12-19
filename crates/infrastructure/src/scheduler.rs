@@ -655,6 +655,48 @@ impl SqliteJournal {
             .await
     }
 
+    /// Inspection can detach a cancelled batch after all leases settled.
+    /// No relaunch is implied. Never reset a repair or retry budget here.
+    pub async fn release_cancelled_product(
+        &self,
+        product: &axiom_engine::product::Product,
+        expected: &Schedule,
+    ) -> Result<(), axiom_engine::product::Error> {
+        use axiom_engine::{
+            product::{Error, build::Phase},
+            scheduler::State,
+        };
+        let b = product.execution()?;
+        if b.active != Some(expected.run)
+            || b.pending.is_some()
+            || !matches!(b.phase, Phase::Working | Phase::Paused | Phase::Blocked)
+        {
+            return Err(Error::Denied);
+        }
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
+        let schedule = checked_snapshot(&mut tx, expected)
+            .await
+            .map_err(|_| Error::Stale)?;
+        if schedule.state!=State::Cancelled
+            || schedule.tasks.iter().any(|t|!matches!(t.state,TaskState::Cancelled|TaskState::Succeeded) || t.attempts>1)
+            || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM review_events WHERE run_id=?1 UNION ALL SELECT 1 FROM active_leases WHERE run_id=?1 UNION ALL SELECT 1 FROM budget_decisions WHERE run_id=?1)").bind(schedule.run.to_string()).fetch_one(&mut *tx).await.map_err(|_|Error::Storage)? {
+            return Err(Error::Denied);
+        }
+        let next = product.transition(|b| {
+            b.phase = Phase::Paused;
+            b.active = None;
+            b.batch.clear();
+            b.automatic = false;
+            b.fault = None;
+        })?;
+        crate::product::append(&mut tx, &next).await?;
+        tx.commit().await.map_err(|_| Error::Storage)
+    }
+
     /// The caller must have explicitly authorized resumption of the displayed
     /// product. A later pause in Pipeline wins even before the controller wakes.
     pub async fn resume_product(
@@ -667,7 +709,12 @@ impl SqliteJournal {
         if !matches!(
             (build.phase, build.active),
             (Phase::Working, Some(_)) | (Phase::Ready, None)
-        ) {
+        ) && !(build.phase == Phase::Reviewing
+            && expected.is_some_and(|s| {
+                s.state == axiom_engine::scheduler::State::Paused
+                    && s.status() == axiom_engine::history::Status::Finished
+            }))
+        {
             return Err(Error::Denied);
         }
         self.set_product_control(next, expected, Control::Resume)

@@ -222,6 +222,16 @@ fn product_local_concepts_preserve_decisions_and_bind_visual_approval_to_inputs(
     let restored: Product =
         serde_json::from_slice(&serde_json::to_vec(&approved).unwrap()).unwrap();
     assert_eq!(restored.reference(), Some(reference));
+    let exploring = restored
+        .apply(Action::Annotate(1, "Use a wider grid".into()))
+        .unwrap()
+        .apply(Action::Vary(1))
+        .unwrap()
+        .apply(Action::RejectConcept(1, "Too much space".into()))
+        .unwrap();
+    assert_eq!(exploring.reference(), restored.reference());
+    assert_eq!(exploring.status, Status::Approved);
+    assert_eq!(exploring.approved, restored.approved);
     let revised = restored.apply(Action::Choose(1)).unwrap();
     assert_eq!(revised.approved, ["filter".into(), "list".into()].into());
     assert_eq!(revised.status, Status::Proposed);

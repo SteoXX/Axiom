@@ -68,8 +68,22 @@ impl SqliteJournal {
     }
 
     pub async fn save_product(&self, next: &Product) -> Result<(), Error> {
-        let mut db = self.pool.acquire().await.map_err(|_| Error::Storage)?;
-        append(&mut db, next).await
+        use axiom_engine::product::build::Phase;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
+        if next.build.as_deref().is_some_and(|b| {
+            b.fault.is_none() && matches!(b.phase, Phase::Initializing | Phase::Packaging)
+        }) && crate::coordination::paused(&mut tx)
+            .await
+            .map_err(|_| Error::Storage)?
+        {
+            return Err(Error::Denied);
+        }
+        append(&mut tx, next).await?;
+        tx.commit().await.map_err(|_| Error::Storage)
     }
 }
 

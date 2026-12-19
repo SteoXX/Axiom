@@ -161,7 +161,7 @@ pub(super) fn Progress(
                             }
                         }
                     }
-                    if allowed && build.is_none_or(|b|matches!(b.phase,Phase::Ready|Phase::Paused|Phase::Blocked)) {
+                    if allowed && build.is_none_or(|b|b.can_resume()) {
                         if !online && build.is_some() {
                             p {class:"notice","{l.workspace().offline}"}
                         } else {

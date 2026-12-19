@@ -100,7 +100,7 @@ pub(super) async fn dispatch(
         return Ok(());
     }
     let current = if let Action::Resume { automatic } = action {
-        if !matches!(build.phase, Phase::Paused | Phase::Blocked | Phase::Ready) {
+        if !build.can_resume() {
             return Err(Error::Denied);
         }
         verify_base(build).await?;
@@ -113,7 +113,14 @@ pub(super) async fn dispatch(
             b.automatic = automatic;
             *b.settings = fresh;
             b.fault = None;
-            b.phase = if b.active.is_some() {
+            b.phase = if active
+                .as_ref()
+                .is_some_and(|s| s.state == State::Paused && s.status() == Status::Finished)
+            {
+                // A finished schedule is immutable. Explicit consent can
+                // advance this exact paused receipt to independent review.
+                Phase::Reviewing
+            } else if b.active.is_some() {
                 Phase::Working
             } else {
                 Phase::Ready
@@ -281,6 +288,11 @@ async fn inspect(ctx: &Context, p: &Product) -> Result<(), Error> {
             verify_base(b).await?;
             if let Some(run) = b.active {
                 let s = schedule(ctx, run).await?;
+                if s.state == State::Cancelled {
+                    ctx.db.release_cancelled_product(p, &s).await?;
+                    ctx.changed();
+                    return Ok(());
+                }
                 if let Some(r) = ctx.db.review(run).await.map_err(|_| Error::Storage)?
                     && r.pending()
                 {
@@ -340,14 +352,14 @@ async fn follow(ctx: &Context, p: &mut Product, initial: bool) -> Result<(), Err
             Phase::Working => {
                 let run = b.active.ok_or(Error::Stale)?;
                 let s = schedule(ctx, run).await?;
-                if s.status() == Status::Finished {
-                    *p = save(ctx, p.transition(|b| b.phase = Phase::Reviewing)?).await?;
-                } else if s.state == State::Paused {
+                if s.state == State::Paused {
                     // A Pipeline pause supersedes even a very recent Resume.
                     pause(ctx, p).await?;
                     return Ok(());
                 } else if s.status() == Status::Failed || s.state == State::Cancelled {
                     return Err(Error::Denied);
+                } else if s.status() == Status::Finished {
+                    *p = save(ctx, p.transition(|b| b.phase = Phase::Reviewing)?).await?;
                 } else {
                     if !ctx.working() {
                         if !confirmed {
@@ -396,9 +408,8 @@ async fn review_current(ctx: &Context, p: &Product) -> Result<(), Error> {
             Err(Error::Denied)
         };
     }
-    if !b.accepts(&settings(ctx, p.project).await?) {
-        return Err(Error::Denied);
-    }
+    // Review uses this schedule's frozen agents and the current applicable
+    // limits. Next-run overrides have already been consumed at enqueue.
     let s = schedule(ctx, run).await?;
     let request = review::Request {
         run,

@@ -162,3 +162,50 @@ async fn product_unperformed_checkpoint_restores_evidence_inspection() {
     db.save_product(&paused).await.unwrap();
     assert_eq!(db.recovery_evidence().await.unwrap()[0].0, run);
 }
+
+#[tokio::test]
+async fn product_cancel_releases_only_a_settled_run_on_explicit_inspection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (db, p) = product::ready_product(&root).await;
+    let working = db.enqueue_increment(&p, true).await.unwrap();
+    let run = working.execution().unwrap().active.unwrap();
+    let before = db.schedule(run, &provider()).await.unwrap().unwrap();
+    assert_eq!(
+        db.release_cancelled_product(&working, &before).await,
+        Err(ProductError::Denied)
+    );
+    db.control(RequestId::new(), &before, Control::Cancel)
+        .await
+        .unwrap();
+    let cancelled = db.schedule(run, &provider()).await.unwrap().unwrap();
+    db.release_cancelled_product(&working, &cancelled)
+        .await
+        .unwrap();
+    let restored = db.product(p.project).await.unwrap();
+    let build = restored.execution().unwrap();
+    assert!(build.editable());
+    assert_eq!(build.phase, Phase::Paused);
+    assert_eq!(build.base, p.execution().unwrap().base);
+    assert_eq!(restored.next(), p.next());
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(
+        db.schedule(run, &provider()).await.unwrap().unwrap().state,
+        State::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn product_profile_pause_denies_new_filesystem_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (db, p) = product::ready_product(&root).await;
+    db.pause_engine(db.engine_control().await.unwrap().0, true)
+        .await
+        .unwrap();
+    for phase in [Phase::Initializing, Phase::Packaging] {
+        let intent = p.transition(|b| b.phase = phase).unwrap();
+        assert_eq!(db.save_product(&intent).await, Err(ProductError::Denied));
+        assert_eq!(db.product(p.project).await.unwrap(), p);
+    }
+}

@@ -134,7 +134,7 @@ pub(super) fn Compare(l: Language, p: Product, editor: Editor, disabled: bool) -
                 }
                 Reference {l,image:design.image.clone()}
                 if design.accepted.is_some(){
-                    p {class:"notice",{l.translated("Changing a design requires a new selection and roadmap approval.","Una modifica al design richiede una nuova scelta e approvazione del piano.")}}
+                    p {class:"notice",{l.translated("Changing the selected design requires a new selection and roadmap approval.","Una modifica al design scelto richiede una nuova scelta e approvazione del piano.")}}
                 }
                 div {class:if enlarged().is_some(){"concept-grid enlarged"}else{"concept-grid"},
                     for (i,c) in design.concepts.iter().enumerate() {

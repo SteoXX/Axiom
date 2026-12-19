@@ -124,13 +124,18 @@ impl Product {
         Ok(next)
     }
 
-    pub fn apply(&self, action: Action) -> Result<Self, Error> {
+    fn ensure_editable(&self) -> Result<(), Error> {
         if self.build.as_ref().is_some_and(|b| !b.editable()) {
             return Err(Error::Denied);
         }
         if self.planning.is_some() {
             return Err(Error::Uncertain);
         }
+        Ok(())
+    }
+
+    pub fn apply(&self, action: Action) -> Result<Self, Error> {
+        self.ensure_editable()?;
         let mut next = self.revision()?;
         match action {
             Action::Save(brief) => {
@@ -197,12 +202,7 @@ impl Product {
     }
 
     pub fn begin(&self, run: RunId) -> Result<Self, Error> {
-        if self.build.as_ref().is_some_and(|b| !b.editable()) {
-            return Err(Error::Denied);
-        }
-        if self.planning.is_some() {
-            return Err(Error::Uncertain);
-        }
+        self.ensure_editable()?;
         if self.status == Status::Questions {
             return Err(Error::Denied);
         }

@@ -168,17 +168,17 @@ impl Product {
             }
         } else {
             let mut design = self.design.take().ok_or(Error::Denied)?;
-            design.accepted = None;
+            let original = design.accepted;
             match action {
                 Action::Annotate(index, text) => {
                     if !text.is_empty() && !valid_input(&text) {
                         return Err(Error::Invalid);
                     }
-                    design
-                        .concepts
-                        .get_mut(index)
-                        .ok_or(Error::Stale)?
-                        .annotation = text;
+                    let concept = design.concepts.get_mut(index).ok_or(Error::Stale)?;
+                    if original == Some(index) && concept.annotation != text {
+                        design.accepted = None;
+                    }
+                    concept.annotation = text;
                 }
                 Action::RejectConcept(index, reason) => {
                     if !valid_input(&reason) {
@@ -189,6 +189,9 @@ impl Product {
                         .get_mut(index)
                         .ok_or(Error::Stale)?
                         .rejection = reason;
+                    if original == Some(index) {
+                        design.accepted = None;
+                    }
                 }
                 Action::Vary(index) => {
                     let mut variant = design.concepts.get(index).ok_or(Error::Stale)?.clone();
@@ -221,6 +224,12 @@ impl Product {
                     design.accepted = Some(index);
                 }
                 _ => return Err(Error::Denied),
+            }
+            if original.is_some() && design.accepted == original {
+                // Exploring alternatives changes the decision history, not
+                // the approved visual contract used by completed increments.
+                self.design = Some(design);
+                return Ok(());
             }
             design
         };

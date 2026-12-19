@@ -86,6 +86,10 @@ impl Build {
         matches!(self.phase, Phase::Ready | Phase::Working | Phase::Reviewing)
     }
 
+    pub fn can_resume(&self) -> bool {
+        matches!(self.phase, Phase::Ready | Phase::Paused | Phase::Blocked)
+    }
+
     pub fn editable(&self) -> bool {
         self.active.is_none()
             && self.base.is_some()
@@ -118,7 +122,6 @@ impl Build {
         let saved = &self.settings;
         saved.profiles == current.profiles
             && saved.routing == current.routing
-            && saved.revision == current.revision
             && saved.flags == current.flags
             && saved.autonomy == current.autonomy
             && saved.limits == current.limits
