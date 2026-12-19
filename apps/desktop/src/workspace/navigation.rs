@@ -15,6 +15,10 @@ fn item(view: WorkspaceView) -> (&'static str, &'static str) {
             "projects",
             "M2 7V5a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z M2 10h20",
         ),
+        Product => (
+            "product",
+            "M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5",
+        ),
         Request => ("new-request", "M12 3v18 M3 12h18"),
         Review => ("review", "M4 13l5 5L20 6"),
         Pipeline => (
@@ -55,6 +59,7 @@ pub(super) fn Icon(view: WorkspaceView) -> Element {
 
 #[component]
 fn Pending(project: Option<ProjectId>) -> Element {
+    let products = crate::product::use_pending(project);
     let recoveries = crate::recovery::use_items(project);
     let count = use_resource(move || {
         crate::lifecycle::epoch();
@@ -72,11 +77,12 @@ fn Pending(project: Option<ProjectId>) -> Element {
             )
         }
     });
-    let n = count
-        .read()
-        .as_ref()
-        .and_then(|count| *count)
-        .unwrap_or_default()
+    let n = crate::product::pending_count(products)
+        + count
+            .read()
+            .as_ref()
+            .and_then(|count| *count)
+            .unwrap_or_default()
         + recoveries
             .read()
             .as_ref()
@@ -109,7 +115,7 @@ pub(crate) fn Frame(
     let scoped = !matches!(current, Implementation | Clarification | Linked);
     let id = active.map(|p| p.id);
     let groups: [(&str, &[WorkspaceView]); 4] = [
-        (copy.workspace, &[Overview, Projects, Request]),
+        (copy.workspace, &[Overview, Projects, Product, Request]),
         (
             copy.delivery,
             &[Runs, Pipeline, Inbox, Changes, Defects, History, Analytics],
@@ -120,7 +126,7 @@ pub(crate) fn Frame(
     let disabled = |view| {
         let needs_project = matches!(
             view,
-            Agents | Request | Runs | Pipeline | Changes | Defects | History | Analytics
+            Agents | Request | Product | Runs | Pipeline | Changes | Defects | History | Analytics
         );
         locked
             || (needs_project && active.is_none())

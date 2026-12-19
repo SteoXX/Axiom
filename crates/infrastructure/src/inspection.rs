@@ -231,6 +231,16 @@ impl SqliteJournal {
         cli: &impl ReviewThreads,
         consent: Consent,
     ) -> Result<Option<Review>, Error> {
+        self.start_guarded_review(run, cli, None, consent).await
+    }
+
+    pub async fn start_guarded_review(
+        &self,
+        run: RunId,
+        cli: &impl ReviewThreads,
+        product_sequence: Option<i64>,
+        consent: Consent,
+    ) -> Result<Option<Review>, Error> {
         let previous = self.review(run).await?;
         if previous.as_ref().is_some_and(Review::pending) {
             return Err(Error::Busy);
@@ -256,6 +266,7 @@ impl SqliteJournal {
         if !missing.is_empty() {
             let mut tx = self.review_tx(run, revision).await?;
             journal::guard(&mut tx, &candidate).await?;
+            journal::product_grant(&mut tx, &candidate, product_sequence).await?;
             journal::check_limits(&mut tx, run, consent.limits).await?;
             repair::verify(&mut tx, run, candidate.sequence, consent.request, &missing).await?;
             tx.commit().await.map_err(storage)?;
@@ -315,6 +326,7 @@ impl SqliteJournal {
         }
         let mut tx = self.review_tx(run, revision).await?;
         journal::check_limits(&mut tx, run, consent.limits).await?;
+        journal::product_grant(&mut tx, &job.packet.candidate, product_sequence).await?;
         let current = journal::guard(&mut tx, &job.packet.candidate).await?;
         if current.t3_project != job.project
             || current.agent(axiom_engine::profiles::Slot::Reviewer)? != job.agent.as_deref()

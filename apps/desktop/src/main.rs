@@ -16,6 +16,7 @@ mod messages;
 mod pipeline;
 mod plan_graph;
 mod planning;
+mod product;
 mod projection;
 mod recovery;
 mod reported;

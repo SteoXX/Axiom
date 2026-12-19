@@ -64,6 +64,12 @@ pub(super) fn Dashboard(
                         snapshot.restart();
                     }, "{copy.refresh}" }
                     if !project.archived {
+                        if current == WorkspaceView::Overview {
+                            button { onclick: move |_| navigate.call(WorkspaceView::Product),
+                                Icon { view: WorkspaceView::Product }
+                                "{language.view(WorkspaceView::Product)}"
+                            }
+                        }
                         button { class: "primary", onclick: move |_| navigate.call(WorkspaceView::Request),
                             Icon { view: WorkspaceView::Request }
                             "{language.view(WorkspaceView::Request)}"

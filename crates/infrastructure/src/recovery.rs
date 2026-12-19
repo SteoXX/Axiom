@@ -256,12 +256,16 @@ impl SqliteJournal {
 
     /// Succeeded inputs can become stale while the engine is stopped.
     pub async fn recovery_evidence(&self) -> Result<Vec<(RunId, OperationId)>, Error> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT s.run_id, json_extract(task.value,'$.operation')
+        let rows: Vec<(String, String)> = sqlx::query_as(concat!(
+            "WITH deliveries AS (",
+            include_str!("product_deliveries.sql"),
+            ")
+             SELECT s.run_id, json_extract(task.value,'$.operation')
              FROM current_schedules s, json_each(s.state,'$.tasks') task
              WHERE json_extract(task.value,'$.state')='Succeeded'
-             ORDER BY s.run_id",
-        )
+               AND NOT EXISTS(SELECT 1 FROM deliveries WHERE run_id=s.run_id)
+             ORDER BY s.run_id"
+        ))
         .fetch_all(&self.pool)
         .await
         .map_err(storage)?;

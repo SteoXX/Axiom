@@ -2,6 +2,8 @@
 mod consent;
 mod failure;
 mod pinned;
+mod product;
+mod product_pause;
 mod publication;
 mod reported;
 use super::*;

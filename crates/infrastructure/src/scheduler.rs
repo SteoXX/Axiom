@@ -350,6 +350,24 @@ pub(super) async fn allows_start(
     Ok(!queue.iter().any(|row| row.displaced_by_start(owner)))
 }
 
+pub(super) async fn enqueue_pinned(
+    db: &mut SqliteConnection,
+    request: RequestId,
+    schedule: &Schedule,
+    pins: Option<Pins>,
+) -> Result<(), Error> {
+    append(db, schedule, request, Event::Enqueue).await?;
+    if let Some(pins) = pins {
+        sqlx::query("INSERT INTO schedule_pins(run_id, state) VALUES (?, ?)")
+            .bind(schedule.run.to_string())
+            .bind(history::encode(&pins).map_err(storage)?)
+            .execute(db)
+            .await
+            .map_err(storage)?;
+    }
+    Ok(())
+}
+
 async fn check_enqueue(db: &mut SqliteConnection, expected: &Generation) -> Result<(), Error> {
     let saved: Option<String> = sqlx::query_scalar(
         "SELECT state FROM planning WHERE run_id=? ORDER BY sequence DESC LIMIT 1",
@@ -497,15 +515,7 @@ impl SqliteJournal {
                 return Err(Error::Stale);
             }
         }
-        append(&mut tx, &schedule, request, Event::Enqueue).await?;
-        if let Some(pins) = pins {
-            sqlx::query("INSERT INTO schedule_pins(run_id, state) VALUES (?, ?)")
-                .bind(schedule.run.to_string())
-                .bind(history::encode(&pins).map_err(storage)?)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-        }
+        enqueue_pinned(&mut tx, request, &schedule, pins).await?;
         tx.commit().await.map_err(storage)?;
         Ok(schedule)
     }
@@ -624,6 +634,162 @@ impl SqliteJournal {
         }
         tx.commit().await.map_err(storage)?;
         Ok(None)
+    }
+
+    /// Revoke the controller grant and stop new assignments atomically.
+    /// A concurrent grant or observation makes the displayed schedule stale.
+    pub async fn pause_product(
+        &self,
+        product: &axiom_engine::product::Product,
+        expected: Option<&Schedule>,
+    ) -> Result<(), axiom_engine::product::Error> {
+        use axiom_engine::product::{Error, build::Phase};
+        if !product.execution()?.can_pause() {
+            return Err(Error::Denied);
+        }
+        let next = product.transition(|b| {
+            b.phase = Phase::Paused;
+            b.automatic = false;
+        })?;
+        self.set_product_control(&next, expected, Control::Pause)
+            .await
+    }
+
+    /// Inspection can detach a cancelled batch after all leases settled.
+    /// No relaunch is implied. Never reset a repair or retry budget here.
+    pub async fn release_cancelled_product(
+        &self,
+        product: &axiom_engine::product::Product,
+        expected: &Schedule,
+    ) -> Result<(), axiom_engine::product::Error> {
+        use axiom_engine::{
+            product::{Error, build::Phase},
+            scheduler::State,
+        };
+        let b = product.execution()?;
+        if b.active != Some(expected.run)
+            || b.pending.is_some()
+            || !matches!(b.phase, Phase::Working | Phase::Paused | Phase::Blocked)
+        {
+            return Err(Error::Denied);
+        }
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
+        let mut schedule = checked_snapshot(&mut tx, expected)
+            .await
+            .map_err(|_| Error::Stale)?;
+        if schedule.state != State::Cancelled
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM review_events WHERE run_id=?1
+                    UNION ALL SELECT 1 FROM active_leases WHERE run_id=?1
+                    UNION ALL SELECT 1 FROM budget_decisions WHERE run_id=?1)",
+            )
+            .bind(schedule.run.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| Error::Storage)?
+        {
+            return Err(Error::Denied);
+        }
+        // Only a completely unstarted batch can be detached. Preserve every
+        // earlier success, failure and retry counter on the original schedule.
+        let started = schedule
+            .tasks
+            .iter()
+            .any(|t| t.attempts != 0 || t.operation.is_some() || t.state != TaskState::Cancelled);
+        if started {
+            schedule
+                .hold_cancelled_product()
+                .map_err(|_| Error::Denied)?;
+            append(
+                &mut tx,
+                &schedule,
+                RequestId::new(),
+                Event::Control(Control::Pause),
+            )
+            .await
+            .map_err(|_| Error::Storage)?;
+        }
+        let next = product.transition(|b| {
+            b.phase = Phase::Paused;
+            if !started {
+                b.active = None;
+                b.batch.clear();
+            }
+            b.automatic = false;
+            b.fault = None;
+        })?;
+        crate::product::append(&mut tx, &next).await?;
+        tx.commit().await.map_err(|_| Error::Storage)
+    }
+
+    /// The caller must have explicitly authorized resumption of the displayed
+    /// product. A later pause in Pipeline wins even before the controller wakes.
+    pub async fn resume_product(
+        &self,
+        next: &axiom_engine::product::Product,
+        expected: Option<&Schedule>,
+    ) -> Result<(), axiom_engine::product::Error> {
+        use axiom_engine::product::{Error, build::Phase};
+        let build = next.execution()?;
+        if !matches!(
+            (build.phase, build.active),
+            (Phase::Working, Some(_)) | (Phase::Ready, None)
+        ) && !(build.phase == Phase::Reviewing
+            && expected.is_some_and(Schedule::finished_while_paused))
+        {
+            return Err(Error::Denied);
+        }
+        self.set_product_control(next, expected, Control::Resume)
+            .await
+    }
+
+    async fn set_product_control(
+        &self,
+        next: &axiom_engine::product::Product,
+        expected: Option<&Schedule>,
+        control: Control,
+    ) -> Result<(), axiom_engine::product::Error> {
+        use axiom_engine::{history::Status, product::Error, scheduler::State};
+        if next.execution()?.active != expected.map(|s| s.run) {
+            return Err(Error::Denied);
+        }
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
+        if control == Control::Resume
+            && crate::coordination::paused(&mut tx)
+                .await
+                .map_err(|_| Error::Storage)?
+        {
+            return Err(Error::Denied);
+        }
+        crate::product::append(&mut tx, next).await?;
+        if let Some(expected) = expected {
+            let mut s = checked_snapshot(&mut tx, expected)
+                .await
+                .map_err(|_| Error::Stale)?;
+            if matches!(
+                (&control, s.state),
+                (Control::Pause, State::Running) | (Control::Resume, State::Paused)
+            ) && s.status() != Status::Finished
+            {
+                let budget = history::capacity(&mut tx, s.run)
+                    .await
+                    .map_err(|_| Error::Storage)?;
+                s.control(control.clone(), budget)
+                    .map_err(|_| Error::Denied)?;
+                append(&mut tx, &s, RequestId::new(), Event::Control(control))
+                    .await
+                    .map_err(|_| Error::Storage)?;
+            }
+        }
+        tx.commit().await.map_err(|_| Error::Storage)
     }
 
     pub async fn control(
@@ -769,6 +935,20 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
+        // A sealed local delivery has deliberately advanced the source ref.
+        // Its evidence is historical and cannot be requeued as a failed task.
+        if sqlx::query_scalar::<_, bool>(concat!(
+            "WITH deliveries AS (",
+            include_str!("product_deliveries.sql"),
+            ") SELECT EXISTS(SELECT 1 FROM deliveries WHERE run_id=?)"
+        ))
+        .bind(run.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?
+        {
+            return Err(Error::Stale);
+        }
         let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Stale)?;
         let request = RequestId::new();
         schedule.invalidate_worker(operation)?;

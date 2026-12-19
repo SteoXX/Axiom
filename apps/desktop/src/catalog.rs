@@ -372,6 +372,11 @@ pub(crate) fn Projects(
                                 button { disabled: busy, onclick: move |_| state.write().select(Some(id)),
                                     {copy.details}
                                 }
+                                if !project.archived {
+                                    button { id: "project-product", disabled: busy, onclick: move |_| reopen.call(WorkspaceView::Product),
+                                        {language.view(WorkspaceView::Product)}
+                                    }
+                                }
                                 button { id: "project-history", disabled: busy, onclick: move |_| state.write().page = Some(Page::History),
                                     {language.history().history}
                                 }

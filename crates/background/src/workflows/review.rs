@@ -116,7 +116,20 @@ impl Request {
     }
 }
 
-pub(super) async fn run(ctx: &Context, mut request: Request, action: Action) -> Result<(), Error> {
+pub(super) async fn run(ctx: &Context, request: Request, action: Action) -> Result<(), Error> {
+    dispatch(ctx, request, action, None).await
+}
+
+pub(super) async fn product(ctx: &Context, request: Request, sequence: i64) -> Result<(), Error> {
+    dispatch(ctx, request, Action::Only, Some(sequence)).await
+}
+
+async fn dispatch(
+    ctx: &Context,
+    mut request: Request,
+    action: Action,
+    product_sequence: Option<i64>,
+) -> Result<(), Error> {
     let Request { run, limits, .. } = request;
     let _permit = ctx.runs.claim(run)?;
     let cli = super::provider().await?;
@@ -174,9 +187,10 @@ pub(super) async fn run(ctx: &Context, mut request: Request, action: Action) -> 
                 return Err(Error::Stale);
             }
             if let Some(review) = db
-                .start_review_at(
+                .start_guarded_review(
                     run,
                     &cli,
+                    product_sequence,
                     Consent {
                         request: RequestId::new(),
                         sequence: request.sequence,

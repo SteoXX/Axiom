@@ -1,6 +1,8 @@
 //! Commands that used to own operations in a window. Only observations and
 //! typed, local replies cross this boundary. The original journals still own
 //! intent, expected revisions, authorization, leases and effect receipts.
+mod build;
+mod product;
 pub mod review;
 mod standalone;
 use crate::{Context, recovery};
@@ -59,6 +61,8 @@ impl Drop for Permit {
 
 #[derive(Serialize, Deserialize)]
 pub enum Command {
+    Build(ProjectId, i64, Box<axiom_engine::product::build::Action>),
+    Product(ProjectId, i64, Box<axiom_engine::product::Action>),
     Discover,
     Links,
     Eligibility,
@@ -125,6 +129,7 @@ type Clarification = Option<(clarification::Run, Option<String>)>;
 
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    Product(Result<(), axiom_engine::product::Error>),
     Discovery(Result<(Discovery, bool), DiscoveryError>),
     Links(Result<Inventory, LinkError>),
     Eligibility(Result<scheduler::Provider, scheduler::Error>),
@@ -157,6 +162,16 @@ impl Command {
     }
 
     pub fn requires_admission(&self) -> bool {
+        if let Self::Build(_, _, action) = self {
+            use axiom_engine::product::build::Action;
+            return matches!(
+                action.as_ref(),
+                Action::Start { .. } | Action::Resume { .. }
+            );
+        }
+        if let Self::Product(_, _, action) = self {
+            return matches!(action.as_ref(), axiom_engine::product::Action::Generate(_));
+        }
         matches!(
             self,
             Self::Clarify(_, Clarify::Start(..) | Clarify::Answer(..))
@@ -192,6 +207,12 @@ async fn provider() -> Result<LocalCli, clarification::Error> {
 pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Reply {
     let db = &ctx.db;
     match command {
+        Command::Build(project, sequence, action) => {
+            Reply::Product(build::dispatch(ctx, project, sequence, *action).await)
+        }
+        Command::Product(project, sequence, action) => {
+            Reply::Product(product::dispatch(ctx, project, sequence, *action).await)
+        }
         Command::Discover => Reply::Discovery(
             T3.local()
                 .await

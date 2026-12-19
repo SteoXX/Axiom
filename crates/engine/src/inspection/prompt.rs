@@ -61,7 +61,16 @@ impl Job {
             "{}\n{guidance}{INSTRUCTIONS}{groups}\nPacket:\n{data}",
             self.title()
         );
-        if value.len() > 16 * 1024 {
+        let limit = if c
+            .plan
+            .impacts
+            .contains(&planning::review::Impact::NewProduct)
+        {
+            MAX_PRODUCT_REVIEW
+        } else {
+            16 * 1024
+        };
+        if value.len() > limit {
             return Err(Error::InvalidInput);
         }
         Ok(value)

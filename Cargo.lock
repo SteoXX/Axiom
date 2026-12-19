@@ -208,6 +208,8 @@ dependencies = [
 name = "axiom-engine"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "image",
  "petgraph",
  "serde",
  "serde_json",

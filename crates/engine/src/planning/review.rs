@@ -1,5 +1,6 @@
 //! Desktop planning binds operator choices to catalog registrations and frozen
 //! policy. Nothing in this module issues a worker or verification command.
+mod increment;
 mod reported;
 use super::*;
 use crate::{
@@ -411,5 +412,72 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
         next.binding = None;
         next.state = State::Launching;
         self.launch(next).await
+    }
+}
+
+impl<J: Journal, P: PlanningThreads> Planner<J, P> {
+    /// A product has no checkout and grants no scopes. Keep the ordinary
+    /// planner's one-turn reservation, profile snapshot and recovery path.
+    pub async fn product(
+        &self,
+        draft: &crate::product::Product,
+        t3_project: ProjectId,
+        model: Model,
+        settings: EffectiveSettings,
+    ) -> Result<Generation, Error> {
+        use crate::product::Field;
+        let run = draft.planning.ok_or(Error::Stale)?;
+        let mut criteria = vec![format!("Visual interface = {}", draft.brief.visual)];
+        for field in Field::ALL {
+            let value = draft.brief.get(field);
+            if field != Field::Idea && !value.is_empty() {
+                criteria.push(format!("{field:?} = {value}"));
+            }
+        }
+        for (question, answer) in &draft.answers {
+            criteria.push(format!("Decision [{question}] = {answer}"));
+        }
+        if !draft.rejection.is_empty() {
+            criteria.push(format!("Requested revision = {}", draft.rejection));
+        }
+        if let Some(proposal) = &draft.proposal {
+            for increment in &proposal.increments {
+                criteria.push(format!(
+                    "Previously proposed {} = {}",
+                    increment.id, increment.objective
+                ));
+            }
+        }
+        let brief = draft.brief.get(Field::Idea).to_owned();
+        if !valid_input(&brief) || self.journal.generation(run).await?.is_some() {
+            return Err(Error::Stale);
+        }
+        self.launch(Generation {
+            id: PlanId::new(),
+            revision: Revision::FIRST,
+            sequence: 1,
+            input: Input {
+                project: draft.project,
+                request: RequestId::new(),
+                run,
+                brief,
+                criteria,
+                repositories: vec![],
+                single_task: false,
+            },
+            t3_project,
+            model,
+            protocol: Protocol::Product,
+            workspace: Some(Box::new(Workspace {
+                registrations: vec![],
+                settings,
+                declared: BTreeSet::from([Impact::NewProduct]),
+                answers: vec![],
+                plan: None,
+            })),
+            binding: None,
+            state: State::Launching,
+        })
+        .await
     }
 }

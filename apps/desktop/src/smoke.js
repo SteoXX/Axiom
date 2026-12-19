@@ -121,6 +121,89 @@ for (const language of [nextLanguage, initialLanguage]) {
     }
 }
 (await waitFor("#catalog-save:enabled")).click();
+// Save an idea before registering a repository. A language switch and loss
+// of focus preserve the text. An offline planning grant stays unavailable.
+dioxus.send("new software");
+(await waitFor("#project-product:enabled")).click();
+const idea = await waitFor("#product-idea:enabled");
+idea.focus();
+idea.value = "Città · Map accessible public spaces";
+idea.dispatchEvent(new Event("input", { bubbles: true }));
+await waitFor("#save-brief:enabled");
+idea.blur();
+for (const language of [nextLanguage, initialLanguage]) {
+    languageButton.click();
+    await verifyMetadata(language);
+    if ((await waitFor("#product-idea:enabled")).value !== idea.value ||
+        (await waitFor("#save-brief:enabled")).textContent.trim() !==
+            (language === "it" ? "Salva requisiti" : "Save brief") ||
+        !shell.querySelector("#generate-product:disabled")) {
+        throw new Error("Offline product draft or locale lost");
+    }
+}
+(await waitFor("#product-visual:enabled")).click();
+// Exercise a change and a save in the same event batch.
+(await waitFor("#save-brief:enabled")).click();
+await until(() => shell.querySelector(".product-state")?.textContent.includes("v1"),
+    () => "Brief was not recorded offline");
+(await waitFor("#projects:enabled")).click();
+await waitFor("#project-product:enabled");
+(await waitFor("#product:enabled")).click();
+if ((await waitFor("#product-idea:enabled")).value !== idea.value) {
+    throw new Error("Saved brief was not restored");
+}
+// A manually written roadmap and a visual decision require no agent turn.
+// Keep the command inert. This probe grants no build or repository access.
+dioxus.send("design");
+(await waitFor("[data-product-page=Roadmap]:enabled")).click();
+(await waitFor("#manual-roadmap:enabled")).click();
+await waitFor("#save-roadmap:disabled");
+const planFields = shell.querySelectorAll(".product-grid > :first-child textarea");
+const planValues = [idea.value, "Offline", "Static site", "Portable", "Server", "No sync",
+    "Local data", "Cloud", "Open entry", "Entry is readable", "Missing data", "Open index.html", "",
+    "map", "M1", "Show accessible parks", "Read a park entry", "A park is visible", "", ".", "test"];
+if (planFields.length !== planValues.length) throw new Error("Missing roadmap fields");
+planFields.forEach((field, i) => {
+    field.value = planValues[i];
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+(await waitFor("#save-roadmap:enabled")).click();
+await waitFor("#approve-roadmap:disabled");
+await waitFor("#inbox .badge");
+(await waitFor("#inbox:enabled")).click();
+(await waitFor(".inbox .product-decision .explore-design:enabled")).click();
+for (const name of ["workspace", "board", "focus"]) {
+    if (!(await waitFor(".concept.mock-" + name)).textContent.includes("Show accessible parks")) {
+        throw new Error("Concept is missing the product journey");
+    }
+}
+(await waitFor(".concept-card .enlarge:enabled")).click();
+(await waitFor(".enlarged .enlarge:enabled")).click();
+await waitFor(".concept-card:nth-child(3)");
+await enter(".concept-card textarea", "Keep keyboard navigation");
+(await waitFor(".concept-card .annotate:enabled")).click();
+await waitFor('.inbox .product-decision[data-revision="4"]');
+(await waitFor(".concept-card .vary:enabled")).click();
+(await waitFor(".concept-card:nth-child(4) .choose:enabled")).click();
+await until(() => !shell.querySelector(".inbox .product-decision") && shell.querySelector(".inbox-heading h1")?.textContent.endsWith("· 0"),
+    () => "Chosen visual decision is still pending");
+(await waitFor("#product:enabled")).click();
+await waitFor(".product-side .concept");
+(await waitFor("#approve-roadmap:enabled")).click();
+await until(() => shell.querySelector(".product-state")?.textContent.includes("v7"),
+    () => "Could not approve the visual roadmap");
+await enter("#product-folder", repositoryPath);
+await waitFor("#build-product:disabled");
+if (!shell.querySelector("#product-authorize:disabled") || !shell.querySelector(".product-side .concept")) {
+    throw new Error("Offline build must preserve design and withhold execution");
+}
+(await waitFor("[data-product-page=History]:enabled")).click();
+const revisions = await waitFor(".product-stack select");
+revisions.value = "1";
+revisions.dispatchEvent(new Event("change", {bubbles:true}));
+await until(() => shell.querySelector(".product-comparison h2")?.textContent.startsWith("v1 ·"),
+    () => "Selected historical brief was not restored");
+(await waitFor("#projects:enabled")).click();
 (await waitFor("#project-history:enabled")).click();
 const statusFilter = await waitFor("#history-status:enabled");
 statusFilter.value = "1";
@@ -416,7 +499,9 @@ await waitFor(`[data-draft="${projectId(4)}"]`);
 await enterDraft("#request-brief", "Draft 4");
 await enterDraft("#request-criteria", "Criteria 4");
 await enterDraft("#request-conventions", "Conventions 4");
-(await waitFor(".request-repo input")).click();
+// Wait for the settings-backed scope editor before toggling its repository.
+await waitFor("#planning-model:enabled");
+(await waitFor(".request-repo input:enabled")).click();
 // The offline launch controls are disabled before and after selection.
 // The grant appears only once the project has processed the change.
 await waitFor(".request-scope .plan-grant");

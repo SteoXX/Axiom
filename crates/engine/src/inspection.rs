@@ -16,6 +16,10 @@ use crate::{
     scheduler::Provider,
 };
 pub use assess::decide_finding;
+
+/// A product increment can replace a complete small application in one diff.
+/// Keep both sides of that diff and every check in the independent review.
+pub const MAX_PRODUCT_REVIEW: usize = 32 * 1024;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

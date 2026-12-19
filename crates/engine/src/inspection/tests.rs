@@ -381,6 +381,31 @@ fn bounded_prompt_only_exposes_review_context() {
         .next()
         .unwrap()
         .diff = "x".repeat(16 * 1024);
+    job.packet.candidate.plan.impacts.clear();
+    assert_eq!(job.prompt(), Err(Error::InvalidInput));
+    job.packet
+        .candidate
+        .plan
+        .impacts
+        .insert(planning::review::Impact::NewProduct);
+    let remaining = MAX_PRODUCT_REVIEW - job.prompt().unwrap().len();
+    job.packet
+        .candidate
+        .changes
+        .values_mut()
+        .next()
+        .unwrap()
+        .diff
+        .push_str(&"x".repeat(remaining));
+    assert_eq!(job.prompt().unwrap().len(), MAX_PRODUCT_REVIEW);
+    job.packet
+        .candidate
+        .changes
+        .values_mut()
+        .next()
+        .unwrap()
+        .diff
+        .push('x');
     assert_eq!(job.prompt(), Err(Error::InvalidInput));
 }
 

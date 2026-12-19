@@ -13,6 +13,7 @@ struct Snapshot {
 }
 
 struct WorkRevisions {
+    product: Option<(clarification::ProjectId, i64)>,
     clarification: i64,
     feature: i64,
     planning: i64,
@@ -99,6 +100,7 @@ impl SqliteJournal {
             Ok::<_, Error>(Snapshot {
                 catalog,
                 revisions: WorkRevisions {
+                    product: None,
                     scheduling,
                     reviews,
                     checks,
@@ -176,12 +178,32 @@ impl SqliteJournal {
         Ok(self.snapshot().await?.catalog)
     }
 
-    pub async fn change_catalog(
+    pub async fn change_catalog(&self, expected: i64, change: Change) -> Result<Catalog, Error> {
+        self.change_catalog_at(expected, change, None).await
+    }
+
+    pub async fn register_product(
+        &self,
+        expected: i64,
+        change: Change,
+        product: &axiom_engine::product::Product,
+    ) -> Result<Catalog, Error> {
+        if !matches!(&change, Change::Attach(id,_) | Change::Update(id,_,_) if *id==product.project)
+        {
+            return Err(Error::Reference);
+        }
+        self.change_catalog_at(expected, change, Some((product.project, product.sequence)))
+            .await
+    }
+
+    async fn change_catalog_at(
         &self,
         expected: i64,
         mut change: Change,
+        product: Option<(clarification::ProjectId, i64)>,
     ) -> Result<Catalog, Error> {
-        let snapshot = self.snapshot().await?;
+        let mut snapshot = self.snapshot().await?;
+        snapshot.revisions.product = product;
         if expected != snapshot.catalog.revision {
             return Err(Error::Stale);
         }
@@ -237,7 +259,8 @@ impl SqliteJournal {
              AND ?5 = (SELECT coalesce(max(rowid), 0) FROM planning)
              AND ?6 = (SELECT coalesce(max(id), 0) FROM schedules)
              AND ?7 = (SELECT coalesce(max(id),0)+(SELECT coalesce(max(id),0) FROM publication_events) FROM review_events)
-             AND ?8 = (SELECT coalesce(max(rowid),0) FROM functional_checks)",
+             AND ?8 = (SELECT coalesce(max(rowid),0) FROM functional_checks)
+             AND (?9 IS NULL OR ?10 = (SELECT max(sequence) FROM products WHERE project_id=?9))",
         )
         .bind(expected)
         .bind(state)
@@ -247,6 +270,8 @@ impl SqliteJournal {
         .bind(revisions.scheduling)
         .bind(revisions.reviews)
         .bind(revisions.checks)
+        .bind(revisions.product.map(|(id,_)|id.to_string()))
+        .bind(revisions.product.map(|(_,sequence)|sequence))
         .execute(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
@@ -506,6 +531,7 @@ mod tests {
                 db.append_catalog(
                     0,
                     WorkRevisions {
+                        product: None,
                         clarification,
                         feature,
                         planning: 0,

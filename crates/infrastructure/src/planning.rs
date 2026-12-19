@@ -84,7 +84,11 @@ pub(super) async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) ->
     .map_err(|_| Error::Storage)?;
     let repos: Vec<_> =
         serde_json::from_str(&registered.ok_or(Error::Stale)?).map_err(|_| Error::Storage)?;
-    if !w.matches(&repos) {
+    let product = next.protocol == axiom_engine::planning::Protocol::Product
+        && w.registrations.is_empty()
+        && next.input.repositories.is_empty()
+        && w.plan.is_none();
+    if !product && !w.matches(&repos) {
         return Err(Error::Stale);
     }
     let frozen: String = sqlx::query_scalar("SELECT settings FROM runs WHERE run_id=?")
@@ -254,6 +258,7 @@ impl SqliteJournal {
                     }
                     State::Review
                     | State::Running
+                    | State::Product(_)
                     | State::NonExecutable { .. }
                     | State::NeedsInput { .. }
                     | State::Options(_)

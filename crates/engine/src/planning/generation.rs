@@ -27,6 +27,7 @@ pub struct Binding {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
+    Product(Box<crate::product::Suggestion>),
     Review,
     Options(Question),
     TaskQuestion {
@@ -75,6 +76,7 @@ pub enum Protocol {
     V1,
     V2,
     V3,
+    Product,
 }
 
 /// The plan identity also correlates its one generation operation. Journal
@@ -164,7 +166,7 @@ impl Generation {
 
     /// Correlation marker for the active turn. Reviewed edits have no turn.
     pub fn thread_title(&self) -> String {
-        if self.protocol == Protocol::V3 {
+        if matches!(self.protocol, Protocol::V3 | Protocol::Product) {
             format!("Axiom plan {} v{}", self.id, self.revision.0)
         } else {
             format!("Axiom plan {}", self.id)
@@ -173,6 +175,7 @@ impl Generation {
 }
 
 pub enum Response {
+    Product(Box<crate::product::Suggestion>),
     Running,
     NativePending,
     Interrupted,
@@ -386,6 +389,13 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
             Response::Failed => State::Failed,
             Response::Interrupted => State::Interrupted,
             Response::Malformed => State::Malformed,
+            Response::Product(suggestion)
+                if generation.protocol == Protocol::Product && suggestion.validate().is_ok() =>
+            {
+                State::Product(suggestion)
+            }
+            Response::Product(_) => State::Malformed,
+            Response::Proposed(_) if generation.protocol == Protocol::Product => State::Malformed,
             Response::Proposed(proposal) => match proposal.validate(&generation.input) {
                 Err(e) => State::Invalid(e),
                 Ok(()) => match proposal {

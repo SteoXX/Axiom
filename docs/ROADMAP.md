@@ -131,7 +131,7 @@ Reports and offline discovery share an [evidence contract](adr/023-functional.md
 
 ### [M11 · New software from a brief](https://github.com/SteoXX/Axiom/milestone/12)
 
-Plan, design, implement and package a new application in accepted increments.
+Plan, design, implement and package a new application in accepted increments. See the [desktop workflow](WORKFLOWS.md#new-software--m11) and [qualification record](m11-product.md).
 
 | Issue | Deliverable | Depends on |
 | --- | --- | --- |
