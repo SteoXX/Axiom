@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Field notes · Expenses</title>
+<style>
+  body { max-width: 56rem; margin: 3rem auto; padding: 1rem; font: 1rem system-ui; color: #203348 }
+  table { width: 100%; text-align: left; border-collapse: collapse }
+  th, td { padding: .8rem; border-bottom: 1px solid #ccd6e0 }
+  td:last-child, th:last-child { text-align: right }
+  #total { font-size: 1.4rem; color: #116557 }
+</style>
+<main>
+<h1>Expenses</h1>
+<p>Total in cents <output id="total"></output></p>
+<table>
+<thead><tr><th>Date</th><th>Category</th><th>Note</th><th>Cents</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</main>
+<script src="app.js"></script>
+</html>
