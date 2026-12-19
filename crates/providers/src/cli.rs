@@ -418,31 +418,36 @@ mod tests {
         );
     }
 
+    fn python_launcher(dir: &Path, script: &str) -> PathBuf {
+        fs::write(dir.join("probe.py"), script).unwrap();
+        let cli = dir.join(if cfg!(windows) { "t3.cmd" } else { "t3" });
+        #[cfg(windows)]
+        fs::write(&cli, "@echo off\r\npython probe.py %*\r\n").unwrap();
+        // Another concurrent fork can briefly inherit a writer to a newly
+        // created executable. Execute a stable fixture instead (ETXTBSY).
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe.sh"),
+            &cli,
+        )
+        .unwrap();
+        cli
+    }
+
     #[tokio::test]
     async fn cancelling_a_launcher_stops_its_sleeping_child() {
         let root = tempfile::tempdir().unwrap();
-        let cli = root
-            .path()
-            .join(if cfg!(windows) { "t3.cmd" } else { "t3" });
-        // Use the Python runtime required by native smoke checks. Keep the
-        // launcher alive to ensure cancellation must also reach a grandchild.
-        let script =
-            "import time; open('started','w').close(); time.sleep(1); open('leaked','w').close()";
-        #[cfg(windows)]
-        fs::write(&cli, format!("@echo off\r\npython -c \"{script}\"\r\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::write(
-                &cli,
-                format!("#!/bin/sh\npython3 -c \"{script}\"\nexit $?\n"),
-            )
-            .unwrap();
-            fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        let cli = python_launcher(
+            root.path(),
+            "import time; open('started','w').close(); time.sleep(1); open('leaked','w').close()",
+        );
         let task = tokio::spawn(async move { cli.run(&["--version"]).await });
         timeout(Duration::from_secs(10), async {
             while !root.path().join("started").exists() {
+                assert!(
+                    !task.is_finished(),
+                    "launcher exited before the child signalled readiness"
+                );
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -472,19 +477,10 @@ mod tests {
     #[tokio::test]
     async fn private_input_is_bounded_and_only_written_to_stdin() {
         let root = tempfile::tempdir().unwrap();
-        let cli = root
-            .path()
-            .join(if cfg!(windows) { "t3.cmd" } else { "t3" });
-        let script =
-            "import sys; assert sys.argv[1:] == ['-']; print(sys.stdin.buffer.read().hex())";
-        #[cfg(windows)]
-        fs::write(&cli, format!("@echo off\r\npython -c \"{script}\" %*\r\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::write(&cli, format!("#!/bin/sh\npython3 -c \"{script}\" \"$@\"\n")).unwrap();
-            fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        let cli = python_launcher(
+            root.path(),
+            "import sys; assert sys.argv[1:] == ['-']; print(sys.stdin.buffer.read().hex())",
+        );
         let reply = execute(&cli, &["-"], Some(Input::Standard("è\n!"))).await;
         assert!(matches!(reply,Ok(Reply::Success(text)) if text.trim()=="c3a80a21"));
         assert!(matches!(

@@ -24,6 +24,10 @@ A launch that is provably unsent releases its slot and permits a fresh explicit 
 
 A shared budget key may have several distinct blocking citations. The reviewer must repeat each surviving reproduction and account for each fixed one with distinct repair lines separated by newlines in the resolution. Identical citations count once. Older grouped receipts conservatively treat every cited line as blocking. Removing one addition cannot resolve another. An entire file restored to its base requires a matching check on the current vector.
 
+If a single changed line fixes one reproduction and still contains another on the same key, count it only as a repeat. Require the previous single citation to have left the patch and verify the replacement against both patches. Preserve the higher severity and the attempts already charged. A shared citation cannot resolve multiple blockers.
+
+An explicit inspection can recover this partial result from an older failed review with one prior blocker. Recheck the original binding, immutable prompt, route, independence, schedule and candidate. Only the same confirmed blocker with the overlapping citation can be recovered. A clean answer cannot replace a failure. Keep the original event and routing outcome. Inspection never dispatches a turn or starts a repair.
+
 Keep informational cosmetic suggestions separate from confirmed findings, disputes and other advice on the same budget key. A stopped optional fix remains stopped across reviews and restarts. Store its attempt ceiling in the optional `optional_limits` map in the review event. Older snapshots deserialize with an empty map. If the key later becomes a confirmed blocker, use its saved ceiling or, for older snapshots, the number already spent. Group newly promoted problems by original ceiling and usage in the review transaction. Keep pending or answered decisions intact. This grants no new attempt. The additive payload needs no table migration.
 
 ## Consequences

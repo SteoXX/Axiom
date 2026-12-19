@@ -24,6 +24,7 @@ struct Reviewer {
     reused: bool,
     extra: bool,
     contested_extra: bool,
+    partial_repair: bool,
     notes: Vec<Severity>,
     style_note: bool,
     path: &'static str,
@@ -42,6 +43,7 @@ impl Reviewer {
             reused: false,
             extra: false,
             contested_extra: false,
+            partial_repair: false,
             notes: vec![],
             style_note: false,
             path: CONTRACT,
@@ -122,6 +124,16 @@ impl ReviewThreads for Reviewer {
                     "+filter-v1 fixed"
                 }
                 .into(),
+            });
+        }
+        if self.partial_repair {
+            report.findings.push(Item {
+                description: "The same defect also affects a second view".into(),
+                ..defect.clone()
+            });
+            report.resolutions.push(Resolution {
+                key: job.packet.prior[0].key.clone(),
+                evidence: defect.evidence.clone(),
             });
         }
         for &severity in &self.notes {
@@ -775,4 +787,71 @@ async fn timeline_and_analytics_end_at_the_latest_completed_review() {
     let report = db.analytics(project).await.unwrap();
     assert_eq!(report.runs[0].elapsed_secs, Some(86400));
     assert_eq!(db.durations(project).await.unwrap().get(&run), Some(&86400));
+}
+
+#[tokio::test]
+async fn inspecting_a_failed_repair_review_can_only_restore_the_same_blocker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run, _) =
+        ready_with(dir.path(), "filter-v1\nspacing", Overrides::default(), None).await;
+    let mut first = Reviewer::reporting(VERSION);
+    first.notes.push(Severity::Low);
+    db.start_review(run, &first).await.unwrap();
+    let initial = db.inspect_review(run, &first).await.unwrap();
+    assert_eq!(initial.findings.len(), 2);
+    let key = initial
+        .findings
+        .iter()
+        .find(|f| f.blocking())
+        .unwrap()
+        .key
+        .clone();
+    db.repair_review(run, initial.revision).await.unwrap();
+    let fixed = writer(dir.path(), &db, "filter-v1 fixed\nspacing", true).await;
+    let spent = db.repair_budget(run).await.unwrap();
+    assert_eq!(spent.attempts[&key], 1);
+
+    // Recreate a terminal receipt from a version that rejected the report.
+    let mut reviewer = Reviewer::reporting("invalid citation");
+    db.start_review(run, &reviewer).await.unwrap();
+    let failed = db.inspect_review(run, &reviewer).await.unwrap();
+    assert_eq!(failed.stage, Stage::Failed);
+    assert!(!failed.pending() && failed.can_inspect());
+    db.close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert!(db.start_review(run, &reviewer).await.is_err());
+    // Neither an invalid response nor a clean answer on reinspection
+    // can overwrite the failure, grant delivery or reset the budget.
+    for value in ["invalid citation", "clean", "filter-v1 fixed"] {
+        reviewer.value = value;
+        assert_eq!(
+            db.inspect_review(run, &reviewer).await,
+            Err(feature::Error::InvalidCandidate)
+        );
+        assert_eq!(db.review(run).await.unwrap(), Some(failed.clone()));
+    }
+    reviewer.partial_repair = true;
+    reviewer.notes.push(Severity::Low);
+    reviewer.reused = true;
+    assert_eq!(
+        db.inspect_review(run, &reviewer).await,
+        Err(feature::Error::Uncertain)
+    );
+    reviewer.reused = false;
+    let reviewed = db.inspect_review(run, &reviewer).await.unwrap();
+    assert_eq!(reviewed.stage, Stage::Reviewed);
+    assert_eq!(reviewed.binding, failed.binding);
+    assert_eq!(reviewed.job, failed.job);
+    assert_eq!(reviewed.findings.len(), 2);
+    let blocker = reviewed.findings.iter().find(|f| f.blocking()).unwrap();
+    assert_eq!(blocker.sha.to_string(), candidate(&fixed));
+    assert_eq!(blocker.key, key);
+    assert_eq!(blocker.evidence.lines().count(), 2);
+    assert_eq!(blocker.blocking_evidence.len(), 1);
+    assert!(reviewed.repairable() && !reviewed.clear());
+    assert!(!reviewed.can_inspect());
+    assert!(db.inspect_review(run, &reviewer).await.is_err());
+    assert_eq!(db.repair_budget(run).await.unwrap(), spent);
+    assert_eq!(reviewer.starts.get(), 1);
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
 }

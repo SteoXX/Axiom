@@ -116,6 +116,16 @@ impl Review {
         matches!(self.stage, Stage::Launching | Stage::Running)
     }
 
+    /// Older versions rejected a partial repair when one replacement
+    /// line was cited both ways. Only an explicit inspection may recover it.
+    pub fn can_inspect(&self) -> bool {
+        self.pending()
+            || (self.stage == Stage::Failed
+                && self.binding.is_some()
+                && self.report.is_none()
+                && self.job.packet.has_one_prior_blocker())
+    }
+
     pub fn candidate(&self) -> &Candidate {
         &self.job.packet.candidate
     }
@@ -428,7 +438,7 @@ impl SqliteJournal {
         let mut review = self
             .review(run)
             .await?
-            .filter(|r| r.pending() && r.revision == revision)
+            .filter(|r| r.can_inspect() && r.revision == revision)
             .ok_or(Error::Stale)?;
         let route = cli.review_route(&review.job);
         if review.requested_route.is_some_and(|r| Some(r) != route)
@@ -444,6 +454,10 @@ impl SqliteJournal {
         {
             return Err(Error::Uncertain);
         }
+        let recovering = review.stage == Stage::Failed;
+        if recovering && !matches!(result, ReviewResult::Completed(_)) {
+            return Err(Error::InvalidCandidate);
+        }
         if result == ReviewResult::Running
             && review.binding.is_some()
             && review.observed_route == route
@@ -457,11 +471,23 @@ impl SqliteJournal {
             ReviewResult::Failed => review.stage = Stage::Failed,
             ReviewResult::Completed(report) => {
                 let assessed = review.job.packet.assess(report.clone());
+                // Never promote a previously failed review to a clean
+                // result or infer a new charge from another observation.
+                if recovering
+                    && !assessed
+                        .as_ref()
+                        .is_ok_and(|f| review.job.packet.recovers_blocker(&report, f))
+                {
+                    return Err(Error::InvalidCandidate);
+                }
                 let fresh = self.matches_candidate(review.candidate()).await;
                 let mut tx = self.review_tx(run, review.revision).await?;
                 if !fresh || journal::guard(&mut tx, review.candidate()).await.is_err() {
                     review.stage = Stage::Stale;
                 } else if !journal::independent(&mut tx, &review).await? {
+                    if recovering {
+                        return Err(Error::InvalidCandidate);
+                    }
                     review.stage = Stage::Failed;
                 } else if let Ok(findings) = assessed {
                     review.report = Some(report);

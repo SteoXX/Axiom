@@ -259,6 +259,15 @@ impl Finding {
         // different line cannot silently replace it and later be deleted
         // as proof that the original blocker was fixed.
         let repeated = repeat.map(Self::blocking_citations).unwrap_or_default();
+        // A single replacement line can fix one reproduction and still
+        // contain another. Count it only as a repeat. The original must
+        // have left the patch and resolve() still checks the new citation.
+        if prior.len() == 1
+            && repeated.len() == 1
+            && repairs.is_some_and(|line| repeated.contains(line))
+        {
+            return !prior.iter().any(|line| current.cites(&self.path, line));
+        }
         let mut pending: BTreeSet<_> = prior.difference(&repeated).collect();
         let mut fresh = BTreeSet::new();
         for line in repairs.into_iter().flat_map(|s| s.split('\n')) {
@@ -383,7 +392,34 @@ impl Finding {
     }
 }
 
+fn single_blocker(findings: &[Finding]) -> Option<&Finding> {
+    let mut blockers = findings.iter().filter(|f| f.blocking());
+    let first = blockers.next()?;
+    blockers.next().is_none().then_some(first)
+}
+
 impl Packet {
+    pub fn has_one_prior_blocker(&self) -> bool {
+        single_blocker(&self.prior).is_some()
+    }
+
+    /// The only legacy failure recoverable by explicit inspection is a
+    /// confirmed partial repair. Notes and repeated wording of the same
+    /// citation do not change the number of blocking problems.
+    pub fn recovers_blocker(&self, report: &Report, findings: &[Finding]) -> bool {
+        let (Some(prior), Some(next), [resolution]) = (
+            single_blocker(&self.prior),
+            single_blocker(findings),
+            report.resolutions.as_slice(),
+        ) else {
+            return false;
+        };
+        next.key == prior.key
+            && next.key == resolution.key
+            && next.disposition == Disposition::Confirmed
+            && next.blocking_citations() == BTreeSet::from([resolution.evidence.clone()])
+    }
+
     pub fn assess(&self, report: Report) -> Result<Vec<Finding>, Error> {
         self.candidate.validate()?;
         let unmet = self.candidate.decisions(&report)?;

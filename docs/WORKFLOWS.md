@@ -41,6 +41,8 @@ Use **Pipeline** to inspect tasks, review findings, checks and agent activity. *
 
 After a restart, inspect the saved operation first. Compare the original checkout and receipts. Check the original thread on quota, disconnect or an uncertain launch. Resume the displayed revision once resolved. A partial setup can be released without removing any files. Choose a new empty directory and grant setup again. Resolve failed checks or blocking findings in the existing Pipeline within its repair budget before resuming the product. External changes or a mismatched review block delivery. Preserve the user’s changes and reconcile against the recorded commit. Never reset a checkout as a recovery shortcut.
 
+When a single changed line fixes one case and still breaks another, Pipeline keeps the problem open and retains the attempt count. For a failed follow-up review with one previous blocker, open **Pipeline → Changes & delivery** and choose **Check original review**. Axiom can recover that overlapping citation as a confirmed blocker. Inspection alone cannot approve delivery or start another repair.
+
 **Package ready** means the ZIP matches the local reviewed Git revision. Open its path and read the launch instructions. Verify the primary journey in an isolated environment before calling the product qualified. See the [M11 exercise](m11-product.md) for what was actually tested.
 
 ## Common output
