@@ -41,6 +41,7 @@ pub(crate) struct Session {
     pub draft: Signal<RequestDraft>,
     pub viewport: Signal<crate::plan_graph::Viewport>,
     pub planning: Signal<bool>,
+    pub analysis: Signal<crate::defects::Analysis>,
     pub focus: Signal<Focus>,
 }
 
@@ -65,6 +66,7 @@ impl Sessions {
             draft: Signal::new(RequestDraft::default()),
             viewport: Signal::new(crate::plan_graph::Viewport::default()),
             planning: Signal::new(false),
+            analysis: Signal::new(crate::defects::Analysis::Idle),
             focus: Signal::new(Focus::default()),
         };
         sessions.push(SavedSession {
@@ -179,6 +181,11 @@ pub(crate) fn ProjectScreen(
     let mut focus = session.focus;
     use WorkspaceView::*;
     match current {
+        Defects => rsx! {
+            crate::defects::Defects { project, language, analysis: session.analysis,
+                open: move |run| { focus.write().run = Some(run); navigate.call(Review); }
+            }
+        },
         Analytics => {
             rsx! { crate::analytics::Analytics { project:project.id, name:project.name, archived:project.archived, language, focus, navigate } }
         }

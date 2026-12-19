@@ -3,6 +3,7 @@ mod analytics;
 mod candidate;
 pub mod catalog;
 mod coordination;
+mod defects;
 mod delivery;
 pub use delivery::Github;
 mod git;
@@ -17,6 +18,7 @@ mod quality;
 mod reader;
 pub mod recovery;
 mod repair;
+mod reported;
 mod routing;
 mod scheduler;
 mod settings;
@@ -100,13 +102,19 @@ type StartProfile = fn() -> std::pin::Pin<Box<dyn Future<Output = Provider> + Se
 
 #[derive(Clone)]
 pub struct SqliteJournal {
+    instance: axiom_engine::ids::RequestId,
     pool: SqlitePool,
     start_profile: StartProfile,
 }
 
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 impl SqliteJournal {
+    /// The profile lock holder and all its journal clones share this identity.
+    pub fn instance(&self) -> axiom_engine::ids::RequestId {
+        self.instance
+    }
+
     /// Read the live worker eligibility and the shared ceiling immediately
     /// before a standalone clarification, implementation or planning intent.
     pub fn with_start_profile(mut self, probe: StartProfile) -> Self {
@@ -291,8 +299,15 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
+        if version < 22 {
+            sqlx::raw_sql(include_str!("../migrations/0022_defects.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
         tx.commit().await.map_err(|_| Error::Storage)?;
         Ok(Self {
+            instance: axiom_engine::ids::RequestId::new(),
             pool,
             start_profile: || {
                 Box::pin(async {

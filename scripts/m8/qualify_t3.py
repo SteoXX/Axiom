@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux-only AXIOM_T3_PATH for the authorized M8 test. Never a production route."""
+"""Shared Linux T3 qualification checks. M8 stays on its original ledger."""
 import fcntl
 import hashlib
 import json
@@ -14,13 +14,13 @@ PLANNING = ("gpt-6.2-sol", "medium")
 WORK = ("gpt-6.1-terra", "high")
 ROUTES = {"plan": PLANNING, "feature": WORK, "review": WORK, "fix": WORK}
 LIMIT = 5
-HEADER = "axiom-m8-v1\n"
+
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 
 
 def require(ok):
     if not ok:
-        sys.exit("M8 qualification refused. Check route, worker profile and turn ledger.")
+        sys.exit("T3 qualification refused. Check route, worker profile and turn ledger.")
 
 
 def route(title):
@@ -29,8 +29,9 @@ def route(title):
     return match[1]
 
 
-def ledger(path, *, init=False, title=None):
+def ledger(path, milestone, *, init=False, title=None):
     """Append and sync intent before exec. A lost receipt never refunds a turn."""
+    header = f"axiom-{milestone.lower()}-v1\n"
     require(path.is_absolute() and not path.parent.stat().st_mode & 0o077
             and path.parent.stat().st_uid == os.getuid())
     flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW
@@ -39,14 +40,14 @@ def ledger(path, *, init=False, title=None):
     with os.fdopen(os.open(path, flags, 0o600), "r+", encoding="ascii") as file:
         meta = os.fstat(file.fileno())
         require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid()
-                and not meta.st_mode & 0o077)
+                and not meta.st_mode & 0o077 and meta.st_nlink == 1)
         fcntl.flock(file, fcntl.LOCK_EX)
         if init:
-            file.write(HEADER)
+            file.write(header)
         else:
             require(title is not None)
             data = file.read(1025)
-            require(len(data) <= 1024 and data.startswith(HEADER) and data.endswith("\n"))
+            require(len(data) <= 1024 and data.startswith(header) and data.endswith("\n"))
             seen = set()
             for index, row in enumerate(data.splitlines()[1:], 1):
                 number, role, model, effort, key = row.split(" ")
@@ -161,16 +162,22 @@ def show(t3, args):
     sys.stdout.buffer.write(data)
 
 
-def main(args):
+def main(args, *, milestone="M8", launcher=__file__):
+    require(milestone in ("M8", "M10"))
     os.environ.pop("OPENAI_API_KEY", None)
+    os.environ.pop("CODEX_API_KEY", None)
+    if milestone == "M10":
+        require(not os.environ.get("OPENAI_BASE_URL"))
+        if args == ["catalog", "finding"]:
+            return supported(*WORK)
     if len(args) == 2 and args[0] == "catalog":
         return supported(*ROUTES[args[1]])
-    path = Path(os.environ["AXIOM_M8_LEDGER"])
+    path = Path(os.environ[f"AXIOM_{milestone}_LEDGER"])
     if args == ["init"]:
-        ledger(path, init=True)
+        ledger(path, milestone, init=True)
         return
-    t3 = Path(os.environ["AXIOM_M8_T3"])
-    require(t3.is_absolute() and t3.is_file() and not t3.samefile(__file__))
+    t3 = Path(os.environ[f"AXIOM_{milestone}_T3"])
+    require(t3.is_absolute() and t3.is_file() and not t3.samefile(__file__) and not t3.samefile(launcher))
     match args:
         case ["thread", "start", project, "-", "--provider", "codex", "--model", model, \
               "--option", option, "--title", title, "--json"]:
@@ -179,7 +186,7 @@ def main(args):
                     and model == expected and option == f"reasoningEffort={effort}")
             supported(model, effort)
             worker(t3)
-            ledger(path, title=title)
+            ledger(path, milestone, title=title)
         case ["thread", "show", thread, "--messages", "100", "--json"] | ["thread", "show", thread, "--json"]:
             require(re.fullmatch(rf"(mcp:)?{UUID}", thread))
             return show(t3, args)

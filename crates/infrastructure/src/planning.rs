@@ -99,6 +99,37 @@ pub(super) async fn guard(db: &mut sqlx::SqliteConnection, next: &Generation) ->
     Ok(())
 }
 
+pub(super) async fn persist(
+    db: &mut sqlx::SqliteConnection,
+    next: &Generation,
+) -> Result<(), Error> {
+    let result = sqlx::query(
+            "INSERT INTO planning (run_id, sequence, plan_id, state, project_id)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE ?2 = 1 + (SELECT coalesce(max(sequence), 0) FROM planning WHERE run_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM schedules WHERE run_id = ?1)
+             AND (?2 = 1 OR EXISTS (
+                 SELECT 1 FROM planning WHERE run_id = ?1 AND sequence = ?2 - 1 AND plan_id = ?3 AND project_id = ?5
+             ))",
+        )
+        .bind(next.input.run.to_string())
+        .bind(next.sequence)
+        .bind(next.id.to_string())
+        .bind(serde_json::to_string(next).map_err(|_| Error::Storage)?)
+        .bind(next.input.project.to_string())
+        .execute(&mut *db)
+        .await
+        .map_err(|_| Error::Storage)?;
+    if result.rows_affected() != 1 {
+        return Err(Error::Stale);
+    }
+    crate::history::record(db, axiom_engine::history::Event::planning(next), None)
+        .await
+        .map_err(|_| Error::Storage)?;
+    guard(db, next).await?;
+    Ok(())
+}
+
 impl Journal for SqliteJournal {
     async fn record_inspection(&self, run: &Generation, confirmed: bool) -> Result<(), Error> {
         crate::history::inspection(
@@ -142,30 +173,10 @@ impl Journal for SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
-        let result = sqlx::query(
-            "INSERT INTO planning (run_id, sequence, plan_id, state, project_id)
-             SELECT ?1, ?2, ?3, ?4, ?5
-             WHERE ?2 = 1 + (SELECT coalesce(max(sequence), 0) FROM planning WHERE run_id = ?1)
-             AND NOT EXISTS (SELECT 1 FROM schedules WHERE run_id = ?1)
-             AND (?2 = 1 OR EXISTS (
-                 SELECT 1 FROM planning WHERE run_id = ?1 AND sequence = ?2 - 1 AND plan_id = ?3 AND project_id = ?5
-             ))",
-        )
-        .bind(next.input.run.to_string())
-        .bind(next.sequence)
-        .bind(next.id.to_string())
-        .bind(serde_json::to_string(next).map_err(|_| Error::Storage)?)
-        .bind(next.input.project.to_string())
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| Error::Storage)?;
-        if result.rows_affected() != 1 {
+        if next.sequence == 1 && next.plan().is_some_and(|p| p.repair.is_some()) {
             return Err(Error::Stale);
         }
-        crate::history::record(&mut tx, axiom_engine::history::Event::planning(next), None)
-            .await
-            .map_err(|_| Error::Storage)?;
-        guard(&mut tx, next).await?;
+        persist(&mut tx, next).await?;
         if next.state == State::Launching
             && let Some(pin) = next.agent(axiom_engine::profiles::Slot::Planner)?
         {

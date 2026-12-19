@@ -624,9 +624,35 @@ await until(() => shell.querySelector("#analytics-measured")?.textContent === "4
     shell.querySelector('[data-time-revision="1"]'), () => "Active seconds were not saved");
 (await waitFor("#analytics-export:enabled")).click();
 await waitFor("#analytics-receipt");
-languageButton.click();
-await verifyMetadata(initialLanguage);
-return `${width}x${height}, Axiom, T3 setup, agent profiles, routing and analytics, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
+dioxus.send("defects");
+(await waitFor("#defects:enabled")).click();
+await waitFor("#journey-unavailable");
+const historical = await waitFor(".defect-record > summary");
+historical.focus();
+if (document.activeElement !== historical) throw new Error("Observation is not focusable");
+historical.click();
+for (const language of [nextLanguage, initialLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const title = language === "it" ? "Difetti" : "Defects";
+    const missing = language === "it" ? "Nessun risultato registrato" : "No check result recorded";
+    if (shell.querySelector(".defects h1")?.textContent !== title ||
+        !historical.textContent.includes("cart-check") ||
+        !shell.querySelector(".defect-record[open] .notice")?.textContent.includes(missing) ||
+        shell.querySelector("#journey-run") || shell.querySelector(".defect-record .bug-report") ||
+        !shell.querySelector(".defect-record .release-check:disabled") ||
+        !shell.querySelector(".defect-evidence")?.textContent.includes("48000000-0000-4000-8000-000000000001")) {
+        throw new Error("Linked project lost the offline observation or enabled local actions");
+    }
+}
+const confirmedStop = await waitFor(".defect-recovery input:enabled");
+confirmedStop.click();
+(await waitFor(".defect-record .release-check:enabled")).click();
+await until(() => !shell.querySelector(".defect-record .release-check")
+    && shell.querySelector('.defect-record [data-state="Inconclusive"]')
+    && !shell.querySelector(".defect-attempt,.defect-record .bug-report"),
+    () => "Acknowledging a lost check replayed it or exposed a repair");
+return `${width}x${height}, Axiom, T3 setup, agent profiles, recovery, routing and analytics, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
 
 } catch (error) {
     return "SMOKE_ERROR " + error.message;

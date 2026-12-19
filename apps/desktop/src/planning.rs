@@ -162,7 +162,7 @@ fn Permissions(
     }
 }
 
-fn repository_label(repo: &axiom_engine::catalog::Repository) -> String {
+pub(crate) fn repository_label(repo: &axiom_engine::catalog::Repository) -> String {
     let id = repo.id.to_string();
     let name = match &repo.registration.target {
         Target::Local(p) => p.file_name().unwrap_or_default().to_string_lossy(),
@@ -481,7 +481,8 @@ fn Content(
     });
     let run = g.input.run;
     let revision = g.revision.0;
-    let plan = g.plan();
+    let display = crate::reported::localized_plan(&g, language);
+    let plan = display.as_ref().or_else(|| g.plan());
     let editing = use_signal(|| false);
     let mut legacy_selected = use_signal(|| None);
     let selected = focus
@@ -501,7 +502,11 @@ fn Content(
         div {class:"plan-overview",
             div {
                 strong {"{g.input.brief}"}
-                p {"{language.inbox().plan} v{revision} · T3 Code · Codex · {language.model(g.model)}"}
+                if plan.is_some_and(|p| p.repair.is_some()) {
+                    p {{language.translated("Fixed repair plan · No planning turn", "Piano di correzione fisso · Nessun turno di pianificazione")}}
+                } else {
+                    p {"{language.inbox().plan} v{revision} · T3 Code · Codex · {language.model(g.model)}"}
+                }
                 if let Some(w)=&g.workspace {
                     small {"{l.policy} · {language.autonomy(w.settings.autonomy.value)} · {language.history().policy} {w.settings.revision}"}
                     if w.settings.flags.get(&Flag::ConfirmEveryPlan).is_some_and(|f| f.value) { small {" · {language.flag(Flag::ConfirmEveryPlan)}"} }

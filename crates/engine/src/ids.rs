@@ -62,6 +62,7 @@ identity!(RunId);
 identity!(PlanId);
 identity!(OperationId);
 identity!(ProfileId);
+identity!(DefectId);
 
 #[cfg(test)]
 mod tests {

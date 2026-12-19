@@ -110,7 +110,7 @@ Manage built-in and custom agents. Choose eligible models using capabilities, bu
 
 ### [M9 · Direct local harnesses](https://github.com/SteoXX/Axiom/milestone/10)
 
-Run Codex, Claude Code and Google Antigravity locally without T3. Keep all remote execution exclusive to T3.
+**On hold since 2026-12-19.** Keep these issues and adapter interfaces for a future decision. [ADR 023](adr/023-functional.md) requires T3 Code for all provider access and AI execution. M10 proceeds independently. Deterministic local checks remain available offline.
 
 | Issue | Deliverable | Depends on |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ Run Codex, Claude Code and Google Antigravity locally without T3. Keep all remot
 
 ### [M10 · Functional bugs and regressions](https://github.com/SteoXX/Axiom/milestone/11)
 
-Reproduce reported bugs, discover functional regressions and verify optional repairs.
+Reproduce reports and discover regressions in parallel on a shared [evidence contract](adr/023-functional.md). Integrate both workflows before promoting eligible defects into bounded repairs.
 
 | Issue | Deliverable | Depends on |
 | --- | --- | --- |

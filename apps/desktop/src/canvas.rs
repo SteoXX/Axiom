@@ -68,6 +68,7 @@ pub(crate) enum WorkspaceView {
     Overview,
     Agents,
     Analytics,
+    Defects,
     Request,
     Runs,
     Pipeline,
@@ -316,6 +317,7 @@ pub fn Canvas(
         WorkspaceView::Overview
         | WorkspaceView::Agents
         | WorkspaceView::Analytics
+        | WorkspaceView::Defects
         | WorkspaceView::Request
         | WorkspaceView::Runs
         | WorkspaceView::Pipeline

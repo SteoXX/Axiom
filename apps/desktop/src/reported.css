@@ -1,0 +1,8 @@
+.bug-report { min-width:0; margin:.6rem 0; }
+.bug-report > summary { color:var(--accent); cursor:pointer; padding:.45rem 0; }
+.bug-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); gap:.85rem 1rem; border:0; min-width:0; padding:.55rem 0; margin:0; }
+.bug-fields .bug-wide { grid-column:1/-1; }
+.bug-fields label { display:grid; gap:.3rem; align-content:start; min-width:0; font-size:.92rem; }
+.bug-fields input, .bug-fields textarea, .bug-fields select { box-sizing:border-box; width:100%; min-width:0; border-radius:.4rem; border:1px solid #474b53; color:inherit; background:#101113; padding:.55rem .65rem; font:inherit; }
+.bug-fields small { line-height:1.55; }
+.bug-fields button { justify-self:start; }

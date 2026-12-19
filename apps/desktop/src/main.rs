@@ -5,6 +5,7 @@ mod agents;
 mod analytics;
 mod canvas;
 mod catalog;
+mod defects;
 mod discovery;
 mod history;
 mod implementation;
@@ -17,6 +18,7 @@ mod plan_graph;
 mod planning;
 mod projection;
 mod recovery;
+mod reported;
 mod workspace;
 
 use std::env::{self, consts};

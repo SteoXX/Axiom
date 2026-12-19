@@ -443,6 +443,28 @@ impl SqliteJournal {
             .await
             .map_err(storage)?;
         check_enqueue(&mut tx, expected).await?;
+        if let Some(operation) = expected.plan().and_then(|p| p.repair) {
+            let Some(pins) = &pins else {
+                return Err(Error::Unapproved);
+            };
+            let (repo, base): (String, String) = sqlx::query_as(
+                "SELECT p.repository_id, p.base FROM functional_probes p
+                 JOIN functional_repairs r USING(operation) WHERE r.run_id=? AND p.operation=?",
+            )
+            .bind(schedule.run.to_string())
+            .bind(operation.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(storage)?
+            .ok_or(Error::Stale)?;
+            if pins.len() != 1
+                || !pins
+                    .iter()
+                    .any(|(id, pin)| id.to_string() == repo && pin.base.as_str() == base)
+            {
+                return Err(Error::Stale);
+            }
+        }
         append(&mut tx, &schedule, request, Event::Enqueue).await?;
         if let Some(pins) = pins {
             sqlx::query("INSERT INTO schedule_pins(run_id, state) VALUES (?, ?)")

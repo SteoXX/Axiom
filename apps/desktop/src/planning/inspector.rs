@@ -161,7 +161,7 @@ pub(super) fn Inspector(
                     else {strong {"{labels.dependencies}"} for dep in &task.dependencies {code {"{dep}"}}}
                     strong {"{labels.outputs}"}
                     for output in &task.outputs {p {"{output}"}}
-                    if execution.as_ref().is_none_or(|s|s.schedule.is_none()) {
+                    if plan.repair.is_none() && execution.as_ref().is_none_or(|s|s.schedule.is_none()) {
                         button {class:"text-link",id:"edit-task",disabled,onclick:move |_|editing.set(true),"{l.change} →"}
                     }
                 }
@@ -186,7 +186,7 @@ pub(super) fn Inspector(
                     code {"{check.command}"}
                 }
             }
-            if !editing() && plan.disposition!=Disposition::Declined && execution.as_ref().is_none_or(|s|s.schedule.is_none()){
+            if plan.repair.is_none() && !editing() && plan.disposition!=Disposition::Declined && execution.as_ref().is_none_or(|s|s.schedule.is_none()){
                 details {
                     summary {"{l.ask}"}
                     label {"{language.messages().decision}" textarea {rows:2,id:"ask-task",disabled,oninput:move |e|question.set(e.value())}}

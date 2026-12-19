@@ -21,14 +21,18 @@ def start(role="plan", effort="medium", model="gpt-6.2-sol", provider="codex"):
 
 
 class Gate(unittest.TestCase):
+    gate = GATE
+    milestone = "M8"
     def setUp(self):
         dir_ = tempfile.TemporaryDirectory()
         self.addCleanup(dir_.cleanup)
         self.root = Path(dir_.name)
         self.ledger = self.root / "turns"
         t3 = self.root / "fake t3"
-        self.env = dict(os.environ, AXIOM_M8_T3=str(t3), AXIOM_M8_LEDGER=str(self.ledger),
-                        T3CODE_HOME=str(self.root), CODEX_HOME=str(self.root))
+        self.env = dict(os.environ, T3CODE_HOME=str(self.root), CODEX_HOME=str(self.root))
+        self.env.pop("OPENAI_BASE_URL", None)
+        self.env[f"AXIOM_{self.milestone}_T3"] = str(t3)
+        self.env[f"AXIOM_{self.milestone}_LEDGER"] = str(self.ledger)
         self.catalog = self.root / "models_cache.json"
         self.catalog.write_text(json.dumps({"models": [
             {"slug": model, "visibility": "list", "supported_reasoning_levels": [{"effort": effort}]}
@@ -68,7 +72,7 @@ esac
         self.assertEqual(self.invoke(["init"]).returncode, 0)
 
     def invoke(self, args):
-        return subprocess.run([GATE, *args], env=self.env, cwd=self.root, capture_output=True,
+        return subprocess.run([self.gate, *args], env=self.env, cwd=self.root, capture_output=True,
                               input="private-marker", text=True, timeout=10)
 
     def test_only_exact_test_routes_reach_the_provider(self):
@@ -120,7 +124,7 @@ esac
                          [dict(models[1], supported_reasoning_levels=[{"effort": "low"}])]]:
             self.catalog.write_text(json.dumps({"models": models[:1] + disabled}))
             self.assertNotEqual(self.invoke(start("review", "high", "gpt-6.1-terra")).returncode, 0)
-        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
+        self.assertEqual(self.ledger.read_text(), f"axiom-{self.milestone.lower()}-v1\n")
         self.assertEqual(self.invoke(start()).returncode, 0)
         self.assertEqual((self.root / "launches").read_text().splitlines(), ["start"])
 
@@ -129,14 +133,14 @@ esac
             self.env["MISSING"] = command
             for role in ["plan", "feature", "review", "fix"]:
                 self.assertNotEqual(self.invoke(start() if role == "plan" else start(role, "high", "gpt-6.1-terra")).returncode, 0)
-        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
+        self.assertEqual(self.ledger.read_text(), f"axiom-{self.milestone.lower()}-v1\n")
         self.assertFalse((self.root / "launches").read_text())
 
     def test_description_and_global_flags_cannot_advertise_json(self):
         self.env["WRAPPED"] = "configure"
         for role in ["plan", "feature", "review", "fix"]:
             self.assertNotEqual(self.invoke(start() if role == "plan" else start(role, "high", "gpt-6.1-terra")).returncode, 0)
-        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
+        self.assertEqual(self.ledger.read_text(), f"axiom-{self.milestone.lower()}-v1\n")
         self.assertFalse((self.root / "launches").read_text())
 
     def test_customized_profile_never_reserves_a_planning_turn(self):
@@ -150,7 +154,7 @@ esac
         settings.unlink()
         settings.symlink_to(self.root / "absent")
         self.assertNotEqual(self.invoke(start()).returncode, 0)
-        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
+        self.assertEqual(self.ledger.read_text(), f"axiom-{self.milestone.lower()}-v1\n")
         self.assertFalse((self.root / "launches").read_text())
         settings.unlink()
         settings.write_bytes(migration)
@@ -177,7 +181,7 @@ esac
             result = self.invoke(args)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
-        self.assertEqual(self.ledger.read_text(), "axiom-m8-v1\n")
+        self.assertEqual(self.ledger.read_text(), f"axiom-{self.milestone.lower()}-v1\n")
 
 
 if __name__ == "__main__":

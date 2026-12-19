@@ -18,6 +18,7 @@ struct WorkRevisions {
     planning: i64,
     scheduling: i64,
     reviews: i64,
+    checks: i64,
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -51,6 +52,13 @@ impl SqliteJournal {
             .fetch_one(&self.pool)
             .await
             .map_err(|_| Error::Storage)?;
+        // The check log is append-only. A new intent after this point must
+        // invalidate the append, even if the outstanding set was empty.
+        let checks: i64 =
+            sqlx::query_scalar("SELECT coalesce(max(rowid),0) FROM functional_checks")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| Error::Storage)?;
         let mut snapshot = tokio::task::spawn_blocking(move || {
             let mut catalog = if let Some((revision, state)) = row {
                 let catalog: Catalog = serde_json::from_str(&state).map_err(|_| Error::Storage)?;
@@ -93,6 +101,7 @@ impl SqliteJournal {
                 revisions: WorkRevisions {
                     scheduling,
                     reviews,
+                    checks,
                     planning,
                     clarification: clarification.map_or(0, |r| r.revision),
                     feature: feature.map_or(0, |r| r.revision),
@@ -101,6 +110,22 @@ impl SqliteJournal {
         })
         .await
         .map_err(|_| Error::Storage)??;
+        if checks > 0 {
+            let pending: Vec<(String, String)> = sqlx::query_as(
+                "SELECT DISTINCT p.project_id,p.repository_id
+                 FROM functional_checks c JOIN functional_probes p USING(operation)
+                 WHERE c.receipt IS NULL AND c.closed=0",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| Error::Storage)?;
+            for (project, repository) in pending {
+                snapshot.catalog.pending_checks.push((
+                    clarification::ProjectId::parse(&project).map_err(|_| Error::Storage)?,
+                    RepositoryId::parse(&repository).map_err(|_| Error::Storage)?,
+                ));
+            }
+        }
         if planning > 0 {
             for generation in self
                 .latest_generations(None)
@@ -211,7 +236,8 @@ impl SqliteJournal {
              AND ?4 = (SELECT coalesce(max(revision), 0) FROM features)
              AND ?5 = (SELECT coalesce(max(rowid), 0) FROM planning)
              AND ?6 = (SELECT coalesce(max(id), 0) FROM schedules)
-             AND ?7 = (SELECT coalesce(max(id),0)+(SELECT coalesce(max(id),0) FROM publication_events) FROM review_events)",
+             AND ?7 = (SELECT coalesce(max(id),0)+(SELECT coalesce(max(id),0) FROM publication_events) FROM review_events)
+             AND ?8 = (SELECT coalesce(max(rowid),0) FROM functional_checks)",
         )
         .bind(expected)
         .bind(state)
@@ -220,6 +246,7 @@ impl SqliteJournal {
         .bind(revisions.planning)
         .bind(revisions.scheduling)
         .bind(revisions.reviews)
+        .bind(revisions.checks)
         .execute(&self.pool)
         .await
         .map_err(|_| Error::Storage)?;
@@ -435,6 +462,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_check_start_after_the_snapshot_blocks_the_catalog_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let snapshot = db.snapshot().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO functional_probes(operation,project_id,repository_id,base,probe)
+                        VALUES ('o','p','r','sha','intent');
+                       INSERT INTO functional_checks(operation,attempt) VALUES('o',1);",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            db.append_catalog(0, snapshot.revisions, "stale").await,
+            Err(Error::Stale)
+        );
+    }
+
+    #[tokio::test]
     async fn racing_work_intent_invalidates_catalog_append() {
         let dir = tempfile::tempdir().unwrap();
         let db = SqliteJournal::open(dir.path()).await.unwrap();
@@ -464,6 +510,7 @@ mod tests {
                         feature,
                         planning: 0,
                         reviews: 0,
+                        checks: 0,
                         scheduling: 0
                     },
                     "stale"

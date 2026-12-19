@@ -3,6 +3,7 @@ mod consent;
 mod failure;
 mod pinned;
 mod publication;
+mod reported;
 use super::*;
 use axiom_engine::{
     inspection::{
