@@ -57,6 +57,9 @@ pub struct Build {
     pub pending: Option<Checkpoint>,
     pub package: Option<PathBuf>,
     pub settings: Box<EffectiveSettings>,
+    // Older pending receipts must reproduce their original AGENTS.md bytes.
+    #[serde(default)]
+    current_run_instructions: bool,
 }
 
 impl Build {
@@ -75,6 +78,7 @@ impl Build {
             pending: None,
             package: None,
             settings: Box::new(settings),
+            current_run_instructions: true,
         }
     }
 
@@ -257,6 +261,9 @@ impl Product {
 
     pub fn instructions(&self) -> Result<String, Error> {
         let registration = self.registration()?;
+        if self.execution()?.current_run_instructions {
+            return Ok("# Product workspace\n\nWork only on the assigned increment and approved paths. Keep the product runnable offline where specified. Include updated tests and launch instructions. Follow the registered checks supplied with the current run. Axiom owns Git operations, checks, review and packaging. Do not commit, publish, delegate or edit this file.\n".into());
+        }
         Ok(format!(
             "# Product workspace\n\nWork only on the assigned increment and approved paths. Keep the product runnable offline where specified. Include updated tests and launch instructions. Axiom owns Git operations, checks, review and packaging. Do not commit, publish, delegate or edit this file.\n\n## Registered checks\n\n{}\n",
             registration

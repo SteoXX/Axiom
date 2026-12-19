@@ -291,3 +291,26 @@ fn product_reference_preserves_complete_visual_instructions_and_rejects_oversize
         .unwrap();
     assert_eq!(oversized.apply(Action::Approve), Err(Error::Invalid));
 }
+
+#[test]
+fn product_release_preserves_approval_but_cannot_drop_a_registered_checkout() {
+    let approved = draft()
+        .apply(Action::Edit(plan()))
+        .unwrap()
+        .apply(Action::Approve)
+        .unwrap();
+    let settings = crate::settings::Settings::default().effective().unwrap();
+    let pending = approved
+        .start_build(build::Build::new("workspace".into(), false, settings))
+        .unwrap();
+    assert!(!pending.execution().unwrap().can_pause());
+    let released = pending.release_initialization().unwrap();
+    assert!(released.build.is_none());
+    assert_eq!(released.sequence, pending.sequence + 1);
+    assert_eq!(released.approved, approved.approved);
+    assert_eq!(released.proposal, approved.proposal);
+    let registered = pending
+        .transition(|b| b.repository = Some(crate::ids::RepositoryId::new()))
+        .unwrap();
+    assert_eq!(registered.release_initialization(), Err(Error::Denied));
+}

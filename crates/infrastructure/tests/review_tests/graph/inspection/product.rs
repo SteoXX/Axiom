@@ -260,3 +260,152 @@ async fn product_pause_and_scheduler_control_commit_together() {
         Err(ProductError::Stale)
     );
 }
+
+// Both independent checks are required on the same integrated candidate.
+struct BatchReviewer(Reviewer);
+
+impl ReviewThreads for BatchReviewer {
+    fn review_route(&self, job: &Job) -> Option<axiom_engine::clarification::Profile> {
+        self.0.review_route(job)
+    }
+    async fn preflight(&self, job: &Job) -> Result<Provider, ProviderError> {
+        assert!(job.prompt().unwrap().contains(BACKEND_CHECK));
+        self.0.preflight(job).await
+    }
+    async fn launch(&self, job: &Job, p: &Provider) -> Result<Binding, feature::LaunchError> {
+        self.0.launch(job, p).await
+    }
+    async fn inspect(
+        &self,
+        job: &Job,
+        saved: Option<&Binding>,
+    ) -> Result<(Binding, ReviewResult), ProviderError> {
+        let (binding, ReviewResult::Completed(mut report)) = self.0.inspect(job, saved).await?
+        else {
+            unreachable!()
+        };
+        report.criteria.push(Decision {
+            criterion: 2,
+            met: true,
+            evidence: BACKEND_CHECK.into(),
+        });
+        Ok((binding, ReviewResult::Completed(report)))
+    }
+}
+
+#[tokio::test]
+async fn product_revises_one_disjoint_writer_without_replaying_its_retired_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let profile = root.join("profile");
+    let (db, p) = ready_product(&root).await;
+    let mut plan = roadmap();
+    plan.increments[1].milestone = "contract".into();
+    plan.increments[1].depends.clear();
+    plan.increments[1].fields = vec![Field::Features];
+    let mut p = p;
+    for action in [Action::Edit(plan.clone()), Action::Approve] {
+        p = p.apply(action).unwrap();
+        db.save_product(&p).await.unwrap();
+    }
+    p = p.transition(|b| b.phase = BuildPhase::Ready).unwrap();
+    db.save_product(&p).await.unwrap();
+    let working = db.enqueue_increment(&p, true).await.unwrap();
+    assert_eq!(working.execution().unwrap().batch, ["contract", "backend"]);
+    let run = working.execution().unwrap().active.unwrap();
+    let trees = axiom_infrastructure::worktree_root(&profile).await.unwrap();
+    let contract = reserve(&db, "contract").await;
+    let backend = reserve(&db, "backend").await;
+    for (launch, file) in [(&contract, CONTRACT), (&backend, BACKEND)] {
+        let threads = Threads::new(Some(file), None);
+        assert_eq!(
+            drive(&db, launch, &threads, Step::Start(&trees)).await,
+            Ok(Observation::Running)
+        );
+        finish(&db, launch, &threads).await;
+    }
+    let verifier = reserve(&db, "verify").await;
+    assert_eq!(
+        drive(
+            &db,
+            &verifier,
+            &Threads::new(None, None),
+            Step::Start(&trees)
+        )
+        .await,
+        Ok(Observation::Succeeded)
+    );
+    let reviewing = working
+        .transition(|b| b.phase = BuildPhase::Reviewing)
+        .unwrap();
+    db.save_product(&reviewing).await.unwrap();
+    let reviewer = BatchReviewer(Reviewer::reporting("clean"));
+    // The branch receipts precede composition. The first request schedules
+    // both writer checks on the combined head before spending a review turn.
+    assert_eq!(db.start_review(run, &reviewer).await.unwrap(), None);
+    assert_eq!(reviewer.0.starts.get(), 0);
+    let first = pinned::check_only(&db, &trees).await;
+    assert_eq!(first.vector, pinned::check_only(&db, &trees).await.vector);
+    db.start_review(run, &reviewer).await.unwrap().unwrap();
+    assert!(db.inspect_review(run, &reviewer).await.unwrap().clear());
+    let pending = db.reserve_checkpoint(&reviewing).await.unwrap();
+    let b = pending.execution().unwrap();
+    let receipt = b.pending.as_ref().unwrap();
+    assert_eq!(receipt.checks.len(), 2);
+    bootstrap::advance(&b.directory, b.base.as_ref().unwrap(), &receipt.head)
+        .await
+        .unwrap();
+    let sealed = acknowledge(&db, &pending).await;
+
+    let mut brief = sealed.brief.clone();
+    let requirement = "Add an offline fallback to the backend";
+    brief.fields.insert(Field::Features, requirement.into());
+    let mut revised = sealed.apply(Action::Save(brief)).unwrap();
+    db.save_product(&revised).await.unwrap();
+    assert_eq!(
+        revised.execution().unwrap().checkpoints[0].increments,
+        ["contract"]
+    );
+    assert_eq!(
+        revised.execution().unwrap().base.as_ref(),
+        Some(&receipt.head)
+    );
+    let replacement = "git grep -l -F fallback -- backend/reply";
+    plan.increments[1].checks = vec![replacement.into()];
+    for action in [Action::Edit(plan), Action::Approve] {
+        revised = revised.apply(action).unwrap();
+        db.save_product(&revised).await.unwrap();
+    }
+    let catalog = db.catalog().await.unwrap();
+    db.change_catalog(
+        catalog.revision,
+        Change::Update(
+            revised.project,
+            b.repository.unwrap(),
+            revised.registration().unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    let resumed = revised.transition(|b| b.phase = BuildPhase::Ready).unwrap();
+    db.save_product(&resumed).await.unwrap();
+    let next = db.enqueue_increment(&resumed, true).await.unwrap();
+    assert_eq!(next.execution().unwrap().batch, ["backend"]);
+    let g = db
+        .generation(next.execution().unwrap().active.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let tasks = &g.plan().unwrap().tasks;
+    assert!(
+        axiom_engine::execution::request(&g, &tasks[0])
+            .unwrap()
+            .brief
+            .contains(requirement)
+    );
+    let commands: BTreeSet<_> = tasks
+        .iter()
+        .flat_map(|t| t.checks.iter().map(|c| c.command.as_str()))
+        .collect();
+    assert_eq!(commands, [replacement, CONTRACT_CHECK].into());
+}
