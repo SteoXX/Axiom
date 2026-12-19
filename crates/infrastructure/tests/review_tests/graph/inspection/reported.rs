@@ -1,5 +1,6 @@
 //! Real registration, Git, subprocesses, admission and review journal. Only
 //! worker edits and independent reviewer responses are scripted.
+mod promotion;
 use super::*;
 use axiom_engine::defects::{Error as DefectError, Outcome, Probe, Report as Bug, Source};
 
