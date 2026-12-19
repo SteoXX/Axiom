@@ -189,6 +189,16 @@ pub(super) fn header(path: &str) -> String {
     format!("diff --git a/{path} b/{path}")
 }
 
+pub(super) fn mode_line(evidence: &str) -> bool {
+    matches!(
+        evidence.rsplit_once(' '),
+        Some((
+            "old mode" | "new mode" | "new file mode" | "deleted file mode",
+            "100644" | "100755" | "120000"
+        ))
+    )
+}
+
 impl Change {
     fn file_lines(&self, path: &str) -> impl Iterator<Item = &str> {
         let expected = header(path);
@@ -214,16 +224,11 @@ impl Change {
         }
         // A permission change or an empty file can have no text hunk.
         // Match only the exact Git operation, never an index or file header.
-        matches!(
-            evidence.rsplit_once(' '),
-            Some((
-                "old mode" | "new mode" | "new file mode" | "deleted file mode",
-                "100644" | "100755" | "120000"
-            ))
-        ) && self
-            .file_lines(path)
-            .take_while(|line| !line.starts_with("@@ "))
-            .any(|line| line == evidence)
+        mode_line(evidence)
+            && self
+                .file_lines(path)
+                .take_while(|line| !line.starts_with("@@ "))
+                .any(|line| line == evidence)
     }
 }
 
@@ -261,16 +266,6 @@ impl Finding {
                 && now.peek().is_some()
                 && !now.any(|line| !line.starts_with('-') && &line[1..] == text);
         }
-        // An unrelated chmod must never settle a text defect. Reserve
-        // metadata-only resolutions for prior metadata findings.
-        if !evidence.starts_with(['+', '-'])
-            && self
-                .evidence
-                .lines()
-                .any(|line| line.starts_with(['+', '-']))
-        {
-            return false;
-        }
         current.cites(&self.path, evidence) && !previous.cites(&self.path, evidence)
     }
 
@@ -297,9 +292,13 @@ impl Finding {
     /// A repeat can change its citation if the old line left the patch.
     /// A deletion, in contrast, proves only the removal of its exact inverse.
     fn covered(&self, current: &Change, repeat: Option<&Self>, repairs: Option<&str>) -> bool {
+        let text = |line: &str| line.starts_with(['+', '-']);
         let prior = self.blocking_citations();
         if prior.is_empty() {
-            return repeat.is_none() && repairs.is_some_and(|s| !s.contains('\n'));
+            return repeat.is_none()
+                && repairs.is_some_and(|s| {
+                    !s.contains('\n') && (text(s) || self.evidence.lines().all(mode_line))
+                });
         }
         // Even a single surviving citation must be accounted for. A
         // different line cannot silently replace it and later be deleted
@@ -312,7 +311,9 @@ impl Finding {
             && repeated.len() == 1
             && repairs.is_some_and(|line| repeated.contains(line))
         {
-            return !prior.iter().any(|line| current.cites(&self.path, line));
+            return prior.iter().all(|line| {
+                !current.cites(&self.path, line) && (!text(line) || repairs.is_some_and(text))
+            });
         }
         let mut pending: BTreeSet<_> = prior.difference(&repeated).collect();
         let mut fresh = BTreeSet::new();
@@ -325,14 +326,29 @@ impl Finding {
                 return false;
             }
         }
+        // Each fresh mode citation can answer only one outstanding mode
+        // defect. Match surviving citations first, since only vanished
+        // citations may move to another line in a repeated finding.
+        for _ in fresh.iter().filter(|line| !text(line)) {
+            let Some(mode) = pending
+                .iter()
+                .copied()
+                .filter(|line| !text(line))
+                .max_by_key(|line| current.cites(&self.path, line))
+            else {
+                return false;
+            };
+            pending.remove(mode);
+        }
+        let fresh_text = fresh.iter().filter(|line| text(line)).count();
         let moved = repeated.difference(&prior).count();
         let surviving = pending
             .iter()
             .filter(|line| current.cites(&self.path, line))
             .count();
-        fresh.len() <= pending.len()
-            && fresh.len() >= surviving
-            && fresh.len() + moved >= pending.len()
+        fresh_text <= pending.len()
+            && fresh_text >= surviving
+            && fresh_text + moved >= pending.len()
     }
 
     fn resolve(

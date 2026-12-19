@@ -1110,3 +1110,57 @@ fn metadata_cannot_clear_an_unrelated_hunk_blocker() {
         Err(Error::InvalidInput)
     );
 }
+
+#[test]
+fn a_mode_repair_covers_only_the_outstanding_metadata_in_a_shared_unit() {
+    let mut p = packet();
+    let script = format!(
+        "diff --git a/{FILE} b/{FILE}
+new file mode 100644
+--- /dev/null
++++ b/{FILE}
+@@ -0,0 +1 @@
++first
+diff --git a/src/other b/src/other
+@@ -0,0 +1 @@
++other"
+    );
+    p.candidate.changes.values_mut().next().unwrap().diff = script.clone();
+    let mut r = report(&p);
+    r.findings.push(Observation {
+        description: "The script cannot be executed".into(),
+        impact: "Running it returns permission denied".into(),
+        evidence: "new file mode 100644".into(),
+        ..r.findings[0].clone()
+    });
+    p.prior = p.assess(r).unwrap();
+    assert_eq!(p.prior[0].blocking_evidence.len(), 2);
+    advance(&mut p);
+    p.candidate.changes.values_mut().next().unwrap().diff = script.replace("100644", "100755");
+    let mut partial = resolution(&p, "new file mode 100755");
+    assert_eq!(p.assess(partial.clone()), Err(Error::InvalidInput));
+    partial.findings = report(&p).findings;
+    let active = p.assess(partial).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].key, p.prior[0].key);
+    assert_eq!(active[0].evidence, "+first");
+    assert!(active[0].blocking());
+
+    // Two new mode lines still cannot account for one text defect.
+    p.candidate.changes.values_mut().next().unwrap().diff =
+        PATCH.replace("--- a/", "old mode 100644\nnew mode 100755\n--- a/");
+    assert_eq!(
+        p.assess(resolution(&p, "old mode 100644\nnew mode 100755")),
+        Err(Error::InvalidInput)
+    );
+    p.candidate.changes.values_mut().next().unwrap().diff = script
+        .replace("100644", "100755")
+        .replace("+first", "+corrected");
+    for proof in [
+        "new file mode 100755\n+corrected",
+        "+corrected\nnew file mode 100755",
+    ] {
+        let fixed = p.assess(resolution(&p, proof)).unwrap();
+        assert_eq!(fixed[0].disposition, Disposition::Resolved);
+    }
+}

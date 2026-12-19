@@ -93,7 +93,11 @@ impl Job {
                 r#""resolutions":[]}"#,
                 r#""resolutions":[],"coverage":{"files":[1,2],"integration":"specific interaction checked and result"}}"#,
             );
-            let metadata = if files.iter().any(|file| file.hunks == 0) {
+            let metadata = if c
+                .changes
+                .values()
+                .any(|change| change.diff.lines().any(assess::mode_line))
+            {
                 "\nFor a mode change or empty file you may instead cite an exact old mode, new mode, new file mode or deleted file mode line from that file. For a resolution cite a new operation or a passing check if the file left the diff."
             } else {
                 ""
