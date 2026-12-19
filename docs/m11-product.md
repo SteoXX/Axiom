@@ -84,5 +84,28 @@ The maintainer authorized continuing after the filtered keyboard finding. Both r
 4. Extract to an empty folder without Git metadata. Use a disposable home, configuration, cache and data directories in a Linux network namespace with only loopback. Run `node test.js`, then open `index.html` directly in a fresh WebKitGTK profile using software rendering. No installation or server is required. Local file storage must be enabled.
 5. Reject whitespace. Add two tasks with Enter. Press Space on the first checkbox in All, then Tab and Space. Both tasks are complete. In Completed, press Space on the first row. The remaining checkbox receives focus. Press Space again. Focus returns to the [selected filter](design/m11/shipped-empty-completed.png). Repeat in Active and verify [focus on the remaining row](design/m11/shipped-focus-active.png) and the empty view.
 6. Restore All, uncheck the second item and switch to Completed. Reload with one task hidden, then close and reopen WebKit with the same profile. Both labels, their distinct completion states and the default All view returned. The plum palette and [390-pixel layout](design/m11/shipped-compact.png) passed.
+7. Repeat in another clean profile with keyboard input only. Use Tab to reach the field, Enter to submit, Tab and Shift+Tab between controls, arrow keys between filters and Space to toggle tasks. Verify focus on each transition and after emptying both filtered views. This run used the DOM only to read assertions. It passed, including reopening in a new WebKit process.
 
 The trial used a clean application profile on an existing Linux installation. No native macOS or Windows product journey was performed. The generated package and private profile stayed local.
+
+### Trial size constraint
+
+The synthetic brief added a 6,500-byte target to keep independent review small. For each commit, list the paths changed from its parent with `git diff --name-only HEAD^ HEAD` and sum the sizes of their new Git blobs. Both initial submissions and both repairs stayed below that target.
+
+| Leaflist commit | Files changed | Bytes |
+| --- | --- | ---: |
+| `6d3eebf` | HTML, tests, README | 5,815 |
+| `e5822bc` | HTML, tests, README | 6,498 |
+| `dc78940` | HTML, tests | 6,350 |
+| `adc4052` | HTML, tests | 6,497 |
+
+Across checkpoints `6d3eebf..adc4052`, the total is **6,833 bytes**, including the 336-byte README unchanged by both repairs. This exceeds the target by 333 bytes under a cumulative interpretation. The reviewer marked all five criteria met. Axiom did not independently enforce that trial-specific size target. The review packet limit and the ZIP size are separate measurements.
+
+## Unix timeout regression
+
+The [macOS job for `a1b26aa`](https://github.com/SteoXX/Axiom/actions/runs/50534600546/job/155928525080) returned `Uncertain` at the timeout assertion in `candidate.rs`. The [same test on merged `b3d3792`](https://github.com/SteoXX/Axiom/actions/runs/50534659971/job/155928704775) passed before the change here. The failure log did not include an OS error. Transient permission denial during [Darwin process group signalling](https://github.com/apple-oss-distributions/xnu/blob/xnu-11417.140.69/bsd/kern/kern_sig.c) is one possible explanation. Native macOS verification of this change was pending at handoff.
+
+The signal-zero probe now retries `EPERM` within the existing 385 ms of scheduled delays. Success still requires `ESRCH`. Stopping a check also requires an acknowledged kill and a successful wait within the existing one-second deadline.
+
+- `cargo test --locked -p axiom-infrastructure --lib git::tests::` passed all four Linux tests, including transient and persistent permission denial and an unrelated probe error.
+- `cargo test --locked -p axiom-infrastructure --test candidate timeout_and_dropped_future_stop_a_check_and_its_helpers` passed three consecutive isolated Linux runs and the full workspace run.

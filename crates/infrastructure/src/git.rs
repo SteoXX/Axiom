@@ -532,10 +532,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn shutdown_requires_group_disappearance_after_permission_denial() {
         let mut probes = [Ok(()), Err(Errno::EPERM), Err(Errno::ESRCH)].into_iter();
-        let reaped = wait_for_group_exit(|| probes.next().expect("group already disappeared"));
-        assert_eq!(reaped.await, Ok(()));
+        let disappearance =
+            wait_for_group_exit(|| probes.next().expect("group already disappeared"));
+        assert_eq!(disappearance.await, Ok(()));
         assert_eq!(
             wait_for_group_exit(|| Err(Errno::EPERM)).await,
+            Err(Error::Uncertain)
+        );
+        assert_eq!(
+            wait_for_group_exit(|| Err(Errno::EINVAL)).await,
             Err(Error::Uncertain)
         );
     }
