@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-background"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axiom-engine",
  "axiom-infrastructure",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axiom-background",
  "axiom-engine",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "image",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-infrastructure"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axiom-engine",
  "axiom-providers",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-providers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axiom-engine",
  "process-wrap",
