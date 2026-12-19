@@ -35,14 +35,20 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{userprograms}\Axiom"; Filename: "{app}\axiom-desktop.exe"; IconFilename: "{app}\axiom.ico"
 
 [Code]
-function HasRuntime(Root: HKEY): Boolean;
+{ Pass registry constants directly. Inno 6 does not expose HKEY as a script type. }
+function HasRuntime(Machine: Boolean): Boolean;
+const
+  Client = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 var
   Value: String;
   Parsed: Int64;
 begin
-  Result := RegQueryStringValue(Root,
-    'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-    'pv', Value) and StrToVersion(Value, Parsed) and (Parsed > 0);
+  if Machine then
+    Result := RegQueryStringValue(HKLM32, Client, 'pv', Value)
+  else
+    Result := RegQueryStringValue(HKCU, Client, 'pv', Value);
+  if Result then
+    Result := StrToVersion(Value, Parsed) and (Parsed > 0);
 end;
 
 function Available(): Boolean;
@@ -65,7 +71,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if not (HasRuntime(HKLM32) or HasRuntime(HKCU)) then
+  if not (HasRuntime(True) or HasRuntime(False)) then
     Result := CustomMessage('WebView')
   else if not Available() then
     Result := CustomMessage('InUse');
