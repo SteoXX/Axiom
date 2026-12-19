@@ -1,5 +1,7 @@
 //! Local Git CLI worktrees. Never checkout, reset or clean the source repository.
 use axiom_engine::feature::{Error, Location, Phase, Run, Worktrees};
+#[cfg(unix)]
+use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::{
     path::{Path, PathBuf},
@@ -81,12 +83,17 @@ impl OwnedChild {
 /// reaping after shutdown. Signal zero never kills a reused process group.
 #[cfg(unix)]
 async fn group_exit(group: i32) -> Result<(), Error> {
-    use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
-    let probe = || killpg(Pid::from_raw(group), None);
+    wait_for_group_exit(|| killpg(Pid::from_raw(group), None)).await
+}
+
+#[cfg(unix)]
+async fn wait_for_group_exit(mut probe: impl FnMut() -> nix::Result<()>) -> Result<(), Error> {
     for delay in [10, 25, 50, 100, 200] {
         match probe() {
             Err(Errno::ESRCH) => return Ok(()),
-            Ok(()) => tokio::time::sleep(Duration::from_millis(delay)).await,
+            // Darwin can return EPERM while a group contains only zombies.
+            // A probe that finds no signalable member still needs to see ESRCH.
+            Ok(()) | Err(Errno::EPERM) => tokio::time::sleep(Duration::from_millis(delay)).await,
             Err(_) => return Err(Error::Uncertain),
         }
     }
@@ -519,6 +526,18 @@ mod tests {
             Ok(ExitStatus::default())
         };
         assert_eq!(confirm_stop(Ok(()), reaped).await, Err(Error::Uncertain));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_requires_group_disappearance_after_permission_denial() {
+        let mut probes = [Ok(()), Err(Errno::EPERM), Err(Errno::ESRCH)].into_iter();
+        let reaped = wait_for_group_exit(|| probes.next().expect("group already disappeared"));
+        assert_eq!(reaped.await, Ok(()));
+        assert_eq!(
+            wait_for_group_exit(|| Err(Errno::EPERM)).await,
+            Err(Error::Uncertain)
+        );
     }
 
     #[tokio::test]
