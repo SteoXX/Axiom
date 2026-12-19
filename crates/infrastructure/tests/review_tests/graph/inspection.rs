@@ -127,6 +127,10 @@ impl ReviewThreads for Reviewer {
             });
         }
         if self.partial_repair {
+            report.findings.push(Item {
+                description: "The same defect also affects a second view".into(),
+                ..defect.clone()
+            });
             report.resolutions.push(Resolution {
                 key: job.packet.prior[0].key.clone(),
                 evidence: defect.evidence.clone(),
@@ -788,13 +792,22 @@ async fn timeline_and_analytics_end_at_the_latest_completed_review() {
 #[tokio::test]
 async fn inspecting_a_failed_repair_review_can_only_restore_the_same_blocker() {
     let dir = tempfile::tempdir().unwrap();
-    let (db, run, _) = ready(dir.path()).await;
-    let first = Reviewer::reporting(VERSION);
+    let (db, run, _) =
+        ready_with(dir.path(), "filter-v1\nspacing", Overrides::default(), None).await;
+    let mut first = Reviewer::reporting(VERSION);
+    first.notes.push(Severity::Low);
     db.start_review(run, &first).await.unwrap();
     let initial = db.inspect_review(run, &first).await.unwrap();
-    let key = initial.findings[0].key.clone();
+    assert_eq!(initial.findings.len(), 2);
+    let key = initial
+        .findings
+        .iter()
+        .find(|f| f.blocking())
+        .unwrap()
+        .key
+        .clone();
     db.repair_review(run, initial.revision).await.unwrap();
-    let fixed = writer(dir.path(), &db, "filter-v1 fixed", true).await;
+    let fixed = writer(dir.path(), &db, "filter-v1 fixed\nspacing", true).await;
     let spent = db.repair_budget(run).await.unwrap();
     assert_eq!(spent.attempts[&key], 1);
 
@@ -818,6 +831,7 @@ async fn inspecting_a_failed_repair_review_can_only_restore_the_same_blocker() {
         assert_eq!(db.review(run).await.unwrap(), Some(failed.clone()));
     }
     reviewer.partial_repair = true;
+    reviewer.notes.push(Severity::Low);
     reviewer.reused = true;
     assert_eq!(
         db.inspect_review(run, &reviewer).await,
@@ -828,8 +842,12 @@ async fn inspecting_a_failed_repair_review_can_only_restore_the_same_blocker() {
     assert_eq!(reviewed.stage, Stage::Reviewed);
     assert_eq!(reviewed.binding, failed.binding);
     assert_eq!(reviewed.job, failed.job);
-    assert_eq!(reviewed.findings[0].sha.to_string(), candidate(&fixed));
-    assert_eq!(reviewed.findings[0].key, key);
+    assert_eq!(reviewed.findings.len(), 2);
+    let blocker = reviewed.findings.iter().find(|f| f.blocking()).unwrap();
+    assert_eq!(blocker.sha.to_string(), candidate(&fixed));
+    assert_eq!(blocker.key, key);
+    assert_eq!(blocker.evidence.lines().count(), 2);
+    assert_eq!(blocker.blocking_evidence.len(), 1);
     assert!(reviewed.repairable() && !reviewed.clear());
     assert!(!reviewed.can_inspect());
     assert!(db.inspect_review(run, &reviewer).await.is_err());

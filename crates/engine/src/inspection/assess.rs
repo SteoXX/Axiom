@@ -392,7 +392,34 @@ impl Finding {
     }
 }
 
+fn single_blocker(findings: &[Finding]) -> Option<&Finding> {
+    let mut blockers = findings.iter().filter(|f| f.blocking());
+    let first = blockers.next()?;
+    blockers.next().is_none().then_some(first)
+}
+
 impl Packet {
+    pub fn has_one_prior_blocker(&self) -> bool {
+        single_blocker(&self.prior).is_some()
+    }
+
+    /// The only legacy failure recoverable by explicit inspection is a
+    /// confirmed partial repair. Notes and repeated wording of the same
+    /// citation do not change the number of blocking problems.
+    pub fn recovers_blocker(&self, report: &Report, findings: &[Finding]) -> bool {
+        let (Some(prior), Some(next), [resolution]) = (
+            single_blocker(&self.prior),
+            single_blocker(findings),
+            report.resolutions.as_slice(),
+        ) else {
+            return false;
+        };
+        next.key == prior.key
+            && next.key == resolution.key
+            && next.disposition == Disposition::Confirmed
+            && next.blocking_citations() == BTreeSet::from([resolution.evidence.clone()])
+    }
+
     pub fn assess(&self, report: Report) -> Result<Vec<Finding>, Error> {
         self.candidate.validate()?;
         let unmet = self.candidate.decisions(&report)?;

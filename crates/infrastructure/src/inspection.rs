@@ -123,22 +123,7 @@ impl Review {
             || (self.stage == Stage::Failed
                 && self.binding.is_some()
                 && self.report.is_none()
-                && matches!(self.job.packet.prior.as_slice(), [prior] if prior.blocking()))
-    }
-
-    fn recovers_blocker(&self, report: &Report, findings: &[Finding]) -> bool {
-        let ([prior], [next], [resolution]) = (
-            self.job.packet.prior.as_slice(),
-            findings,
-            report.resolutions.as_slice(),
-        ) else {
-            return false;
-        };
-        next.key == prior.key
-            && next.key == resolution.key
-            && next.evidence == resolution.evidence
-            && next.disposition == Disposition::Confirmed
-            && next.blocking()
+                && self.job.packet.has_one_prior_blocker())
     }
 
     pub fn candidate(&self) -> &Candidate {
@@ -491,7 +476,7 @@ impl SqliteJournal {
                 if recovering
                     && !assessed
                         .as_ref()
-                        .is_ok_and(|f| review.recovers_blocker(&report, f))
+                        .is_ok_and(|f| review.job.packet.recovers_blocker(&report, f))
                 {
                     return Err(Error::InvalidCandidate);
                 }
