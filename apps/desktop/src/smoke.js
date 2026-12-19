@@ -146,6 +146,7 @@ for (const language of [nextLanguage, initialLanguage]) {
 await until(() => shell.querySelector(".product-state")?.textContent.includes("v1"),
     () => "Brief was not recorded offline");
 (await waitFor("#projects:enabled")).click();
+await waitFor("#project-product:enabled");
 (await waitFor("#product:enabled")).click();
 if ((await waitFor("#product-idea:enabled")).value !== idea.value) {
     throw new Error("Saved brief was not restored");
