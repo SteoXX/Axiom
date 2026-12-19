@@ -465,6 +465,32 @@ impl FeatureThreads for WorkerCli {
     }
 }
 
+impl LocalCli {
+    /// Register a fresh, private planning directory. This is deliberately
+    /// separate from any eventual user-selected repository destination.
+    pub async fn register_brief(
+        &self,
+        path: &std::path::Path,
+        run: axiom_engine::ids::RunId,
+    ) -> Result<ProjectId, Error> {
+        self.worker().pool().await.map_err(|_| Error::Unavailable)?;
+        super::require_flags(&self.0, "project", "add", &["--title"]).await?;
+        if !path.is_absolute()
+            || !tokio::fs::symlink_metadata(path)
+                .await
+                .is_ok_and(|m| m.is_dir())
+        {
+            return Err(Error::ProjectAmbiguous);
+        }
+        let path = path.to_str().ok_or(Error::InvalidInput)?;
+        let name = format!("Axiom-{run}");
+        match cli::execute(&self.0, &["project", "add", path, "--title", &name], None).await {
+            Ok(Reply::Success(text)) => project_receipt(&text, &name, path),
+            _ => Err(Error::Uncertain),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -185,7 +185,7 @@ pub async fn revise(
     Ok(())
 }
 
-fn observe(
+pub(super) fn observe(
     ctx: &Context,
     planner: Planner<SqliteJournal, LocalCli>,
     mut current: Generation,
@@ -204,6 +204,7 @@ fn observe(
                 }
             }
         }
+        let _ = super::product::finish(&owner, &current).await;
     });
 }
 

@@ -163,10 +163,10 @@ def show(t3, args):
 
 
 def main(args, *, milestone="M8", launcher=__file__):
-    require(milestone in ("M8", "M10"))
+    require(milestone in ("M8", "M10", "M11"))
     os.environ.pop("OPENAI_API_KEY", None)
     os.environ.pop("CODEX_API_KEY", None)
-    if milestone == "M10":
+    if milestone in ("M10", "M11"):
         require(not os.environ.get("OPENAI_BASE_URL"))
         if args == ["catalog", "finding"]:
             return supported(*WORK)

@@ -25,7 +25,8 @@ WITH scope AS (
         OR (previous='NativePending' AND json_type(before,'$.binding')='object'
             AND json_extract(before,'$.binding')=json_extract(after,'$.binding')
             AND json_extract(before,'$.revision')=json_extract(after,'$.revision')
-            AND (current IN ('Running','Review') OR json_type(after,'$.state.NonExecutable') IS NOT NULL
+            AND (current IN ('Running','Review') OR json_type(after,'$.state.Product') IS NOT NULL
+                 OR json_type(after,'$.state.NonExecutable') IS NOT NULL
                  OR json_type(after,'$.state.NeedsInput') IS NOT NULL
                  OR json_type(after,'$.state.Options') IS NOT NULL))
     UNION ALL

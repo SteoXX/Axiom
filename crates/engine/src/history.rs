@@ -200,7 +200,7 @@ impl Event {
                 {
                     Status::Waiting
                 }
-                Review | NonExecutable { .. } => Status::Finished,
+                Product(_) | Review | NonExecutable { .. } => Status::Finished,
                 _ => Status::Failed,
             },
             evidence: None,
