@@ -266,6 +266,21 @@ async fn second_window_cannot_steal_preparation_or_commit_receipts() {
     let done = feature::Journal::current(&db).await.unwrap().unwrap();
     assert_eq!(done.id, run.id);
     assert_eq!(done.implementation.unwrap().stage, Stage::Passed);
+    #[cfg(target_os = "linux")]
+    {
+        use axiom_background::setup::{Action, ServiceFailure};
+        let Reply::Discovery(_, checks) = other.workflow(Command::Discover).await.unwrap() else {
+            panic!("missing discovery")
+        };
+        // There is no owned service, but a passed candidate awaiting Git
+        // revalidation must never be treated as an unresolved provider turn.
+        assert!(matches!(
+            other
+                .workflow(Command::Service(checks.revision, Action::Stop))
+                .await,
+            Ok(Reply::Service(Err(ServiceFailure::Stale)))
+        ));
+    }
     assert_eq!(
         fs::read_to_string(path.join("starts"))
             .unwrap()

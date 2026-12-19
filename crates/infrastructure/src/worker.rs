@@ -21,6 +21,7 @@ fn journal_error(error: ScheduleError) -> Error {
         ScheduleError::Storage => Error::Storage,
         ScheduleError::Offline => Error::Provider(ProviderError::Unavailable),
         ScheduleError::Profile => Error::Provider(ProviderError::ProjectAmbiguous),
+        ScheduleError::RepairTooLarge => Error::RepairTooLarge,
         ScheduleError::Limit => Error::Provider(ProviderError::Limit),
         ScheduleError::Worker | ScheduleError::Unconfirmed => Error::Uncertain,
         ScheduleError::Invalid | ScheduleError::Confirmation | ScheduleError::Unapproved => {
@@ -350,6 +351,8 @@ async fn drive_writer<G: Worktrees + CandidateOps>(
             Ok(outcome) => (outcome, None),
             Err(
                 error @ (Error::InvalidCandidate
+                | Error::PatchTooLarge
+                | Error::UnsupportedPatch
                 | Error::NoChanges
                 | Error::TestUnavailable
                 | Error::Git),
@@ -359,7 +362,14 @@ async fn drive_writer<G: Worktrees + CandidateOps>(
                         .is_some_and(|i| !matches!(i.stage, Stage::Testing | Stage::Committing))
             }) =>
             {
-                (Observation::Failed, (error == Error::Git).then_some(error))
+                (
+                    Observation::Failed,
+                    matches!(
+                        error,
+                        Error::Git | Error::UnsupportedPatch | Error::PatchTooLarge
+                    )
+                    .then_some(error),
+                )
             }
             Err(error) => (Observation::Unknown, Some(error)),
         },

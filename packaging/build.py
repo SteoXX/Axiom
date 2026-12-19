@@ -176,7 +176,7 @@ def main():
             "repositories": "Git and project-specific check tools",
             "ai": "T3 Code 0.1.16 and an authorized provider",
             "profiled_starts": (
-                "Dedicated T3CODE_HOME, Python 3.10+, Bubblewrap with temporary overlay, "
+                "Private worker home selected in Setup, Python 3.10+, Bubblewrap with temporary overlay, "
                 "no system Codex policy, Codex CLI 0.178.0 with an existing ChatGPT login"
                 if target == "linux/x86_64" else "Unsupported worker isolation"
             ),

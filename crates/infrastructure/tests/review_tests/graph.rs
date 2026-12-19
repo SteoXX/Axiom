@@ -28,7 +28,7 @@ const CONTRACT_CHECK: &str = "git grep -l -F filter-v1 -- contract/version";
 const BACKEND_CHECK: &str = "git grep -l -F filter-v1 -- backend/reply";
 const UI_CHECK: &str = "git grep -l -F filter-v1 -- ui/label";
 const INTEGRATED_CHECKS: [&str; 2] = [
-    "git grep -l -F filter-v1 -- contract/version backend/reply ui/label",
+    "git grep -F filter-v1 -- contract/version backend/reply ui/label",
     "git ls-files -- contract/version backend/reply ui/label",
 ];
 
@@ -36,7 +36,7 @@ struct Threads<'a> {
     file: Option<&'static str>,
     remove: Option<&'static str>,
     prerequisite: Option<&'a str>,
-    value: &'static str,
+    value: &'a str,
     starts: Cell<usize>,
     completed: Cell<bool>,
 }
@@ -310,11 +310,13 @@ async fn parallel_writers_share_the_committed_contract_and_retry_a_drifted_suite
     for evidence in &suite.evidence {
         assert_eq!(evidence.directory, checked);
         assert_eq!(evidence.exit, Some(0));
-        assert_eq!(
-            evidence.output.lines().collect::<Vec<_>>(),
-            [BACKEND, CONTRACT, UI]
-        );
     }
+    let files = [BACKEND, CONTRACT, UI];
+    assert_eq!(
+        suite.evidence[0].output.lines().collect::<Vec<_>>(),
+        files.map(|name| format!("{name}:{VERSION}"))
+    );
+    assert_eq!(suite.evidence[1].output.lines().collect::<Vec<_>>(), files);
     assert!(db.revalidate_worker(run, operation).await.unwrap());
 
     // Drift the backend writer. Its old check and dependent integration both

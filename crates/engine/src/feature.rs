@@ -102,6 +102,10 @@ pub enum Error {
     NoChanges,
     InvalidCandidate,
     ReviewTooLarge,
+    UnsupportedPatch,
+    PatchTooLarge,
+    ArchiveTooLarge,
+    RepairTooLarge,
     TestUnavailable,
     Collision,
     Unowned,
@@ -242,7 +246,9 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         brief: &str,
         implementation: Option<Implementation>,
     ) -> Result<Run, Error> {
-        if !valid_input(brief) {
+        // An implementation already validated both fields and their joint
+        // budget. The 4 KiB single-field limit applies to a plain feature.
+        if implementation.is_none() && !valid_input(brief) {
             return Err(Error::InvalidInput);
         }
         let current = self.journal.current().await?;

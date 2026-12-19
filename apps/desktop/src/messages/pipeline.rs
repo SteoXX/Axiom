@@ -77,6 +77,7 @@ impl Language {
             Paused => self.lifecycle().resume_hint,
             Unconfirmed => self.lifecycle().uncertain,
             Profile => self.pipeline().profile,
+            RepairTooLarge => self.review_error(axiom_engine::feature::Error::RepairTooLarge),
             Worker => self.translated(
                 "Check the original T3 thread, base branch and checkout before continuing.",
                 "Controlla il thread T3, il ramo di base e il worktree originali prima di continuare.",

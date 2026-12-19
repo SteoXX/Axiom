@@ -22,6 +22,20 @@ impl T3 {
 
     /// Bind the qualified launcher path to the same discovery snapshot as the UI.
     pub async fn local(&self) -> Result<(Discovery, Option<LocalCli>), DiscoveryError> {
+        let (report, cli) = self.for_recovery().await?;
+        Ok((
+            report,
+            if cli::config::unconfigured() {
+                None
+            } else {
+                cli
+            },
+        ))
+    }
+
+    /// Only the original-session reconciliation paths can use a default
+    /// profile. The launcher independently rejects mutating commands.
+    pub async fn for_recovery(&self) -> Result<(Discovery, Option<LocalCli>), DiscoveryError> {
         use Operation::*;
         let path = cli::locate().await?;
         let report = discover(&path).await?;
@@ -496,7 +510,7 @@ impl LocalThreads for LocalCli {
 }
 
 mod feature;
-pub use feature::WorkerCli;
+pub use feature::{PlanningRegistration, WorkerCli};
 mod inspection;
 mod planning;
 

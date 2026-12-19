@@ -1,6 +1,8 @@
 //! Commands that used to own operations in a window. Only observations and
 //! typed, local replies cross this boundary. The original journals still own
 //! intent, expected revisions, authorization, leases and effect receipts.
+mod binding;
+pub use binding::BindingError;
 mod build;
 mod product;
 pub mod review;
@@ -64,11 +66,12 @@ pub enum Command {
     Build(ProjectId, i64, Box<axiom_engine::product::build::Action>),
     Product(ProjectId, i64, Box<axiom_engine::product::Action>),
     Discover,
-    StartService,
+    Service(RequestId, crate::setup::Action),
     Links,
     Eligibility,
     PlanningLink(Box<decisions::Context>),
     Catalog(i64, Change),
+    BindPlanning(i64, ProjectId),
     Analyze(ProjectId, Box<catalog::Repository>, Vec<String>),
     AcknowledgeCheck(ProjectId, OperationId, u8),
     Filter(ProjectId, history::Filter, history::Filter),
@@ -135,11 +138,12 @@ pub enum Reply {
         Result<(Discovery, bool), DiscoveryError>,
         crate::setup::Diagnostics,
     ),
-    Service(Result<(), DiscoveryError>),
+    Service(Result<(), crate::setup::ServiceFailure>),
     Links(Result<Inventory, LinkError>),
     Eligibility(Result<scheduler::Provider, scheduler::Error>),
     PlanningLink(Option<String>),
     Catalog(Result<(), catalog::Error>),
+    Binding(Result<(), BindingError>),
     Analysis(Result<(), defects::Error>),
     Filter(Result<(), history::Error>),
     Preferences(Box<Result<Settings, history::Error>>),
@@ -179,7 +183,8 @@ impl Command {
         }
         matches!(
             self,
-            Self::StartService
+            Self::Service(_, crate::setup::Action::Start)
+                | Self::BindPlanning(..)
                 | Self::Clarify(_, Clarify::Start(..) | Clarify::Answer(..))
                 | Self::Implement(
                     _,
@@ -220,7 +225,7 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
             Reply::Product(product::dispatch(ctx, project, sequence, *action).await)
         }
         Command::Discover => ctx.discover().await,
-        Command::StartService => Reply::Service(ctx.start_service().await),
+        Command::Service(revision, action) => Reply::Service(ctx.service(revision, action).await),
         Command::Links => Reply::Links(T3.links().await),
         Command::Eligibility => Reply::Eligibility(match crate::scheduler::worker().await {
             Ok(cli) => cli.pool().await,
@@ -241,6 +246,9 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
         }
         Command::Analyze(project, repo, commands) => {
             Reply::Analysis(analyze(ctx, project, *repo, commands).await)
+        }
+        Command::BindPlanning(revision, project) => {
+            Reply::Binding(binding::bind(ctx, revision, project).await)
         }
         Command::Catalog(expected, change) => {
             Reply::Catalog(db.change_catalog(expected, change).await.map(drop))

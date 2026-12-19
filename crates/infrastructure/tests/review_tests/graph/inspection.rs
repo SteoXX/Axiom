@@ -1,5 +1,6 @@
 //! Real worktrees, process checks and SQLite. Only model replies are scripted.
 mod consent;
+mod context;
 mod failure;
 mod pinned;
 mod product;
@@ -15,6 +16,15 @@ use axiom_engine::{
     scheduler::Provider,
 };
 use axiom_infrastructure::inspection::Stage;
+
+fn coverage(job: &Job) -> Option<axiom_engine::inspection::Coverage> {
+    job.context
+        .as_ref()
+        .map(|ctx| axiom_engine::inspection::Coverage {
+            files: ctx.files.iter().map(|f| f.id).collect(),
+            integration: "Checked the shared contract against all consumers".into(),
+        })
+}
 
 struct Reviewer {
     value: &'static str,
@@ -93,6 +103,7 @@ impl ReviewThreads for Reviewer {
             return Err(error);
         }
         let mut report = Report {
+            coverage: coverage(job),
             vector: c.vector.clone(),
             criteria: vec![Decision {
                 criterion: 1,
@@ -102,7 +113,7 @@ impl ReviewThreads for Reviewer {
             findings: vec![],
             resolutions: vec![],
         };
-        let defect = Item {
+        let mut defect = Item {
             severity: Severity::High,
             description: "Missing the date boundary in the filter".into(),
             impact: "The first day of the selected period is omitted".into(),
@@ -113,6 +124,15 @@ impl ReviewThreads for Reviewer {
             kind: Kind::Behavior,
             disputed: self.dispute,
         };
+        if c.changes
+            .values()
+            .any(|change| change.owners.contains_key("ui/client.js"))
+        {
+            defect.description =
+                "Compare ui/client.js with contract/version. The client requires filter-v1 fixed."
+                    .into();
+            defect.impact = "The client rejects the version in the integrated checkout.".into();
+        }
         if self.value != "clean" {
             report.findings.push(defect.clone());
         } else if let Some(first) = job.packet.prior.iter().find(|f| f.blocking()) {
@@ -175,7 +195,7 @@ impl ReviewThreads for Reviewer {
     }
 }
 
-async fn writer(dir: &Path, db: &SqliteJournal, value: &'static str, success: bool) -> Run {
+async fn writer(dir: &Path, db: &SqliteJournal, value: &str, success: bool) -> Run {
     let launch = db.reserve(&provider()).await.unwrap().unwrap();
     let mut threads = Threads::new(Some(CONTRACT), None);
     threads.value = value;
@@ -202,7 +222,7 @@ async fn ready(dir: &Path) -> (SqliteJournal, RunId, Run) {
 
 async fn ready_with(
     dir: &Path,
-    initial: &'static str,
+    initial: &str,
     settings: Overrides,
     reviewer: Option<axiom_engine::profiles::Definition>,
 ) -> (SqliteJournal, RunId, Run) {

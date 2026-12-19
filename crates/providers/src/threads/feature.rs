@@ -163,7 +163,7 @@ impl LocalCli {
     }
 
     async fn check_defaults(&self) -> Result<(), Error> {
-        let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
+        let home = cli::config::home().ok_or(Error::ProjectAmbiguous)?;
         let Ok(Reply::Success(policy)) = cli::execute(&self.0, &["policy", "show"], None).await
         else {
             return Err(Error::Unavailable);
@@ -345,7 +345,7 @@ impl WorkerCli {
             capacity: u16::MAX,
             ..Provider::default()
         };
-        let Some(home) = std::env::var_os("T3CODE_HOME") else {
+        let Some(home) = cli::config::home() else {
             return ordinary;
         };
         let saved = match read_receipt(std::path::Path::new(&home)).await {
@@ -372,7 +372,7 @@ impl WorkerCli {
         if !cfg!(target_os = "linux") {
             return Err(Error::Unavailable);
         }
-        let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
+        let home = cli::config::home().ok_or(Error::ProjectAmbiguous)?;
         let home = std::path::Path::new(&home);
         let Ok(Reply::Success(policy)) = cli::execute(&self.cli.0, &["policy", "show"], None).await
         else {
@@ -465,16 +465,25 @@ impl FeatureThreads for WorkerCli {
     }
 }
 
+pub enum PlanningRegistration {
+    Project(ProjectId),
+    Product(axiom_engine::ids::RunId),
+}
+
 impl LocalCli {
+    pub async fn check_brief_registration(&self) -> Result<(), Error> {
+        self.worker().pool().await.map_err(|_| Error::Unavailable)?;
+        super::require_flags(&self.0, "project", "add", &["--title"]).await
+    }
+
     /// Register a fresh, private planning directory. This is deliberately
     /// separate from any eventual user-selected repository destination.
     pub async fn register_brief(
         &self,
         path: &std::path::Path,
-        run: axiom_engine::ids::RunId,
+        identity: PlanningRegistration,
     ) -> Result<ProjectId, Error> {
-        self.worker().pool().await.map_err(|_| Error::Unavailable)?;
-        super::require_flags(&self.0, "project", "add", &["--title"]).await?;
+        self.check_brief_registration().await?;
         if !path.is_absolute()
             || !tokio::fs::symlink_metadata(path)
                 .await
@@ -483,7 +492,10 @@ impl LocalCli {
             return Err(Error::ProjectAmbiguous);
         }
         let path = path.to_str().ok_or(Error::InvalidInput)?;
-        let name = format!("Axiom-{run}");
+        let name = match identity {
+            PlanningRegistration::Project(id) => format!("Axiom-{id}"),
+            PlanningRegistration::Product(run) => format!("Axiom-{run}"),
+        };
         match cli::execute(&self.0, &["project", "add", path, "--title", &name], None).await {
             Ok(Reply::Success(text)) => project_receipt(&text, &name, path),
             _ => Err(Error::Uncertain),

@@ -21,3 +21,8 @@
   #setup-gates dt { grid-row: 1; }
   #setup #setup-gates dd { grid-row: 2; text-align: start; }
 }
+#setup .worker-paths { display: grid; gap: .75rem; margin: 1rem 0; min-width: 0; }
+#setup .worker-paths label { display: grid; gap: .35rem; min-width: 0; font-size: .88rem; }
+#setup .worker-paths input { box-sizing: border-box; min-width: 0; width: 100%; }
+#setup button { white-space: normal; max-width: 100%; }
+#setup-stop { margin-top: .85rem; }

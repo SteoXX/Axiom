@@ -41,9 +41,51 @@ async fn composed_checks_survive_restart_and_run_again_on_the_repaired_revision(
         drive(&db, &grant, &worker, Step::Start(&root))
             .await
             .unwrap();
+        let path = db
+            .worker_run(grant.lease.operation)
+            .await
+            .unwrap()
+            .unwrap()
+            .path;
+        // The combined 50-file change includes all three writers, a schema
+        // migration, generated data and a lockfile. Nothing may be elided.
+        match name {
+            "contract" => fs::write(
+                path.join("contract/schema.json"),
+                r#"{"date":"controlled by contract/version"}"#,
+            )
+            .unwrap(),
+            "backend" => {
+                fs::write(
+                    path.join("backend/001.sql"),
+                    "ALTER TABLE events ADD COLUMN date TEXT;",
+                )
+                .unwrap();
+                // Generate more than 32 KiB of check output in a real detached suite.
+                fs::write(path.join(BACKEND), "filter-v1\n".repeat(2200)).unwrap();
+            }
+            _ => {
+                fs::write(path.join("ui/package.lock"), "filter=1.0.0").unwrap();
+                fs::write(
+                    path.join("ui/client.js"),
+                    "export const requiredContract = 'filter-v1 fixed';",
+                )
+                .unwrap();
+            }
+        }
+        let count = if name == "contract" { 15 } else { 14 };
+        for i in 0..count {
+            let item = format!("{name}/generated_{i}.txt");
+            fs::write(
+                path.join(item),
+                "Città di prova • generated data\n".repeat(30),
+            )
+            .unwrap();
+        }
         finish(&db, &grant, &worker).await;
     }
     let composed = check_only(&db, &root).await;
+    assert!(composed.evidence[0].output.contains("[…]"));
     let reviewer = Reviewer::reporting(VERSION);
     assert_eq!(db.start_review(run, &reviewer).await.unwrap(), None);
     assert_eq!(reviewer.starts.get(), 0);
@@ -65,8 +107,29 @@ async fn composed_checks_survive_restart_and_run_again_on_the_repaired_revision(
     let db = SqliteJournal::open(dir.path()).await.unwrap();
     assert_eq!(original.candidate().vector, composed.vector);
     assert_eq!(original.candidate().checks.len(), 5);
+    let ctx = original.job.context.as_ref().unwrap();
+    assert_eq!(ctx.files.len(), 50);
+    eprintln!(
+        "integrated: {} patch, {} input, {} echo",
+        ctx.patch_bytes, ctx.input_bytes, ctx.echo_bytes
+    );
+    let prompt = original.job.prompt().unwrap();
+    assert!(!prompt.contains("[…]"));
+    for expected in [
+        "schema.json",
+        "001.sql",
+        "package.lock",
+        "client.js",
+        "generated_14.txt",
+    ] {
+        assert!(prompt.contains(expected));
+    }
     let assessed = db.inspect_review(run, &reviewer).await.unwrap();
     assert_eq!(assessed.job.id, original.job.id);
+    assert_eq!(assessed.job.prompt().unwrap(), prompt);
+    assert!(!assessed.clear());
+    assert_eq!(assessed.findings[0].owner.to_string(), "contract");
+    assert_eq!(assessed.findings[0].sha, composed.vector[&repo]);
     assert_eq!(reviewer.starts.get(), 1);
     assert_eq!(db.repair_budget(run).await.unwrap(), charged);
     db.repair_review(run, assessed.revision).await.unwrap();
@@ -81,6 +144,10 @@ async fn composed_checks_survive_restart_and_run_again_on_the_repaired_revision(
     let result = db.start_review(run, &clean).await.unwrap().unwrap();
     assert_eq!(result.candidate().plan, *approved.plan().unwrap());
     assert_eq!(result.candidate().checks.len(), 5);
+    assert_ne!(result.job.id, assessed.job.id);
+    assert_ne!(result.job.prompt().unwrap(), prompt);
+    assert!(!result.job.covers(assessed.report.as_ref().unwrap()));
+    assert_eq!(result.job.context.as_ref().unwrap().files.len(), 50);
     assert!(
         result
             .candidate()

@@ -100,14 +100,21 @@ esac
     assert_eq!(env::var_os("AXIOM_T3_PATH").unwrap(), home.join("t3"));
     let cli = axiom_providers::T3.local().await.unwrap().1.unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let (db, run, _) = ready(dir.path()).await;
+    let body = format!("{VERSION}\n{}", "\\".repeat(60 * 1024));
+    let (db, run, _) = ready_with(dir.path(), &body, Overrides::default(), None).await;
     let pending = db.start_review(run, &cli).await.unwrap().unwrap();
+    let ctx = pending.job.context.as_ref().unwrap();
+    assert!(ctx.echo_bytes > 240 * 1024);
+    assert_eq!(
+        fs::read_to_string(home.join("prompt")).unwrap(),
+        pending.job.prompt().unwrap()
+    );
     assert_eq!(pending.requested_route, Some(Profile::LocalCodex));
     assert_eq!(pending.observed_route, None);
     db.close().await;
     let db = SqliteJournal::open(dir.path()).await.unwrap();
     assert_eq!(db.review(run).await.unwrap(), Some(pending.clone()));
-    let report = json!({
+    let mut report = json!({
         "thread": {
             "threadId": pending.binding.as_ref().unwrap().thread, "projectId": pending.job.project,
             "title": pending.job.title(), "model":"gpt-6.2-sol","providerInstanceId":"codex",
@@ -139,6 +146,24 @@ esac
     let db = SqliteJournal::open(dir.path()).await.unwrap();
     assert_eq!(db.review(run).await.unwrap(), Some(observed.clone()));
     assert_eq!(db.inspect_review(run, &cli).await.unwrap(), observed);
+    report["thread"]["status"] = json!("completed");
+    report["thread"]["activeRunId"] = json!(null);
+    report["messages"].as_array_mut().unwrap().push(json!({
+        "role":"assistant", "runId":"test",
+        "text":json!({
+            "vector":observed.candidate().vector,"coverage":coverage(&observed.job),
+            "criteria":[{"criterion":1,"met":true,"evidence":CONTRACT_CHECK}],
+            "findings":[],"resolutions":[]
+        }).to_string()
+    }));
+    let mut truncated = report.clone();
+    truncated["messages"][0]["text"] = json!(&observed.job.prompt().unwrap()[..100]);
+    fs::write(home.join("report"), truncated.to_string()).unwrap();
+    assert!(db.inspect_review(run, &cli).await.is_err());
+    assert_eq!(db.review(run).await.unwrap(), Some(observed));
+    assert!(report.to_string().len() < 512 * 1024);
+    fs::write(home.join("report"), report.to_string()).unwrap();
+    assert!(db.inspect_review(run, &cli).await.unwrap().clear());
 }
 
 #[tokio::test]
@@ -218,9 +243,10 @@ async fn reviewer_budget_counts_a_lost_receipt_across_repair_and_catalog_reset()
             .decision,
         *review.job.routing.unwrap()
     );
+    let exhausted = context::ProbeReview(reviewer, context::Fault::NeverCall);
     assert_eq!(
-        db.start_review(run, &reviewer).await,
+        db.start_review(run, &exhausted).await,
         Err(feature::Error::Provider(ProviderError::Limit))
     );
-    assert_eq!(reviewer.starts.get(), 1);
+    assert_eq!(exhausted.0.starts.get(), 1);
 }

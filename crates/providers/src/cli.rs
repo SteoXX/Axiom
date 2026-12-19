@@ -1,3 +1,4 @@
+pub(crate) mod config;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 
@@ -33,7 +34,7 @@ impl<'a> Input<'a> {
         match self {
             Self::Standard(s) if s.len() <= MAX_INPUT => Ok(s),
             Self::Review(s) if s.len() <= MAX_REVIEW_INPUT => Ok(s),
-            Self::Inspection(s) if s.len() <= axiom_engine::inspection::MAX_PRODUCT_REVIEW => Ok(s),
+            Self::Inspection(s) if s.len() <= axiom_engine::inspection::MAX_REVIEW_INPUT => Ok(s),
             _ => Err(DiscoveryError::InvalidOutput),
         }
     }
@@ -51,8 +52,9 @@ pub struct T3;
 
 pub(super) async fn locate() -> Result<PathBuf, DiscoveryError> {
     tokio::task::spawn_blocking(|| {
+        let paths = config::WorkerPaths::effective()?;
         resolve(
-            env::var_os("AXIOM_T3_PATH").as_deref(),
+            (!paths.t3.as_os_str().is_empty()).then_some(paths.t3.as_os_str()),
             env::var_os("PATH").as_deref(),
             env::home_dir(),
         )
@@ -180,7 +182,6 @@ fn spawn(mut command: CommandWrap) -> Result<ProbeChild, InvocationError> {
         })
 }
 
-#[cfg(target_os = "linux")]
 async fn initialized_home(home: &Path) -> bool {
     use tokio::fs::symlink_metadata;
     if !home.is_absolute() || !symlink_metadata(home).await.is_ok_and(|m| m.is_dir()) {
@@ -208,9 +209,22 @@ async fn initialized_home(home: &Path) -> bool {
 }
 
 impl Probe for PathBuf {
-    #[cfg(target_os = "linux")]
+    fn fresh_readiness(&self) -> super::Readiness {
+        if config::unconfigured() {
+            super::Readiness::Unverified
+        } else {
+            super::Readiness::NotReady
+        }
+    }
+
     async fn fresh_home(&self) -> bool {
-        let Some(home) = env::var_os("T3CODE_HOME") else {
+        let Some(home) = config::home() else {
+            if config::unconfigured() {
+                let Some(user) = env::home_dir() else {
+                    return true;
+                };
+                return !initialized_home(&user.join(".t3")).await;
+            }
             return false;
         };
         !initialized_home(Path::new(&home)).await
@@ -269,7 +283,50 @@ async fn execute_bounded(
         .parent()
         .filter(|dir| dir.is_absolute())
         .ok_or(InvocationError::NotStarted(DiscoveryError::InvalidPath))?;
-    let mut command = Command::new(path);
+    // The original default home is available only for bounded queries.
+    // Keep the entire filesystem read-only inside this CLI child. Never
+    // initialize the user's profile or fall back if isolation is unavailable.
+    let mut command =
+        if config::unconfigured() && args != ["--version"] && !args.ends_with(&["--help"]) {
+            if !matches!(
+                args,
+                ["status", "--json"]
+                    | ["environment", "list", "--json"]
+                    | ["thread", "list", "--project", _, "--json"]
+                    | ["thread", "show" | "configure", _, "--json"]
+                    | ["thread", "show", _, "--messages", "100", "--json"]
+            ) || input.is_some()
+            {
+                return Err(InvocationError::NotStarted(DiscoveryError::Denied));
+            }
+            let home = env::home_dir()
+                .ok_or(InvocationError::NotStarted(DiscoveryError::InvalidPath))?
+                .join(".t3");
+            if !initialized_home(&home).await {
+                return Err(InvocationError::NotStarted(DiscoveryError::Denied));
+            }
+            let mut query = Command::new("/usr/bin/bwrap");
+            query
+                .args([
+                    "--die-with-parent",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--dev",
+                    "/dev",
+                    "--proc",
+                    "/proc",
+                    "--",
+                ])
+                .arg(path)
+                .env("T3CODE_HOME", home);
+            query
+        } else {
+            Command::new(path)
+        };
+    if let Some(home) = config::home() {
+        command.env("T3CODE_HOME", home);
+    }
     command
         .args(args)
         .current_dir(dir)
@@ -280,6 +337,8 @@ async fn execute_bounded(
         })
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CODEX_API_KEY")
         .env("NO_COLOR", "1")
         .env("DO_NOT_TRACK", "1");
     let mut command = CommandWrap::from(command);
@@ -533,7 +592,7 @@ mod tests {
         assert!(Input::Standard(&text).bounded().is_err());
         assert_eq!(Input::Review(&text).bounded().unwrap(), text);
         assert!(Input::Review(&(text + "x")).bounded().is_err());
-        let largest = "è".repeat(axiom_engine::inspection::MAX_PRODUCT_REVIEW / 2);
+        let largest = "è".repeat(axiom_engine::inspection::MAX_REVIEW_INPUT / 2);
         assert!(Input::Inspection(&largest).bounded().is_ok());
         assert!(Input::Inspection(&(largest + "x")).bounded().is_err());
     }

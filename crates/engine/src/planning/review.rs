@@ -290,11 +290,14 @@ impl Generation {
                 }
             }
         }
-        if outcome == Outcome::Continue {
+        workspace.plan = Some(plan);
+        if outcome == Outcome::Continue
+            && crate::execution::check_worker_inputs(self).is_ok()
+            && let Some(plan) = self.workspace.as_mut().and_then(|w| w.plan.as_mut())
+        {
             plan.disposition = Disposition::Automatic;
             plan.endorse(self.revision);
         }
-        workspace.plan = Some(plan);
         State::Review
     }
 
@@ -329,6 +332,7 @@ impl Generation {
                 next.revision = self.revision.next()?;
             }
             Edit::Approve if plan.disposition == Disposition::Awaiting => {
+                crate::execution::check_worker_inputs(self).map_err(Error::Invalid)?;
                 plan.endorse(self.revision);
                 plan.disposition = Disposition::Approved;
             }

@@ -1,7 +1,7 @@
 //! Candidate commits and explicit local checks in a single owned worktree.
 use crate::git::{
-    Git, OwnedChild, canonical, checkout, executable, exists, git, head, isolated_git, line,
-    local_command, visible_index,
+    Git, Mode, OwnedChild, canonical, checkout, executable, exists, git, head, isolated_git, line,
+    local_command, run_git, visible_index,
 };
 use axiom_engine::{
     feature::{Error, Run, Worktrees},
@@ -58,6 +58,10 @@ pub(crate) async fn changes(directory: &Path, base: &str, sha: String) -> Result
         "--no-ext-diff",
         "--no-textconv",
         "--no-renames",
+        "--submodule=short",
+        "--output-indicator-new=+",
+        "--output-indicator-old=-",
+        "--output-indicator-context= ",
         "--ignore-submodules=none",
         "--src-prefix=a/",
         "--dst-prefix=b/",
@@ -66,9 +70,9 @@ pub(crate) async fn changes(directory: &Path, base: &str, sha: String) -> Result
     ];
     let mut listing = args.to_vec();
     listing.extend(["--name-only", "-z", "--"]);
-    let names = git(directory, &listing).await?;
+    let (_, names) = run_git(directory, &listing, Mode::Patch).await?;
     let files: Vec<_> = std::str::from_utf8(&names)
-        .map_err(|_| Error::InvalidCandidate)?
+        .map_err(|_| Error::UnsupportedPatch)?
         .split_terminator('\0')
         .map(str::to_owned)
         .collect();
@@ -77,11 +81,11 @@ pub(crate) async fn changes(directory: &Path, base: &str, sha: String) -> Result
     }
     let mut patch = args.to_vec();
     patch.push("--");
-    let bytes = git(directory, &patch).await?;
-    if bytes.is_empty() || bytes.len() > 1024 * 1024 {
+    let (_, bytes) = run_git(directory, &patch, Mode::Patch).await?;
+    if bytes.is_empty() {
         return Err(Error::InvalidCandidate);
     }
-    let diff = String::from_utf8(bytes).map_err(|_| Error::InvalidCandidate)?;
+    let diff = String::from_utf8(bytes).map_err(|_| Error::UnsupportedPatch)?;
     Ok(Candidate {
         sha: sha.try_into().map_err(|_| Error::InvalidCandidate)?,
         files,
@@ -217,7 +221,12 @@ impl CandidateOps for Git {
             ],
         )
         .await?;
-        let candidate = self.inspect(run).await.map_err(|_| Error::Uncertain)?;
+        let candidate = self.inspect(run).await.map_err(|e| match e {
+            // The owned commit exists. Its unrepresentable patch is a known
+            // terminal failure, never an invitation to start another writer.
+            Error::PatchTooLarge | Error::UnsupportedPatch => e,
+            _ => Error::Uncertain,
+        })?;
         if candidate.sha.as_str() != sha {
             return Err(Error::Uncertain);
         }

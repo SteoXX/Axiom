@@ -10,11 +10,41 @@ Use Critical, High, Medium, Low, Suggestion or Cosmetic. Choose kind Behavior, C
 const GROUPS: &str = r#"
 For a key with blocking_evidence, account for each distinct listed line. Repeat every remaining blocker at blocking severity with its original citation if still present. For fixes in a changed file, give one resolution for the key with a distinct repair line per fixed blocker separated by JSON \n. A deletion covers only its matching prior addition. For a partial fix include both the resolution and remaining findings. A file leaving the diff still needs only one matching check."#;
 
+const COVERAGE: &str = r#"
+Review every indexed file, including generated files, lockfiles, data changes and migrations. File start and end are byte offsets in the original UTF-8 diff. Trace the integrated behavior across components, producers and consumers, schemas, compatibility, error paths and tests. In coverage.files replace [1,2] with every reviewed file id in ascending order, exactly once. If anything was missing or unreadable leave its id out. An incomplete list blocks acceptance. For a single component describe its interaction with the surrounding system. Also report every actual defect in findings."#;
+
 impl Job {
     /// Keep the exact prompt reproducible for lost launch acknowledgements.
     /// No project registrations, local checkout roots, session identifiers,
     /// raw test logs, policy settings or scheduler receipts cross this port.
     pub fn prompt(&self) -> Result<String, Error> {
+        if let Some(saved) = &self.context {
+            let (measured, prompt) = self.measured()?;
+            if saved != &measured {
+                return Err(Error::Stale);
+            }
+            return Ok(prompt);
+        }
+        // Recreate pending legacy requests byte for byte, including the old limits.
+        let value = self.render(None);
+        let limit = if self
+            .packet
+            .candidate
+            .plan
+            .impacts
+            .contains(&planning::review::Impact::NewProduct)
+        {
+            32 * 1024
+        } else {
+            16 * 1024
+        };
+        if value.len() > limit {
+            return Err(Error::ReviewTooLarge);
+        }
+        Ok(value)
+    }
+
+    pub(super) fn render(&self, files: Option<&[File]>) -> String {
         let c = &self.packet.candidate;
         let conventions: BTreeMap<_, _> = c
             .input
@@ -34,7 +64,7 @@ impl Job {
                 })
             })
             .collect();
-        let data = json!({
+        let mut data = json!({
             "candidate": {
                 "brief": c.input.brief, "criteria": c.input.criteria, "conventions": conventions,
                 "plan": {"rationale": c.plan.rationale, "impacts": c.plan.impacts, "tasks": tasks},
@@ -57,22 +87,28 @@ impl Job {
             .agent
             .as_ref()
             .map_or_else(String::new, |p| p.guidance());
-        let value = format!(
-            "{}\n{guidance}{INSTRUCTIONS}{groups}\nPacket:\n{data}",
-            self.title()
-        );
-        let limit = if c
-            .plan
-            .impacts
-            .contains(&planning::review::Impact::NewProduct)
-        {
-            MAX_PRODUCT_REVIEW
+        let instructions = if let Some(files) = files {
+            data["files"] = json!(files);
+            let shape = INSTRUCTIONS.replace(
+                r#""resolutions":[]}"#,
+                r#""resolutions":[],"coverage":{"files":[1,2],"integration":"specific interaction checked and result"}}"#,
+            );
+            let metadata = if c
+                .changes
+                .values()
+                .any(|change| change.diff.lines().any(assess::mode_line))
+            {
+                "\nFor a mode change or empty file you may instead cite an exact old mode, new mode, new file mode or deleted file mode line from that file. For a resolution cite a new operation or a passing check if the file left the diff."
+            } else {
+                ""
+            };
+            format!("{shape}{groups}{COVERAGE}{metadata}")
         } else {
-            16 * 1024
+            format!("{INSTRUCTIONS}{groups}")
         };
-        if value.len() > limit {
-            return Err(Error::ReviewTooLarge);
-        }
-        Ok(value)
+        format!(
+            "{}\n{guidance}{instructions}\nPacket:\n{data}",
+            self.title()
+        )
     }
 }

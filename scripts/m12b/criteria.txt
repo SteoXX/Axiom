@@ -1,0 +1,3 @@
+Inclusive strict ISO date and case-sensitive category filters combine on GET /api/expenses. Preserve item order and existing fields. Only matched cents contribute to totalCents. Unknown categories or empty results give [] and 0, missing or blank filters are unrestricted.
+GET /api/expenses.csv accepts the same filters and returns a UTF-8 CSV attachment with id,date,category,note,cents, correct quoting, and just the header when empty. Both endpoints reject invalid or reversed dates with 400.
+Provide labeled #from, #to and #category, #apply, #export and visible #error on invalid dates. Applying updates #rows, #total in integer cents and the CSV link. Clearing restores all rows. Keep /health, no-filter data and existing tests working.

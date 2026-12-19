@@ -2,7 +2,10 @@
 
 mod cli;
 mod linked;
-pub use cli::T3;
+pub use cli::{
+    T3,
+    config::{ServiceFailure, WorkerPaths, WorkerTools},
+};
 
 use axiom_engine::provider::{Discover, Discovery, DiscoveryError, Operation, Readiness, Support};
 use semver::Version;
@@ -22,6 +25,10 @@ enum Reply {
 }
 
 trait Probe {
+    fn fresh_readiness(&self) -> Readiness {
+        Readiness::NotReady
+    }
+
     async fn fresh_home(&self) -> bool {
         false
     }
@@ -190,7 +197,7 @@ fn project_missing(error: &str, identifier: &str) -> bool {
 async fn server_readiness(cli: &impl Probe) -> Result<Readiness, DiscoveryError> {
     // All callers, including the linked inventory, share this boundary.
     if cli.fresh_home().await {
-        return Ok(Readiness::NotReady);
+        return Ok(cli.fresh_readiness());
     }
     let reply = cli
         .run(&["thread", "list", "--project", NIL_PROJECT, "--json"])
@@ -225,7 +232,7 @@ async fn server_readiness(cli: &impl Probe) -> Result<Readiness, DiscoveryError>
 mod tests;
 
 mod threads;
-pub use threads::{LocalCli, WorkerCli};
+pub use threads::{LocalCli, PlanningRegistration, WorkerCli};
 
 #[cfg(target_os = "linux")]
 pub use cli::service::WorkerService;

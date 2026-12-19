@@ -157,7 +157,18 @@ pub(super) fn Panel(
                     for (repository,sha) in &r.candidate().vector {
                         code {"{repository} · SHA {sha}"}
                     }
+                    if let Some(ctx)=&r.job.context {
+                        p { strong { "{l.coverage} · {ctx.files.len()} {l.files}" }
+                            " · {l.input} {ctx.input_bytes} B · Git {ctx.patch_bytes} B"
+                        }
+                        for file in &ctx.files {
+                            code { "#{file.id} · {file.repository} · {file.path} · {l.owner} {file.owner}" }
+                        }
+                    }
                     if let Some(report)=&r.report{
+                        if let Some(coverage)=&report.coverage {
+                            p { strong { "{l.integrated} · " } "{coverage.integration}" }
+                        }
                         for decision in &report.criteria {
                             p { strong {"#{decision.criterion} · " if decision.met {"{l.met}"} else {"{l.unmet}"} }
                                 if let Some(text)=r.candidate().input.criteria.get(usize::from(decision.criterion.saturating_sub(1))) { " · {text}" }

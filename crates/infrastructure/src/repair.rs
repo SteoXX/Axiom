@@ -15,6 +15,7 @@ fn failure(error: ScheduleError) -> Error {
     match error {
         ScheduleError::Storage => Error::Storage,
         ScheduleError::Stale | ScheduleError::Unapproved => Error::Stale,
+        ScheduleError::RepairTooLarge => Error::RepairTooLarge,
         ScheduleError::Limit => Error::Provider(axiom_engine::clarification::Error::Limit),
         _ => Error::InvalidInput,
     }
@@ -54,8 +55,9 @@ pub(super) async fn append(
     expected_sequence: i64,
     request: RequestId,
     findings: &[Finding],
+    root: &std::path::Path,
 ) -> Result<(), Error> {
-    extend(db, run, expected_sequence, request, |s, g| {
+    extend(db, run, expected_sequence, request, Some(root), |s, g| {
         Extension::repair(s, g, findings)
     })
     .await
@@ -68,7 +70,7 @@ pub(super) async fn verify(
     request: RequestId,
     missing: &BTreeSet<TaskId>,
 ) -> Result<(), Error> {
-    extend(db, run, expected_sequence, request, |_, _| {
+    extend(db, run, expected_sequence, request, None, |_, _| {
         Extension::verify(missing)
     })
     .await
@@ -79,6 +81,7 @@ async fn extend(
     run: RunId,
     expected_sequence: i64,
     request: RequestId,
+    root: Option<&std::path::Path>,
     build: impl FnOnce(&Schedule, &Generation) -> Result<Extension, ScheduleError>,
 ) -> Result<(), Error> {
     let (mut schedule, mut generation) = scheduler::load(db, run)
@@ -99,7 +102,7 @@ async fn extend(
         .map_err(|_| Error::Stale)?;
     let extension = build(&schedule, &generation).map_err(failure)?;
     extension
-        .enqueue(&mut schedule, &mut generation)
+        .enqueue(&mut schedule, &mut generation, root)
         .map_err(failure)?;
     scheduler::extend(db, &schedule, request)
         .await

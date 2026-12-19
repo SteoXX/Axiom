@@ -143,6 +143,8 @@ Plan, design, implement and package a new application in accepted increments. Se
 
 Validate usability, recovery, cost and hands-on time against a baseline. Produce tested native packages.
 
+[M12B · Operational readiness](https://github.com/SteoXX/Axiom/issues/82) follows the initial packaging work in [#81](https://github.com/SteoXX/Axiom/pull/81). It covers [desktop setup](m12b-setup.md), [complete reviews](m12b-review.md) and [one installed feature trial](m12b.md). The paired study and release decision below keep their original criteria.
+
 | Issue | Deliverable | Depends on |
 | --- | --- | --- |
 | [#39](https://github.com/SteoXX/Axiom/issues/39) | Package native builds and validate clean installations ([#32 suspended for T3 only](adr/025-native.md)) | [#35](https://github.com/SteoXX/Axiom/issues/35), [#38](https://github.com/SteoXX/Axiom/issues/38) |

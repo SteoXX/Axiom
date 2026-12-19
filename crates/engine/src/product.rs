@@ -23,6 +23,9 @@ pub enum Error {
     Unavailable,
     Uncertain,
     ReviewTooLarge,
+    UnsupportedPatch,
+    PatchTooLarge,
+    ArchiveTooLarge,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

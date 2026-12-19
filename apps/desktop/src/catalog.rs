@@ -4,6 +4,7 @@ use crate::{
     messages::Language,
     profile_path,
 };
+use axiom_background::workflows::BindingError;
 use axiom_engine::{
     catalog::{Catalog, Change, Error, Project, Registration, Repository, Target, Work},
     clarification::{self, ProjectId},
@@ -24,6 +25,7 @@ pub(crate) struct State {
     generation: u64,
     inspection: u64,
     confirming: bool,
+    binding: Option<BindingError>,
 }
 
 #[derive(Default)]
@@ -128,6 +130,7 @@ impl State {
         self.draft = draft;
         self.error = None;
         self.confirming = false;
+        self.binding = None;
     }
 
     fn select(&mut self, id: Option<ProjectId>) {
@@ -136,6 +139,28 @@ impl State {
             .or_else(|| self.data.projects.first());
         self.edit(project.map(Draft::project).unwrap_or_default());
     }
+}
+
+fn bind_planning(mut state: Signal<State>, count: Signal<usize>, id: ProjectId, revision: i64) {
+    use axiom_background::workflows::{Command, Reply};
+    if state.peek().busy || state.peek().needs_refresh() || state.peek().data.revision != revision {
+        return;
+    }
+    state.write().busy = true;
+    state.write().binding = None;
+    crate::canvas::spawn_for_tool(state, async move {
+        let reply = crate::lifecycle::submit(Command::BindPlanning(revision, id)).await;
+        state.write().busy = false;
+        match reply {
+            Ok(Reply::Binding(Ok(()))) => {
+                // Force the catalog projection to replace the old draft.
+                state.write().error = Some(Error::SavedNeedsRefresh);
+                dispatch(state, count, None);
+            }
+            Ok(Reply::Binding(Err(problem))) => state.write().binding = Some(problem),
+            _ => state.write().binding = Some(BindingError::Unconfirmed),
+        }
+    });
 }
 
 async fn load(expected: i64, change: Option<Change>) -> Result<Catalog, Error> {
@@ -283,6 +308,8 @@ pub(crate) fn Projects(
     let copy = language.catalog();
     let draft = &view.draft;
     let selected = draft.project.and_then(|id| view.data.project(id));
+    let ready = crate::setup::worker_ready();
+    let revision = view.data.revision;
     let archived = selected.is_some_and(|p| p.archived);
     let active = selected.is_some_and(|p| view.data.busy(p.id));
     let busy = view.busy || view.needs_refresh();
@@ -463,6 +490,30 @@ pub(crate) fn Projects(
                         oninput: move |e| state.write().draft.t3 = e.value()
                     }
                     small { {copy.t3_hint} }
+                    if let Some(project)=selected.filter(|p|!p.archived && p.local_t3.is_none()
+                        && !p.repositories.is_empty() && p.repositories.iter().all(|r| matches!(r.registration.target,Target::Local(_)))) {
+                        {{
+                            let id=project.id;
+                            let tr=move |en,it|language.translated(en,it);
+                            rsx!{
+                                small {{tr("Register an empty private folder in T3 for planning. This action shares no checkout and starts no turn.","Registra una cartella privata vuota in T3 per la pianificazione. Nessun repository condiviso e nessun turno avviato.")}}
+                                if !ready {
+                                    small {{tr("Start the dedicated service and check worker access in Settings.","Avvia il servizio dedicato e verifica l’accesso degli esecutori in Impostazioni.")}}
+                                }
+                                if let Some(problem)=view.binding {
+                                    p {class:"notice",role:"alert",{match problem {
+                                        BindingError::Changed=>tr("The project changed. Refresh and check current work.","Il progetto è cambiato. Aggiorna e verifica le attività correnti."),
+                                        BindingError::Unavailable=>tr("Check the engine and dedicated worker in Settings.","Verifica il motore e l’esecutore dedicato in Impostazioni."),
+                                        BindingError::Unconfirmed=>tr("Registration unconfirmed. Refresh Projects and inspect the original project in T3. Enter its ID above if still missing. Do not retry.","Registrazione non confermata. Aggiorna Progetti e controlla il progetto originale in T3. Se manca ancora, inserisci l’ID qui sopra. Non riprovare."),
+                                    }}}
+                                }
+                                button {id:"catalog-bind-t3", disabled:busy || active || !ready || !draft.t3.is_empty() || draft.name!=project.name || view.binding==Some(BindingError::Unconfirmed),
+                                    onclick:move |_|bind_planning(state,count,id,revision),
+                                    {tr("Create T3 planning project","Crea progetto di pianificazione T3")}
+                                }
+                            }
+                        }}
+                    }
                 }
                 if !archived {
                     button { class: "primary", id: "catalog-save", disabled: busy || (active && draft.repository.is_some()),
