@@ -35,7 +35,7 @@ class Ubuntu:
 
     @classmethod
     def install(cls, artifact, version, digest):
-        run("sudo", "apt-get", "install", "-y", artifact)
+        run("sudo", "apt-get", "install", "--reinstall", "-y", artifact)
         require(output("dpkg-query", "-W", "-f=${Version}", "axiom-desktop") == version, "deb version")
         run("desktop-file-validate", cls.menu)
         require(sha256(cls.binary) == digest, "deb payload changed")
@@ -89,6 +89,7 @@ class Mac:
             finally:
                 run("hdiutil", "detach", mount)
         run("codesign", "--verify", "--strict", cls.app)
+        require(sha256(cls.binary) == digest, "Signed Mac payload changed")
         info = plistlib.loads((cls.app / "Contents/Info.plist").read_bytes())
         require(info["CFBundleVersion"] == version, "App version")
 
@@ -154,7 +155,7 @@ def main():
         run(sys.executable, "-B", ROOT / "scripts/smoke_desktop.py", installer.binary, target, timeout=60)
 
     def install():
-        installer.install(artifact, manifest["version"], manifest["cargo_binary_sha256"])
+        installer.install(artifact, manifest["version"], manifest["installed_binary_sha256"])
 
     with tempfile.TemporaryDirectory(prefix="Axiom checks ") as directory:
         work = Path(directory).resolve()
@@ -163,12 +164,15 @@ def main():
         step(f"Starting {manifest['commit']} on {target}, M11 debug fixture {BASE}")
         install()
         launch()
+        if target == "linux/x86_64":
+            install()
+            step("Passed same-version reinstall with matching payload")
         installer.remove()
         require(not installer.binary.exists(), "Candidate still installed")
         step("Passed clean install, installed WebView smoke and uninstall")
 
-        baseline = package(previous, "0.1.0", work, target)
-        installer.install(baseline, "0.1.0", sha256(previous))
+        baseline, installed_hash = package(previous, "0.1.0", work, target)
+        installer.install(baseline, "0.1.0", installed_hash)
         receipts = drain(installer.binary, profile, incompatible=current, artifact=artifact)
         require(receipts, "Missing M11 shutdown receipt")
         step("Passed M11 install, incompatible quit refusal and original engine drain")

@@ -103,12 +103,12 @@ def package(binary, version, destination, target):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         if target == "linux/x86_64":
-            return deb(binary, version, destination, work)
+            return deb(binary, version, destination, work), sha256(binary)
         if target == "windows/x86_64":
             compiler = shutil.which("iscc") or Path(os.environ["ProgramFiles(x86)"]) / "Inno Setup 6/ISCC.exe"
             run(compiler, f"/DVersion={version}", f"/DBinary={binary}",
                 f"/O{destination}", ASSETS / "axiom.iss")
-            return destination / f"Axiom-{version}-windows-x64.exe"
+            return destination / f"Axiom-{version}-windows-x64.exe", sha256(binary)
         if target != "macos/aarch64":
             raise ValueError("Unsupported native target")
         run("lipo", binary, "-verify_arch", "arm64")
@@ -116,12 +116,23 @@ def package(binary, version, destination, target):
         app_bundle(binary, version, app)
         run("codesign", "--force", "--sign", "-", app)
         run("codesign", "--verify", "--strict", app)
+        signed_payload = sha256(app / "Contents/MacOS/axiom-desktop")
         (work / "Applications").symlink_to("/Applications", target_is_directory=True)
         image = destination / f"Axiom-{version}-macos-arm64.dmg"
         run("hdiutil", "create", "-volname", "Axiom", "-srcfolder", work,
             "-format", "UDZO", image)
         run("hdiutil", "verify", image)
-        return image
+        return image, signed_payload
+
+
+def build_release(expected):
+    messages = output("cargo", "build", "--release", "--locked", "-p", "axiom-desktop",
+                      "--message-format=json-render-diagnostics", encoding="utf-8")
+    binaries = [Path(event["executable"]) for event in map(json.loads, messages.splitlines())
+                if event["reason"] == "compiler-artifact" and event.get("executable")
+                and event["target"]["name"] == "axiom-desktop" and "bin" in event["target"]["kind"]]
+    if binaries != [expected]:
+        raise ValueError("Unexpected Cargo output. Check build.target and the native host")
 
 
 def revision():
@@ -144,9 +155,9 @@ def main():
     version = next(p["version"] for p in metadata["packages"] if p["name"] == "axiom-desktop")
     name = "axiom-desktop.exe" if os.name == "nt" else "axiom-desktop"
     binary = Path(metadata["target_directory"]) / "release" / name
-    run("cargo", "build", "--release", "--locked", "-p", "axiom-desktop")
+    build_release(binary)
     DIST.mkdir(exist_ok=True)
-    artifact = package(binary, version, DIST, target)
+    artifact, installed_hash = package(binary, version, DIST, target)
     if revision() != commit:
         raise ValueError("Source changed during build")
     system = platform.platform()
@@ -159,6 +170,7 @@ def main():
     if target == "linux/x86_64":
         runtime = output("dpkg-deb", "-f", artifact, "Depends")
     manifest = {
+        "installed_binary_sha256": installed_hash,
         "prerequisites": {
             "runtime": runtime,
             "repositories": "Git and project-specific check tools",

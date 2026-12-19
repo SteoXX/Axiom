@@ -14,7 +14,7 @@ sudo apt install ./axiom-desktop_0.2.0_amd64.deb
 axiom-desktop
 ```
 
-The **Axiom** application menu entry also starts the desktop. To update after shutdown, install the new deb with the same APT command. To remove, run `sudo apt remove axiom-desktop`. For rollback, remove the candidate and install the saved, verified earlier deb before restoring its matching profile.
+The **Axiom** application menu entry also starts the desktop. To update after shutdown, install the new deb with the same APT command. If both builds are version 0.2.0, use `sudo apt install --reinstall ./axiom-desktop_0.2.0_amd64.deb` and compare `sha256sum /usr/bin/axiom-desktop` with `installed_binary_sha256` in the new manifest. To remove, run `sudo apt remove axiom-desktop`. For rollback, remove the candidate and install the saved, verified earlier deb before restoring its matching profile.
 
 ## Windows 11 x64
 

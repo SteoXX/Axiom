@@ -1,5 +1,6 @@
 """Offline staging and failure checks. Never install to the host."""
 
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -33,6 +34,15 @@ class PackagingTests(unittest.TestCase):
     def test_reject_intel_mac(self):
         with self.assertRaisesRegex(ValueError, "Unsupported"):
             build.package(self.work / "unknown", "0.2.0", self.work, "macos/x86_64")
+
+    def test_reject_stale_default_binary_on_configured_target(self):
+        stale = self.work / "release/axiom-desktop"
+        build.copy(Path(__file__), stale)
+        message = json.dumps({"reason": "compiler-artifact", "executable": str(self.work / "other"),
+                              "target": {"name": "axiom-desktop", "kind": ["bin"]}})
+        with patch.object(build, "output", return_value=message):
+            with self.assertRaisesRegex(ValueError, "build.target"):
+                build.build_release(stale)
 
     def test_reject_dirty_sources(self):
         with patch.object(build, "output", return_value=" M Cargo.toml"):
