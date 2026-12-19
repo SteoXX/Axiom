@@ -259,6 +259,15 @@ impl Finding {
         // different line cannot silently replace it and later be deleted
         // as proof that the original blocker was fixed.
         let repeated = repeat.map(Self::blocking_citations).unwrap_or_default();
+        // A single replacement line can fix one reproduction and still
+        // contain another. Count it only as a repeat. The original must
+        // have left the patch and resolve() still checks the new citation.
+        if prior.len() == 1
+            && repeated.len() == 1
+            && repairs.is_some_and(|line| repeated.contains(line))
+        {
+            return !prior.iter().any(|line| current.cites(&self.path, line));
+        }
         let mut pending: BTreeSet<_> = prior.difference(&repeated).collect();
         let mut fresh = BTreeSet::new();
         for line in repairs.into_iter().flat_map(|s| s.split('\n')) {

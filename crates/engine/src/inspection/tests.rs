@@ -807,3 +807,44 @@ fn advisory_notes_neither_hide_nor_inherit_cosmetic_opt_in() {
     assert_eq!(fixes.len(), 1);
     assert_eq!(fixes[0].evidence, "+first");
 }
+
+#[test]
+fn the_same_changed_line_can_fix_one_view_and_still_block_another() {
+    let mut p = packet();
+    p.prior = p.assess(report(&p)).unwrap();
+    advance(&mut p);
+    let id = p.prior[0].repository;
+    let mut r = report(&p);
+    r.findings[0].description = "Focus lost in the filtered view".into();
+    r.findings[0].evidence = "+fixed".into();
+    r.findings[0].severity = Severity::Medium;
+    r.resolutions = resolution(&p, "+fixed").resolutions;
+    // The original citation must be gone. A new line is not a substitute
+    // for a surviving blocker, even when called a resolution.
+    assert_eq!(p.assess(r.clone()), Err(Error::InvalidInput));
+    p.candidate.changes.get_mut(&id).unwrap().diff = PATCH.replace("+first", "+fixed");
+    let active = p.assess(r.clone()).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].key, p.prior[0].key);
+    assert_eq!(active[0].severity, Severity::High);
+    assert_eq!(active[0].sha, commit("c"));
+    assert_eq!(active[0].disposition, Disposition::Confirmed);
+    assert!(active[0].blocking());
+    assert_eq!(active[0].description, r.findings[0].description);
+    r.resolutions[0].evidence = "+fixed\n+fixed".into();
+    assert_eq!(p.assess(r), Err(Error::InvalidInput));
+
+    let mut grouped = grouped(Severity::High, Severity::High);
+    grouped
+        .candidate
+        .changes
+        .get_mut(&grouped.prior[0].repository)
+        .unwrap()
+        .diff = PATCH
+        .replace("+first\n+second", "+fixed")
+        .replace("+1,2 @@", "+1 @@");
+    let mut insufficient = report(&grouped);
+    insufficient.findings[0].evidence = "+fixed".into();
+    insufficient.resolutions = resolution(&grouped, "+fixed").resolutions;
+    assert_eq!(grouped.assess(insufficient), Err(Error::InvalidInput));
+}

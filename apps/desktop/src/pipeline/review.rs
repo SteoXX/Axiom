@@ -134,7 +134,7 @@ pub(super) fn Panel(
                 }
             }
             if let Some(r)=current {
-                if r.pending(){
+                if r.pending() || (fresh && done && r.can_inspect()){
                     div {class:"plan-actions",
                         button {id:"inspect-review", disabled, onclick:move |_|send.call(Action::Inspect),"{l.inspect}"}
                     }
