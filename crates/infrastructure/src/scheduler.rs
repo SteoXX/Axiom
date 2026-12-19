@@ -577,6 +577,24 @@ impl SqliteJournal {
     /// A newcomer joins just ahead of the last recipient at enqueue time.
     /// Permanent priority for new projects would starve an older waiter.
     pub async fn reserve(&self, provider: &Provider) -> Result<Option<Launch>, Error> {
+        self.reserve_next(provider, false).await
+    }
+
+    /// The only offline extension is a previously authorized deterministic
+    /// check on the composed vector. It has no provider identity or writes.
+    pub async fn reserve_delivery_check(&self) -> Result<Option<Launch>, Error> {
+        let checks = Provider {
+            capabilities: [plan::Capability::Read, plan::Capability::Check].into(),
+            ..Provider::local(u16::MAX)
+        };
+        self.reserve_next(&checks, true).await
+    }
+
+    async fn reserve_next(
+        &self,
+        provider: &Provider,
+        checks_only: bool,
+    ) -> Result<Option<Launch>, Error> {
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
@@ -587,6 +605,13 @@ impl SqliteJournal {
             return Ok(None);
         }
         let mut queue = project_queue(&mut tx, provider, Scan::Current).await?;
+        if checks_only {
+            queue.retain(|row| {
+                row.schedule.tasks.iter().any(|task| {
+                    task.state == TaskState::Queued(None) && row.schedule.standalone_check(&task.id)
+                })
+            });
+        }
         // Never let an earlier grant hide a stop later in the rotation.
         for row in &mut queue {
             let limit = row.attempt_limit();
@@ -594,6 +619,21 @@ impl SqliteJournal {
         }
         for mut row in queue {
             if let Some(mut launch) = row.grant(provider)? {
+                if checks_only
+                    && (!row.schedule.standalone_check(&launch.task.id)
+                        || launch.task.target != Target::Local
+                        || launch.task.role != plan::Role::Verifier
+                        || launch.task.checks.is_empty()
+                        || launch
+                            .task
+                            .scopes
+                            .iter()
+                            .any(|scope| !scope.write.is_empty())
+                        || launch.requirements.delegation
+                            != axiom_engine::scheduler::Delegation::None)
+                {
+                    return Err(Error::Invalid);
+                }
                 let fix = row.schedule.derived.contains_key(&launch.task.id);
                 if axiom_engine::execution::writer(&launch.task).is_some()
                     && let Some(decision) = launch

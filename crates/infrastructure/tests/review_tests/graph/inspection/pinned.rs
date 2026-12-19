@@ -3,10 +3,18 @@ use super::*;
 
 pub(super) async fn check_only(db: &SqliteJournal, root: &Path) -> axiom_engine::parallel::Suite {
     let grant = db.reserve(&provider()).await.unwrap().unwrap();
+    run_verifier(db, &grant, root).await
+}
+
+async fn run_verifier(
+    db: &SqliteJournal,
+    grant: &Launch,
+    root: &Path,
+) -> axiom_engine::parallel::Suite {
     assert_eq!(grant.task.role, Role::Verifier);
     let no_model = Threads::new(None, None);
     assert_eq!(
-        drive(db, &grant, &no_model, Step::Start(root)).await,
+        drive(db, grant, &no_model, Step::Start(root)).await,
         Ok(Observation::Succeeded)
     );
     assert_eq!(no_model.starts.get(), 0);
@@ -90,6 +98,7 @@ async fn optional_review_allows_composed_delivery_checks_without_a_reviewer() {
     use axiom_infrastructure::inspection::Consent;
     let dir = tempfile::tempdir().unwrap();
     let (db, g, _, _) = enqueue_with_review(dir.path(), false).await;
+    assert!(db.reserve_delivery_check().await.unwrap().is_none());
     let run = g.input.run;
     let root = axiom_infrastructure::worktree_root(dir.path())
         .await
@@ -116,7 +125,8 @@ async fn optional_review_allows_composed_delivery_checks_without_a_reviewer() {
     assert!(db.verify_delivery_at(run, consent).await.is_err());
     // Simulate a known failed verifier. Its retry reuses the ordinary
     // scheduler and budget without invalidating any writer or starting AI.
-    let failed = db.reserve(&provider()).await.unwrap().unwrap();
+    let failed = db.reserve_delivery_check().await.unwrap().unwrap();
+    assert!(failed.instance().is_none());
     assert_eq!(failed.task.role, Role::Verifier);
     db.observe(failed.lease.operation, Observation::Failed)
         .await
@@ -149,7 +159,11 @@ async fn optional_review_allows_composed_delivery_checks_without_a_reviewer() {
         .is_err()
     );
     for _ in 0..3 {
-        assert_eq!(check_only(&db, &root).await.vector, composed.vector);
+        let grant = db.reserve_delivery_check().await.unwrap().unwrap();
+        assert_eq!(
+            run_verifier(&db, &grant, &root).await.vector,
+            composed.vector
+        );
     }
     let latest = view(&db, &g).await;
     let retried = latest

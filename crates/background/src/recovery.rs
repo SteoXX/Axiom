@@ -485,7 +485,7 @@ pub(crate) async fn worker_result(
 }
 
 // Reads of Git receipts still work when the original T3 route is unavailable.
-struct Offline(ProviderError);
+pub(crate) struct Offline(pub(crate) ProviderError);
 
 impl WorkerThreads for Offline {
     fn for_grant(self, _: &Launch) -> Result<Self, axiom_engine::clarification::Error> {

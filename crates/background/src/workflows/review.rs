@@ -132,12 +132,12 @@ async fn dispatch(
 ) -> Result<(), Error> {
     let Request { run, limits, .. } = request;
     let _permit = ctx.runs.claim(run)?;
-    let cli = super::provider().await?;
     let db = &ctx.db;
     if db.review(run).await?.map(|r| r.revision) != request.revision {
         return Err(Error::Stale);
     }
     if action == Action::Inspect {
+        let cli = super::provider().await?;
         db.inspect_review_at(
             run,
             &cli,
@@ -170,6 +170,7 @@ async fn dispatch(
         }
         return Ok(());
     }
+    let cli = super::provider().await?;
     if action == Action::Repair && !request.repair(ctx).await? {
         return Ok(());
     }
