@@ -2,7 +2,6 @@
 import csv
 import io
 import json
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -12,6 +11,8 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import urlopen
 from contextlib import closing
+
+from expenses.serving import serve
 
 
 CHECKOUT = Path(sys.argv.pop(1)).resolve()
@@ -33,25 +34,10 @@ class Acceptance(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(work.cleanup)
         database = Path(work.name) / "independent.db"
-        cls.app = subprocess.Popen(
-            ["dotnet", "bin/Debug/net10.0/Expenses.dll", "--urls", "http://127.0.0.1:0"],
-            cwd=CHECKOUT / "src", env=dict(os.environ, EXPENSE_DB=str(database)),
-            stdout=subprocess.PIPE, text=True)
-        cls.addClassCleanup(cls.stop)
-        cls.url = next(line.split()[-1] for line in cls.app.stdout if "Now listening on:" in line)
+        cls.url = cls.enterClassContext(serve(CHECKOUT, database))
         with closing(sqlite3.connect(database)) as db:
             db.execute("INSERT INTO expenses VALUES (6,?,?,?,?)", ROWS[6])
             db.commit()
-
-    @classmethod
-    def stop(cls):
-        cls.app.terminate()
-        try:
-            cls.app.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.app.kill()
-            cls.app.wait()
-        cls.app.stdout.close()
 
     def report(self, query, ids, cents):
         with urlopen(self.url + "/api/expenses" + query, timeout=5) as response:

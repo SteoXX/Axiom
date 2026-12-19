@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 PLANNING = ("gpt-6.2-sol", "medium")
 WORK = ("gpt-6.1-terra", "high")
@@ -100,12 +101,20 @@ def unique_object(pairs):
     return result
 
 
-def supported(model, effort):
+def supported(model, effort, *, recent=False):
     # Read the active Codex catalogue. Never start a turn to probe support.
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     catalogue = home / "models_cache.json"
-    require(home.is_absolute() and catalogue.is_file() and catalogue.stat().st_size <= 8_388_608)
-    items = json.loads(catalogue.read_bytes(), object_pairs_hook=unique_object)["models"]
+    require(home.is_absolute())
+    flags = os.O_RDONLY | os.O_NONBLOCK | (os.O_NOFOLLOW if recent else 0)
+    with os.fdopen(os.open(catalogue, flags), "rb") as file:
+        meta = os.fstat(file.fileno())
+        require(stat.S_ISREG(meta.st_mode) and meta.st_size <= 8_388_608)
+        if recent:
+            require(0 <= time.time_ns() - meta.st_mtime_ns <= 86_400_000_000_000)
+        data = file.read(8_388_609)
+        require(len(data) == meta.st_size)
+    items = json.loads(data, object_pairs_hook=unique_object)["models"]
     matches = [item for item in items if item["slug"] == model]
     require(len(matches) == 1 and matches[0]["visibility"] == "list"
             and any(level["effort"] == effort for level in matches[0]["supported_reasoning_levels"]))
@@ -169,9 +178,9 @@ def main(args, *, milestone="M8", launcher=__file__):
     if milestone in ("M10", "M11", "M12B"):
         require(not os.environ.get("OPENAI_BASE_URL"))
         if args == ["catalog", "finding"]:
-            return supported(*WORK)
+            return supported(*WORK, recent=milestone == "M12B")
     if len(args) == 2 and args[0] == "catalog":
-        return supported(*ROUTES[args[1]])
+        return supported(*ROUTES[args[1]], recent=milestone == "M12B")
     path = Path(os.environ[f"AXIOM_{milestone}_LEDGER"])
     if args == ["init"]:
         ledger(path, milestone, init=True)
@@ -184,7 +193,7 @@ def main(args, *, milestone="M8", launcher=__file__):
             expected, effort = ROUTES[route(title)]
             require(re.fullmatch(UUID, project) and int(project.replace("-", ""), 16) != 0
                     and model == expected and option == f"reasoningEffort={effort}")
-            supported(model, effort)
+            supported(model, effort, recent=milestone == "M12B")
             worker(t3)
             ledger(path, milestone, title=title)
         case ["thread", "show", thread, "--messages", "100", "--json"] | ["thread", "show", thread, "--json"]:

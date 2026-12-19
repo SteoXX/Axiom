@@ -1,4 +1,5 @@
 """Offline gate tests. No installed Codex, T3, service, network or credentials."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +33,20 @@ esac
                             AXIOM_CODEX_PATH=str(codex))
             (self.root / ".axiom-worker-home").write_bytes(serve_workers.MARKER)
         return super().invoke(args)
+
+    def test_unverified_catalog_cannot_advertise_or_reserve(self):
+        def blocked():
+            self.assertNotEqual(self.invoke(["catalog", "plan"]).returncode, 0)
+            self.assertNotEqual(self.invoke(historical.start()).returncode, 0)
+            self.assertEqual(self.ledger.read_text(), "axiom-m12b-v1\n")
+            self.assertFalse((self.root / "launches").read_text())
+
+        os.utime(self.catalog, (0, 0))
+        blocked()
+        os.utime(self.catalog)
+        other = self.catalog.rename(self.root / "redirect")
+        self.catalog.symlink_to(other)
+        blocked()
 
     def test_isolation_and_billing_before_spending(self):
         for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "ACCOUNT", "AXIOM_M12B_HOME"]:
