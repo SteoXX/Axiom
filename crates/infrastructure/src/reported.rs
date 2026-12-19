@@ -3,7 +3,7 @@
 use crate::{SqliteJournal, coordination, parallel, planning};
 use axiom_engine::{
     clarification::ProjectId,
-    defects::{Error, Observation, Outcome, Probe, Source},
+    defects::{Error, Observation, Outcome, Probe, Promotion, Source},
     ids::{OperationId, RunId},
     planning::Generation,
 };
@@ -81,20 +81,31 @@ impl SqliteJournal {
         write: String,
     ) -> Result<RunId, Error> {
         let row = self.observation(project, operation).await?;
-        if !matches!(row.probe.source, Source::Reported { .. })
-            || row.probe.classify_report(&row.receipts) != (Outcome::Confirmed, row.report.clone())
-        {
+        if !matches!(row.probe.source, Source::Reported { .. }) {
             return Err(Error::Denied);
         }
-        self.create_repair(&row, write).await
+        Ok(self.create_repair(&[row], write, false).await?.input.run)
     }
 
-    pub(crate) async fn create_repair(
+    pub async fn promote(&self, request: &Promotion) -> Result<Generation, Error> {
+        if !request.valid() {
+            return Err(Error::Invalid);
+        }
+        let mut rows = Vec::with_capacity(request.operations.len());
+        for &operation in &request.operations {
+            rows.push(self.observation(request.project, operation).await?);
+        }
+        self.create_repair(&rows, request.write.clone(), request.automatic)
+            .await
+    }
+
+    async fn create_repair(
         &self,
-        row: &Observation,
+        rows: &[Observation],
         write: String,
-    ) -> Result<RunId, Error> {
-        let defect = row.defect.ok_or(Error::Denied)?;
+        automatic: bool,
+    ) -> Result<Generation, Error> {
+        let row = rows.first().ok_or(Error::Invalid)?;
         let catalog = self.catalog().await.map_err(storage)?;
         let project = catalog.project(row.probe.project).ok_or(Error::Stale)?;
         if project.archived || !project.repositories.contains(&row.probe.repository) {
@@ -112,7 +123,7 @@ impl SqliteJournal {
             .map_err(storage)?
             .effective()
             .map_err(storage)?;
-        let plan = Generation::repair_plan(project, row, write, settings)?;
+        let plan = Generation::repair_plan(project, rows, write, settings, automatic)?;
         let run = plan.input.run;
         let mut tx = self
             .pool
@@ -128,21 +139,29 @@ impl SqliteJournal {
                 axiom_engine::planning::Error::Stale => Error::Stale,
                 _ => Error::Storage,
             })?;
-        let link = sqlx::query(
-            "INSERT INTO functional_repairs(defect_id,operation,run_id)
-             SELECT defect_id,operation,? FROM functional_results WHERE operation=? AND defect_id=?
-             ON CONFLICT(defect_id) DO NOTHING",
-        )
-        .bind(run.to_string())
-        .bind(row.operation.to_string())
-        .bind(defect.to_string())
-        .execute(&mut *tx)
-        .await
-        .map_err(storage)?;
-        if link.rows_affected() != 1 {
-            return Err(Error::Stale);
+        // A competing rescan, earlier promotion or interruption invalidates
+        // the entire request. Dropping this transaction also restores overrides.
+        for row in rows {
+            let defect = row.defect.ok_or(Error::Denied)?;
+            let link=sqlx::query(
+                "INSERT INTO functional_repairs(defect_id,operation,run_id)
+                 SELECT r.defect_id,r.operation,? FROM functional_results r
+                 JOIN functional_probes p USING(operation)
+                 WHERE r.operation=? AND r.defect_id=? AND NOT EXISTS (
+                     SELECT 1 FROM functional_probes newer
+                     LEFT JOIN functional_results result ON result.operation=newer.operation
+                     WHERE newer.project_id=p.project_id AND newer.repository_id=p.repository_id
+                       AND newer.rowid>p.rowid AND (result.defect_id=r.defect_id OR
+                        (newer.base=p.base AND json_extract(newer.probe,'$.command')=json_extract(p.probe,'$.command')
+                         AND json_extract(newer.probe,'$.source')='Journey')))
+                 ON CONFLICT(defect_id) DO NOTHING")
+                .bind(run.to_string()).bind(row.operation.to_string()).bind(defect.to_string())
+                .execute(&mut *tx).await.map_err(storage)?;
+            if link.rows_affected() != 1 {
+                return Err(Error::Stale);
+            }
         }
         tx.commit().await.map_err(storage)?;
-        Ok(run)
+        Ok(plan)
     }
 }

@@ -150,6 +150,30 @@ pub struct Observation {
     pub repair: Option<RunId>,
 }
 
+/// Explicit consent for one selection on one repository and base. A caller
+/// can choose observation IDs but cannot supply a diagnosis or a task graph.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Promotion {
+    pub project: ProjectId,
+    pub operations: Vec<OperationId>,
+    pub write: String,
+    pub automatic: bool,
+}
+
+impl Promotion {
+    pub const MAX: usize = 8;
+    pub fn valid(&self) -> bool {
+        (1..=Self::MAX).contains(&self.operations.len())
+            && self
+                .operations
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == self.operations.len()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Error {
     Invalid,
