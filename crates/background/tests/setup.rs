@@ -575,3 +575,74 @@ async fn initialized_default_service_is_visible_only_for_read_only_recovery() {
     assert_eq!(fs::read_to_string(home.join("live")).unwrap(), "561");
     quit(client, owner).await;
 }
+
+#[tokio::test]
+async fn moved_launchers_use_effective_overrides_without_changing_the_saved_home() {
+    let Setup {
+        root,
+        profile,
+        owner,
+        client,
+        paths,
+    } = fixture().await;
+    run(
+        &client,
+        inspect(&client).await.revision,
+        Action::Save(paths.clone()),
+    )
+    .await
+    .unwrap();
+    quit(client, owner).await;
+    let file = profile.join("worker-v1.json");
+    let original = fs::read(&file).unwrap();
+    let marker = paths.home.join(".axiom-worker-home");
+    let identity = fs::read(&marker).unwrap();
+    let moved = root.path().join("new installation");
+    fs::create_dir(&moved).unwrap();
+    let t3 = moved.join("t3");
+    let codex = moved.join("codex");
+    fs::rename(&paths.t3, &t3).unwrap();
+    fs::rename(&paths.codex, &codex).unwrap();
+    fs::rename(root.path().join("codex.js"), moved.join("codex.js")).unwrap();
+
+    let owner = Host(host(&profile).spawn().unwrap());
+    let client = connect(&profile).await;
+    let Reply::Discovery(Err(DiscoveryError::InvalidPath), checks) =
+        client.workflow(Command::Discover).await.unwrap()
+    else {
+        panic!("missing launcher must not fall back")
+    };
+    assert!(checks.configuration.saved);
+    assert_eq!(checks.configuration.paths, paths);
+    assert_eq!(checks.configuration.tools.codex, None);
+    quit(client, owner).await;
+
+    let owner = Host(
+        host(&profile)
+            .env("AXIOM_T3_PATH", &t3)
+            .env("AXIOM_CODEX_PATH", &codex)
+            .spawn()
+            .unwrap(),
+    );
+    let client = connect(&profile).await;
+    let Reply::Discovery(Ok((report, false)), checks) =
+        client.workflow(Command::Discover).await.unwrap()
+    else {
+        panic!("expected replacement launchers")
+    };
+    assert_eq!(report.version, "0.1.16");
+    assert!(checks.configuration.saved);
+    assert_eq!(checks.configuration.problem, None);
+    assert_eq!(checks.configuration.tools.codex.as_deref(), Some("0.178.0"));
+    assert_eq!(
+        checks.configuration.paths,
+        WorkerPaths {
+            home: paths.home,
+            t3,
+            codex
+        }
+    );
+    quit(client, owner).await;
+    assert_eq!(fs::read(file).unwrap(), original);
+    assert_eq!(fs::read(marker).unwrap(), identity);
+}

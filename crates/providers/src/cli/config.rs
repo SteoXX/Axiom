@@ -60,9 +60,15 @@ impl WorkerPaths {
         Ok(paths)
     }
 
-    pub fn validate_tools(&self) -> Result<(), DiscoveryError> {
+    // Loading an existing profile validates the stored selection, not the
+    // installation it once pointed at. Discovery checks the effective paths.
+    pub fn validate_tool_paths(&self) -> Result<(), DiscoveryError> {
         for file in [&self.t3, &self.codex] {
-            if !file.as_os_str().is_empty() && (!file.is_absolute() || !is_launcher(file)) {
+            if !file.as_os_str().is_empty()
+                && (!file.is_absolute()
+                    || file.file_name().is_none()
+                    || file.as_os_str().as_encoded_bytes().contains(&0))
+            {
                 return Err(DiscoveryError::InvalidPath);
             }
         }
@@ -71,6 +77,16 @@ impl WorkerPaths {
                 || self.codex.as_os_str().as_encoded_bytes().contains(&b':'))
         {
             return Err(DiscoveryError::InvalidPath);
+        }
+        Ok(())
+    }
+
+    pub fn validate_tools(&self) -> Result<(), DiscoveryError> {
+        self.validate_tool_paths()?;
+        for file in [&self.t3, &self.codex] {
+            if !file.as_os_str().is_empty() && !is_launcher(file) {
+                return Err(DiscoveryError::InvalidPath);
+            }
         }
         Ok(())
     }

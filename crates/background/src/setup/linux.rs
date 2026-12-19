@@ -167,7 +167,9 @@ pub(super) fn load(profile: &Path) -> Result<Option<WorkerPaths>, Failure> {
         .and_then(|f| f.take(MAX + 1).read_to_end(&mut body))
         .map_err(|_| Failure::Configuration)?;
     let paths: WorkerPaths = serde_json::from_slice(&body).map_err(|_| Failure::Configuration)?;
-    paths.validate_tools().map_err(|_| Failure::Configuration)?;
+    paths
+        .validate_tool_paths()
+        .map_err(|_| Failure::Configuration)?;
     check(profile, &paths.home, false)?;
     Ok(Some(paths))
 }
