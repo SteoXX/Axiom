@@ -191,18 +191,39 @@ impl SqliteJournal {
             planning::review::Disposition,
             scheduler::{Schedule, State as RunState},
         };
-        let row: (String, Option<String>, Option<String>,bool,Option<String>) = sqlx::query_as(
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        type Snapshot = (
+            String,
+            Option<String>,
+            Option<String>,
+            bool,
+            Option<String>,
+            bool,
+        );
+        let row: Snapshot = sqlx::query_as(
             "SELECT p.state, s.state, r.state, l.operation=?1,
               (SELECT n.target FROM visible_recovery_notices n WHERE n.terminal=0
-               AND (json_extract(n.target,'$.Worker[0]')=?2 OR json_extract(n.target,'$.Review[0]')=?2) LIMIT 1)
+               AND (json_extract(n.target,'$.Worker[0]')=?2 OR json_extract(n.target,'$.Review[0]')=?2) LIMIT 1),
+              coalesce(json_extract(s.state,'$.tasks[0].attempts')=0,0)
               FROM planning p JOIN functional_repairs l ON l.run_id=p.run_id
               JOIN functional_results f ON f.defect_id=l.defect_id AND f.operation=?1
               LEFT JOIN current_schedules s ON s.run_id=p.run_id
               LEFT JOIN current_reviews r ON r.run_id=s.run_id AND r.schedule_sequence=s.sequence
               WHERE p.run_id=?2 ORDER BY p.sequence DESC LIMIT 1")
-            .bind(operation.to_string()).bind(run.to_string()).fetch_one(&self.pool).await.map_err(storage)?;
+            .bind(operation.to_string()).bind(run.to_string()).fetch_one(&mut *tx).await.map_err(storage)?;
+        let (_, _, _, _, _, awaiting_first_attempt) = &row;
+        let limits = if *awaiting_first_attempt {
+            Some(
+                crate::inspection::Limits::read(&mut tx, run)
+                    .await
+                    .map_err(storage)?,
+            )
+        } else {
+            None
+        };
+        tx.commit().await.map_err(storage)?;
         tokio::task::spawn_blocking(move || {
-            let (plan, schedule, review, current, notice) = row;
+            let (plan, schedule, review, current, notice, _) = row;
             use crate::recovery::Target;
             if let Some(target) = notice {
                 match serde_json::from_str(&target).map_err(storage)? {
@@ -242,7 +263,18 @@ impl SqliteJournal {
                         _ => None,
                     })
                     .unwrap_or(State::Running),
-                Status::Waiting => State::Queued,
+                Status::Waiting => {
+                    if let Some(limits) = limits {
+                        let g: Generation = serde_json::from_str(&plan).map_err(storage)?;
+                        if let Some(revision) =
+                            crate::scheduler::initial_repair_revision(&g, &s).map_err(storage)?
+                            && !limits.permits_automatic_repair(revision)
+                        {
+                            return Ok(State::NeedsAction);
+                        }
+                    }
+                    State::Queued
+                }
                 Status::Finished => {
                     let Some(review) = review else {
                         return Ok(State::NeedsAction);

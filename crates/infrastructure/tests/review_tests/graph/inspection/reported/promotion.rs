@@ -469,6 +469,11 @@ async fn promotion_loses_consent_when_queued_settings_change_even_temporarily() 
     db.enqueue_local(RequestId::new(), &g, Default::default(), false)
         .await
         .unwrap();
+    use axiom_engine::defects::RepairState;
+    assert_eq!(
+        db.repair_state(run, threshold.operation).await.unwrap(),
+        RepairState::Queued
+    );
     let mut revision = db.settings(probe.project).await.unwrap().revision;
     let mut off = Overrides::default();
     off.limits.insert(Limit::RepairCycles, 0);
@@ -478,6 +483,10 @@ async fn promotion_loses_consent_when_queued_settings_change_even_temporarily() 
             .await
             .unwrap()
             .revision;
+        assert_eq!(
+            db.repair_state(run, threshold.operation).await.unwrap(),
+            RepairState::NeedsAction
+        );
         assert_ne!(db.review_limits(run).await.unwrap(), original);
         assert!(db.reserve(&provider()).await.unwrap().is_none());
     }
