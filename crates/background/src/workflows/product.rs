@@ -62,7 +62,13 @@ pub(super) async fn dispatch(
             }
             Ok(())
         }
-        edit => ctx.db.save_product(&current.apply(edit)?).await,
+        edit => {
+            // Decoding an optional image must not occupy the engine executor.
+            let next = tokio::task::spawn_blocking(move || current.apply(edit))
+                .await
+                .map_err(|_| Error::Invalid)??;
+            ctx.db.save_product(&next).await
+        }
     }
 }
 
