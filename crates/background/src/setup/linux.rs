@@ -40,6 +40,12 @@ fn location(profile: &Path, path: &Path) -> Result<(), Failure> {
     {
         return Err(Failure::InvalidHome);
     }
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor.join(".git")) {
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            _ => return Err(Failure::InvalidHome),
+        }
+    }
     let user = env::home_dir().ok_or(Failure::InvalidHome)?;
     for other in [
         profile.to_owned(),
@@ -61,6 +67,23 @@ fn location(profile: &Path, path: &Path) -> Result<(), Failure> {
         || (m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0)
     {
         return Err(Failure::Permissions);
+    }
+    Ok(())
+}
+
+// Local registrations persist canonical roots even when Git metadata is
+// temporarily missing. Recheck aliases in case a parent has since moved.
+pub(super) fn outside_checkouts(
+    catalog: &axiom_engine::catalog::Catalog,
+    path: &Path,
+) -> Result<(), Failure> {
+    for repo in catalog.projects.iter().flat_map(|p| &p.repositories) {
+        if let axiom_engine::catalog::Target::Local(root) = &repo.registration.target
+            && (path.starts_with(root)
+                || root.canonicalize().is_ok_and(|real| path.starts_with(real)))
+        {
+            return Err(Failure::InvalidHome);
+        }
     }
     Ok(())
 }
@@ -144,6 +167,7 @@ pub(super) fn load(profile: &Path) -> Result<Option<WorkerPaths>, Failure> {
         .and_then(|f| f.take(MAX + 1).read_to_end(&mut body))
         .map_err(|_| Failure::Configuration)?;
     let paths: WorkerPaths = serde_json::from_slice(&body).map_err(|_| Failure::Configuration)?;
+    paths.validate_tools().map_err(|_| Failure::Configuration)?;
     check(profile, &paths.home, false)?;
     Ok(Some(paths))
 }

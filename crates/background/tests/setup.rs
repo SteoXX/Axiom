@@ -374,6 +374,23 @@ async fn planning_registration_is_scoped_and_never_repeated_on_a_lost_receipt() 
             .await
             .unwrap();
         let revision = catalog.revision;
+        // A registered checkout remains protected while Git metadata is missing.
+        fs::rename(checkout.join(".git"), checkout.join("other")).unwrap();
+        let forbidden = WorkerPaths {
+            home: checkout.join("workers"),
+            ..paths.clone()
+        };
+        assert_eq!(
+            run(
+                &client,
+                inspect(&client).await.revision,
+                Action::Save(forbidden.clone())
+            )
+            .await,
+            Err(Failure::InvalidHome)
+        );
+        assert!(!forbidden.home.exists());
+        fs::rename(checkout.join("other"), checkout.join(".git")).unwrap();
         let bind = async |rev| {
             let Reply::Binding(result) = client
                 .workflow(Command::BindPlanning(rev, project))
@@ -437,4 +454,124 @@ async fn planning_registration_is_scoped_and_never_repeated_on_a_lost_receipt() 
         db.close().await;
         quit(client, owner).await;
     }
+}
+
+#[tokio::test]
+async fn worker_home_rejects_git_ancestors_aliases_and_later_repository_changes() {
+    let Setup {
+        root,
+        profile,
+        owner,
+        client,
+        mut paths,
+    } = fixture().await;
+    let checkout = root.path().join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    fs::set_permissions(&checkout, fs::Permissions::from_mode(0o700)).unwrap();
+    let alias = root.path().join("alias");
+    symlink(&checkout, &alias).unwrap();
+    fs::write(checkout.join(".git"), "gitdir: elsewhere").unwrap();
+    for parent in [&checkout, &alias] {
+        paths.home = parent.join("workers");
+        assert_eq!(
+            run(
+                &client,
+                inspect(&client).await.revision,
+                Action::Save(paths.clone())
+            )
+            .await,
+            Err(Failure::InvalidHome)
+        );
+        assert!(!paths.home.exists());
+    }
+    fs::remove_file(checkout.join(".git")).unwrap();
+    paths.home = checkout.join("workers");
+    run(
+        &client,
+        inspect(&client).await.revision,
+        Action::Save(paths.clone()),
+    )
+    .await
+    .unwrap();
+    fs::create_dir(checkout.join(".git")).unwrap();
+    assert_eq!(
+        run(&client, inspect(&client).await.revision, Action::Start).await,
+        Err(Failure::InvalidHome)
+    );
+    assert!(!paths.home.join("userdata").exists());
+    assert!(profile.join("worker-v1.json").exists());
+    quit(client, owner).await;
+}
+
+#[tokio::test]
+async fn default_recovery_does_not_initialize_missing_homes_or_probe_a_malformed_save() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("Axiom");
+    let paths = tools(root.path());
+    let start = || {
+        Host(
+            host(&profile)
+                .env("AXIOM_T3_PATH", &paths.t3)
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let owner = start();
+    let client = connect(&profile).await;
+    let Reply::Discovery(Ok((result, false)), _) =
+        client.workflow(Command::Discover).await.unwrap()
+    else {
+        panic!("unexpected eligibility")
+    };
+    assert_eq!(result.server, axiom_engine::provider::Readiness::Unverified);
+    assert!(!root.path().join(".t3").exists());
+    quit(client, owner).await;
+    script(&paths.t3, r#"echo probe > "$HOME/probed"; exit 1"#);
+    let file = profile.join("worker-v1.json");
+    fs::write(&file, b"invalid").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let owner = start();
+    let client = connect(&profile).await;
+    assert_eq!(
+        inspect(&client).await.configuration.problem,
+        Some(Failure::Configuration)
+    );
+    assert!(!root.path().join("probed").exists());
+    quit(client, owner).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Linux Bubblewrap mounts"]
+async fn initialized_default_service_is_visible_only_for_read_only_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("Axiom");
+    let paths = tools(root.path());
+    let home = root.path().join(".t3");
+    fs::create_dir_all(home.join("userdata")).unwrap();
+    fs::write(home.join("userdata/environment-id"), "fixture").unwrap();
+    fs::write(home.join("live"), "561").unwrap();
+    let script = fs::read_to_string(&paths.t3).unwrap().replace(
+        "if test -f \"$T3CODE_HOME/live\"; then echo '[]';",
+        r#"if test -f "$T3CODE_HOME/live"; then
+        if (echo changed > "$T3CODE_HOME/live") 2>/dev/null; then exit 2; fi
+        echo '[]';"#,
+    );
+    fs::write(&paths.t3, script).unwrap();
+    let owner = Host(
+        host(&profile)
+            .env("AXIOM_T3_PATH", &paths.t3)
+            .spawn()
+            .unwrap(),
+    );
+    let client = connect(&profile).await;
+    let Reply::Discovery(Ok((result, false)), diagnostics) =
+        client.workflow(Command::Discover).await.unwrap()
+    else {
+        panic!("unexpected eligibility")
+    };
+    assert_eq!(result.server, axiom_engine::provider::Readiness::Ready);
+    assert_eq!(diagnostics.service, Service::NeedProfile);
+    assert_eq!(diagnostics.worker_slots, None);
+    assert_eq!(fs::read_to_string(home.join("live")).unwrap(), "561");
+    quit(client, owner).await;
 }

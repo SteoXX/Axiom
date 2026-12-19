@@ -1,6 +1,7 @@
 //! Discovery never launches a server. Operations are scoped to a single
 //! discovery revision. A stale window cannot stop a later service.
 mod catalog;
+pub use catalog::AdvertisedModels;
 #[cfg(target_os = "linux")]
 mod linux;
 
@@ -32,7 +33,7 @@ pub struct Configuration {
     pub saved: bool,
     pub problem: Option<ServiceFailure>,
     pub tools: WorkerTools,
-    pub advertised: Option<[bool; 2]>,
+    pub advertised: Option<AdvertisedModels>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -218,11 +219,18 @@ impl Context {
                 .map_err(|_| Busy)?
                 .iter()
                 .any(|work| {
-                    !matches!(
-                        work,
-                        axiom_infrastructure::recovery::Pending::Publication(_)
-                            | axiom_infrastructure::recovery::Pending::Draft(_)
-                    )
+                    use axiom_infrastructure::recovery::Pending;
+                    match work {
+                        Pending::Publication(_) | Pending::Draft(_) => false,
+                        // A completed candidate stays visible to Git revalidation
+                        // after the provider lease has already been released.
+                        Pending::Implementation(run) => !run.permits_replacement(),
+                        // The scheduler projects only active leases here.
+                        Pending::Worker(_)
+                        | Pending::Planning(_)
+                        | Pending::Review(_)
+                        | Pending::Clarification(_) => true,
+                    }
                 })
         {
             return Err(ServiceFailure::Pending);
@@ -238,9 +246,13 @@ impl Context {
             _ if owned => return Err(Busy),
             Action::Save(paths) => {
                 let profile = self.profile.clone();
-                let paths = tokio::task::spawn_blocking(move || linux::save(&profile, paths))
-                    .await
-                    .map_err(|_| Configuration)??;
+                let catalog = self.db.catalog().await.map_err(|_| Configuration)?;
+                let paths = tokio::task::spawn_blocking(move || {
+                    linux::outside_checkouts(&catalog, &paths.home)?;
+                    linux::save(&profile, paths)
+                })
+                .await
+                .map_err(|_| Configuration)??;
                 WorkerPaths::bind(Some(Ok(paths)))?;
             }
             Action::Start => {
@@ -251,6 +263,12 @@ impl Context {
                 if let Some(error) = config.problem.or_else(|| config.tools.problem()) {
                     return Err(error);
                 }
+                let catalog = self.db.catalog().await.map_err(|_| Configuration)?;
+                tokio::task::spawn_blocking(move || {
+                    linux::outside_checkouts(&catalog, &config.paths.home)
+                })
+                .await
+                .map_err(|_| Configuration)??;
                 if self.paused().await || self.stopping() {
                     return Err(Busy);
                 }

@@ -209,9 +209,23 @@ async fn initialized_home(home: &Path) -> bool {
 }
 
 impl Probe for PathBuf {
+    fn fresh_readiness(&self) -> super::Readiness {
+        if config::unconfigured() {
+            super::Readiness::Unverified
+        } else {
+            super::Readiness::NotReady
+        }
+    }
+
     async fn fresh_home(&self) -> bool {
         let Some(home) = config::home() else {
-            return config::unconfigured();
+            if config::unconfigured() {
+                let Some(user) = env::home_dir() else {
+                    return true;
+                };
+                return !initialized_home(&user.join(".t3")).await;
+            }
+            return false;
         };
         !initialized_home(Path::new(&home)).await
     }
@@ -269,7 +283,47 @@ async fn execute_bounded(
         .parent()
         .filter(|dir| dir.is_absolute())
         .ok_or(InvocationError::NotStarted(DiscoveryError::InvalidPath))?;
-    let mut command = Command::new(path);
+    // The original default home is available only for bounded queries.
+    // Keep the entire filesystem read-only inside this CLI child. Never
+    // initialize the user's profile or fall back if isolation is unavailable.
+    let mut command =
+        if config::unconfigured() && args != ["--version"] && !args.ends_with(&["--help"]) {
+            if !matches!(
+                args,
+                ["status", "--json"]
+                    | ["environment", "list", "--json"]
+                    | ["thread", "list", "--project", _, "--json"]
+                    | ["thread", "show" | "configure", _, "--json"]
+                    | ["thread", "show", _, "--messages", "100", "--json"]
+            ) || input.is_some()
+            {
+                return Err(InvocationError::NotStarted(DiscoveryError::Denied));
+            }
+            let home = env::home_dir()
+                .ok_or(InvocationError::NotStarted(DiscoveryError::InvalidPath))?
+                .join(".t3");
+            if !initialized_home(&home).await {
+                return Err(InvocationError::NotStarted(DiscoveryError::Denied));
+            }
+            let mut query = Command::new("/usr/bin/bwrap");
+            query
+                .args([
+                    "--die-with-parent",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--dev",
+                    "/dev",
+                    "--proc",
+                    "/proc",
+                    "--",
+                ])
+                .arg(path)
+                .env("T3CODE_HOME", home);
+            query
+        } else {
+            Command::new(path)
+        };
     if let Some(home) = config::home() {
         command.env("T3CODE_HOME", home);
     }

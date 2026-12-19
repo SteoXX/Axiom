@@ -123,6 +123,8 @@ def main():
         protected.append(Path.cwd().resolve())
     if any(root.is_relative_to(other) or other.is_relative_to(root) for other in protected):
         sys.exit("Use a separate profile outside Axiom and T3 Code data")
+    if any(os.path.lexists(folder / ".git") for folder in (root, *root.parents)):
+        sys.exit("Choose a dedicated home outside Git checkouts")
     home.mkdir(exist_ok=True, mode=0o700)
     if (home.is_symlink() or home.stat().st_mode & 0o077
             or home.stat().st_uid != os.getuid() or (home / "userdata").is_symlink()

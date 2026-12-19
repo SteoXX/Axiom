@@ -182,7 +182,9 @@ pub(crate) fn Checks(language: Language) -> Element {
                             p {class:"notice",{tr("Use T3 Code 0.1.16 for local work.","Usa T3 Code 0.1.16 per il lavoro locale.")}}
                         } else if server==Readiness::NotReady && !cfg!(target_os="linux") {
                             p {{msg.start_server}}
-                        } else if service==Some(Service::CanStart) || service==Some(Service::NeedProfile) {
+                        } else if service==Some(Service::NeedProfile) {
+                            p {{tr("Existing default T3 sessions are for read-only recovery. For unverified sessions check the original server and Bubblewrap, then inspect Inbox. Use Connect T3 Code for a new workspace.","Le sessioni T3 predefinite esistenti consentono il ripristino in sola lettura. Per sessioni non verificate controlla il server originale e Bubblewrap, poi consulta la posta in arrivo. Usa Collega T3 Code per una nuova area.")}}
+                        } else if service==Some(Service::CanStart) {
                             p {{tr("Open Connect T3 Code below to start a dedicated server.", "Apri Collega T3 Code qui sotto per avviare un server dedicato.")}}
                         } else if !local {
                             p {{tr("Check the server and CLI controls, then check again.","Controlla il server e i comandi della CLI, poi ripeti la verifica.")}}
@@ -227,10 +229,13 @@ pub(crate) fn Checks(language: Language) -> Element {
                 if let Some(check)=checks {
                     p {{tr("Local Codex model cache (last 24 hours). Confirm access and remaining quota in T3 Code.","Cache locale dei modelli Codex (ultime 24 ore). Conferma accesso e quota residua in T3 Code.")}}
                     dl {id:"setup-models",
-                        for (idx,name) in ["GPT-6.2 Sol · Medium","GPT-6.1 Terra · High"].into_iter().enumerate() {
+                        for (name,available) in [
+                            ("GPT-6.2 Sol · Medium",check.configuration.advertised.map(|a|a.sol_medium)),
+                            ("GPT-6.1 Terra · High",check.configuration.advertised.map(|a|a.terra_high)),
+                        ] {
                             dt {"{name}"}
-                            dd {{match check.configuration.advertised {
-                                Some(pairs) if pairs[idx]=>tr("Listed","In elenco"),
+                            dd {{match available {
+                                Some(true)=>tr("Listed","In elenco"),
                                 Some(_)=>tr("Pair unavailable in cache","Combinazione assente nella cache"),
                                 None=>unknown
                             }}}
@@ -257,8 +262,8 @@ fn explain(language: Language, issue: ServiceFailure) -> &'static str {
     use ServiceFailure::*;
     match issue {
         InvalidHome => tr(
-            "Choose an absolute path under an existing directory, outside Axiom and personal T3 and Codex folders. Check T3CODE_HOME for a conflicting override.",
-            "Scegli un percorso assoluto in una directory esistente, separato da Axiom e dalle cartelle personali di T3 e Codex. Controlla eventuali conflitti con T3CODE_HOME.",
+            "Choose an absolute path under an existing directory, outside Git checkouts, Axiom and personal T3 and Codex folders. Check T3CODE_HOME for a conflicting override.",
+            "Scegli un percorso assoluto in una directory esistente, separato dai repository Git, da Axiom e dalle cartelle personali di T3 e Codex. Controlla eventuali conflitti con T3CODE_HOME.",
         ),
         Occupied => tr(
             "Choose an unused directory. Never replace an existing profile or start a second server.",

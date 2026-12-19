@@ -4,7 +4,6 @@ use crate::Context;
 use axiom_engine::{
     catalog::{Change, Target},
     clarification::ProjectId,
-    ids::RunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +37,6 @@ pub(super) async fn bind(ctx: &Context, revision: i64, id: ProjectId) -> Result<
     if ctx.stopping() || ctx.paused().await {
         return Err(Unavailable);
     }
-    let run = RunId::parse(&id.to_string()).map_err(|_| Changed)?;
     let path = ctx.profile.join(format!("planning-{id}"));
     // The transport request has been claimed. Persist this project-specific
     // intent before the effect, even if the client drops its response channel.
@@ -66,7 +64,7 @@ pub(super) async fn bind(ctx: &Context, revision: i64, id: ProjectId) -> Result<
     .await
     .map_err(|_| Unconfirmed)??;
     let original = cli
-        .register_brief(&path, run)
+        .register_brief(&path, axiom_providers::PlanningRegistration::Project(id))
         .await
         .map_err(|_| Unconfirmed)?;
     ctx.db

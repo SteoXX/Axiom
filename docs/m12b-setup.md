@@ -12,6 +12,12 @@
 
 The two model rows reflect visible slug and effort pairs in local Codex metadata, limited to an 8 MiB regular cache file modified within 24 hours. An absent, stale, malformed or ambiguous cache is unverified. A listed pair does not establish entitlement, login, available quota or price. Check these in T3 before authorizing work. Respect a reported quota reset or ask when timing is unknown. A launch still requires project policy, availability and a compatible grant.
 
+## Recover an existing default session
+
+Without a saved worker profile or home override, the Linux engine can inspect an initialized default T3 home during startup and Inbox reconciliation. It allows only read operations through the original T3 CLI under a read-only Bubblewrap mount. No new turn or server start is enabled on that home. An absent environment, unsupported isolation or failed probe can leave status unverified. Keep the original server available and inspect the original session in T3 if necessary. Never switch profiles to retry work.
+
+Save and start refuse worker directories under registered checkouts, symlink aliases and Git worktrees. A prior completed standalone candidate awaiting Git revalidation does not prevent setup or stop. Unresolved provider work and active scheduled leases still block these changes.
+
 ## Windows and macOS
 
 Read-only discovery and offline local work remain available. The [T3 0.1.16 CLI](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/cli.md) provides service management and per-thread configuration. Its [managed policy](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/managed-policy.md) provides Windows GPO and macOS device configuration plus provider instance restrictions. It expressly leaves restrictions on underlying CLIs to their own controls. Neither the service interface nor launch argument locks attest an empty provider MCP allowlist after T3 injects its own servers. Linux uses a private requirements overlay and checks delegation restrictions on the service process. No equivalent scoped and verifiable mechanism was found for the two other targets. The engine rejects start there. No global policy edits, direct adapter, linked dispatch or substitute machine are available.

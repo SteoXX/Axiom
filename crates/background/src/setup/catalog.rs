@@ -1,5 +1,11 @@
 //! Local metadata only. The T3 CLI has no pre-turn entitlement or quota API.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdvertisedModels {
+    pub sol_medium: bool,
+    pub terra_high: bool,
+}
 use std::{
     env, fs,
     io::Read,
@@ -22,14 +28,14 @@ struct Reasoning {
     effort: String,
 }
 
-pub(super) fn available() -> Option<[bool; 2]> {
+pub(super) fn available() -> Option<AdvertisedModels> {
     let home = env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|p| p.join(".codex")))?;
     read(&home.join("models_cache.json"))
 }
 
-fn read(file: &Path) -> Option<[bool; 2]> {
+fn read(file: &Path) -> Option<AdvertisedModels> {
     const LIMIT: u64 = 8 * 1024 * 1024;
     let meta = fs::symlink_metadata(file).ok()?;
     if !file.is_absolute()
@@ -51,7 +57,7 @@ fn read(file: &Path) -> Option<[bool; 2]> {
     parse(&bytes)
 }
 
-fn parse(bytes: &[u8]) -> Option<[bool; 2]> {
+fn parse(bytes: &[u8]) -> Option<AdvertisedModels> {
     let catalog: Catalog = serde_json::from_slice(bytes).ok()?;
     let has = |name: &str, effort: &str| {
         let mut matches = catalog.models.iter().filter(|m| m.slug == name);
@@ -66,7 +72,10 @@ fn parse(bytes: &[u8]) -> Option<[bool; 2]> {
                     .any(|r| r.effort == effort)
         })
     };
-    Some([has("gpt-6.2-sol", "medium")?, has("gpt-6.1-terra", "high")?])
+    Some(AdvertisedModels {
+        sol_medium: has("gpt-6.2-sol", "medium")?,
+        terra_high: has("gpt-6.1-terra", "high")?,
+    })
 }
 
 #[cfg(test)]
@@ -76,14 +85,20 @@ mod tests {
     fn only_exact_visible_pairs_in_a_recent_bounded_catalog_count() {
         let model = r#"{"slug":"gpt-6.2-sol","visibility":"list","supported_reasoning_levels":[{"effort":"medium"}]}"#;
         let catalog = |models: &str| format!(r#"{{"models":[{models}]}}"#);
-        assert_eq!(parse(catalog(model).as_bytes()), Some([true, false]));
+        assert_eq!(
+            parse(catalog(model).as_bytes()),
+            Some(AdvertisedModels {
+                sol_medium: true,
+                terra_high: false
+            })
+        );
         assert_eq!(
             parse(catalog(&model.replace("medium", "high")).as_bytes()),
-            Some([false, false])
+            Some(AdvertisedModels::default())
         );
         assert_eq!(
             parse(catalog(&model.replace("list", "hide")).as_bytes()),
-            Some([false, false])
+            Some(AdvertisedModels::default())
         );
         assert_eq!(parse(catalog(&format!("{model},{model}")).as_bytes()), None);
         let tmp = tempfile::tempdir().unwrap();

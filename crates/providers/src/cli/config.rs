@@ -106,7 +106,7 @@ pub(crate) fn home() -> Option<OsString> {
         .filter(|p| !p.is_empty())
 }
 
-pub(super) fn unconfigured() -> bool {
+pub(crate) fn unconfigured() -> bool {
     DESKTOP.get().is_some() && home().is_none()
 }
 

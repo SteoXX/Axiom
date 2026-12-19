@@ -465,6 +465,11 @@ impl FeatureThreads for WorkerCli {
     }
 }
 
+pub enum PlanningRegistration {
+    Project(ProjectId),
+    Product(axiom_engine::ids::RunId),
+}
+
 impl LocalCli {
     pub async fn check_brief_registration(&self) -> Result<(), Error> {
         self.worker().pool().await.map_err(|_| Error::Unavailable)?;
@@ -476,7 +481,7 @@ impl LocalCli {
     pub async fn register_brief(
         &self,
         path: &std::path::Path,
-        run: axiom_engine::ids::RunId,
+        identity: PlanningRegistration,
     ) -> Result<ProjectId, Error> {
         self.check_brief_registration().await?;
         if !path.is_absolute()
@@ -487,7 +492,10 @@ impl LocalCli {
             return Err(Error::ProjectAmbiguous);
         }
         let path = path.to_str().ok_or(Error::InvalidInput)?;
-        let name = format!("Axiom-{run}");
+        let name = match identity {
+            PlanningRegistration::Project(id) => format!("Axiom-{id}"),
+            PlanningRegistration::Product(run) => format!("Axiom-{run}"),
+        };
         match cli::execute(&self.0, &["project", "add", path, "--title", &name], None).await {
             Ok(Reply::Success(text)) => project_receipt(&text, &name, path),
             _ => Err(Error::Uncertain),

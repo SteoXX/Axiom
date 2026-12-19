@@ -24,7 +24,7 @@ pub async fn startup(ctx: &Context) -> Result<(), Error> {
         return Ok(());
     }
     let provider = if pending.iter().any(needs_provider) {
-        local().await
+        local_result(T3.for_recovery().await)
     } else {
         Err(ProviderError::Unavailable)
     };
@@ -87,7 +87,7 @@ pub async fn refresh(ctx: &Context, target: Target) -> Result<(), Error> {
         return Err(Error::Stale);
     };
     let provider = if needs_provider(&operation) {
-        local().await
+        local_result(T3.for_recovery().await)
     } else {
         Err(ProviderError::Unavailable)
     };
@@ -171,7 +171,13 @@ fn needs_provider(operation: &Pending) -> bool {
 }
 
 pub(crate) async fn local() -> Result<LocalCli, ProviderError> {
-    let (_, cli) = T3.local().await.map_err(|error| match error {
+    local_result(T3.local().await)
+}
+
+fn local_result(
+    result: Result<(axiom_engine::provider::Discovery, Option<LocalCli>), DiscoveryError>,
+) -> Result<LocalCli, ProviderError> {
+    let (_, cli) = result.map_err(|error| match error {
         DiscoveryError::Timeout => ProviderError::Timeout,
         DiscoveryError::Denied => ProviderError::Denied,
         _ => ProviderError::Unavailable,

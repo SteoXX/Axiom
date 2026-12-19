@@ -163,7 +163,7 @@ pub(super) async fn binding(
             .await
             .map_err(|_| Error::Storage)?;
         let id = cli
-            .register_brief(&path, run)
+            .register_brief(&path, axiom_providers::PlanningRegistration::Product(run))
             .await
             .map_err(|_| Error::Uncertain)?;
         db.change_catalog(
