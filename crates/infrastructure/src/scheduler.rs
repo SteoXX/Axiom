@@ -350,6 +350,24 @@ pub(super) async fn allows_start(
     Ok(!queue.iter().any(|row| row.displaced_by_start(owner)))
 }
 
+pub(super) async fn enqueue_pinned(
+    db: &mut SqliteConnection,
+    request: RequestId,
+    schedule: &Schedule,
+    pins: Option<Pins>,
+) -> Result<(), Error> {
+    append(db, schedule, request, Event::Enqueue).await?;
+    if let Some(pins) = pins {
+        sqlx::query("INSERT INTO schedule_pins(run_id, state) VALUES (?, ?)")
+            .bind(schedule.run.to_string())
+            .bind(history::encode(&pins).map_err(storage)?)
+            .execute(db)
+            .await
+            .map_err(storage)?;
+    }
+    Ok(())
+}
+
 async fn check_enqueue(db: &mut SqliteConnection, expected: &Generation) -> Result<(), Error> {
     let saved: Option<String> = sqlx::query_scalar(
         "SELECT state FROM planning WHERE run_id=? ORDER BY sequence DESC LIMIT 1",
@@ -497,15 +515,7 @@ impl SqliteJournal {
                 return Err(Error::Stale);
             }
         }
-        append(&mut tx, &schedule, request, Event::Enqueue).await?;
-        if let Some(pins) = pins {
-            sqlx::query("INSERT INTO schedule_pins(run_id, state) VALUES (?, ?)")
-                .bind(schedule.run.to_string())
-                .bind(history::encode(&pins).map_err(storage)?)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-        }
+        enqueue_pinned(&mut tx, request, &schedule, pins).await?;
         tx.commit().await.map_err(storage)?;
         Ok(schedule)
     }
@@ -769,6 +779,10 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
+        // A sealed local delivery has deliberately advanced the source ref.
+        // Its evidence is historical and cannot be requeued as a failed task.
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM products WHERE json_extract(state,'$.build.pending.run')=?)")
+            .bind(run.to_string()).fetch_one(&mut *tx).await.map_err(storage)?{return Err(Error::Stale)}
         let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Stale)?;
         let request = RequestId::new();
         schedule.invalidate_worker(operation)?;

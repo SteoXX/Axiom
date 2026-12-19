@@ -6,4 +6,5 @@ CREATE TABLE IF NOT EXISTS products (
     state TEXT NOT NULL,
     PRIMARY KEY (project_id, sequence)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS product_checkpoint_run ON products(json_extract(state,'$.build.pending.run'));
 PRAGMA user_version=23;

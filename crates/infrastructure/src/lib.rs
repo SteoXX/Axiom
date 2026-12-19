@@ -13,6 +13,7 @@ pub mod integration;
 pub mod parallel;
 mod planning;
 mod product;
+mod product_build;
 mod profiles;
 pub mod publication;
 mod quality;

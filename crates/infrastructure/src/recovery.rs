@@ -260,6 +260,7 @@ impl SqliteJournal {
             "SELECT s.run_id, json_extract(task.value,'$.operation')
              FROM current_schedules s, json_each(s.state,'$.tasks') task
              WHERE json_extract(task.value,'$.state')='Succeeded'
+               AND NOT EXISTS(SELECT 1 FROM products WHERE json_extract(state,'$.build.pending.run')=s.run_id)
              ORDER BY s.run_id",
         )
         .fetch_all(&self.pool)
