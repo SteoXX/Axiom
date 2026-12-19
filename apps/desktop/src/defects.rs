@@ -64,7 +64,7 @@ fn message(l: Language, state: Analysis) -> &'static str {
         Analysis::Running => l.translated("Analyzing the selection in the background…", "Analisi della selezione in background…"),
         Analysis::Finished(Ok(())) => l.translated("Analysis complete. Review the results below.", "Analisi completata. Controlla i risultati qui sotto."),
         Analysis::Finished(Err(Error::Invalid | Error::Denied)) => l.translated("Analysis stopped. Check the registered commands and engine status.", "Analisi interrotta. Controlla i comandi registrati e lo stato del motore."),
-        Analysis::Finished(Err(Error::Stale | Error::Unavailable)) => l.translated("Could not verify the local repository or base revision. Refresh the project.", "Impossibile verificare il repository locale o la revisione di base. Aggiorna il progetto."),
+        Analysis::Finished(Err(Error::Stale | Error::Unavailable)) => l.translated("Check the local repository, base revision and test executable. Refresh the project.", "Controlla il repository locale, la revisione di base e il comando di test. Aggiorna il progetto."),
         Analysis::Finished(Err(Error::Storage | Error::Uncertain)) => l.translated("Completion is uncertain. Check the saved results and any running processes before starting again.", "Completamento incerto. Controlla i risultati salvati e i processi attivi prima di riavviare l’analisi."),
     }
 }
@@ -185,14 +185,16 @@ pub(crate) fn Defects(
 ) -> Element {
     let l = language;
     let id = project.id;
+    let mut page = use_signal(|| 0usize);
     let mut source = use_resource(move || {
         crate::lifecycle::epoch();
         analysis.read();
+        let number = page();
         async move {
             journal()
                 .await
                 .map_err(|_| Error::Storage)?
-                .observations(id)
+                .observation_page(id, number, None)
                 .await
         }
     });
@@ -207,13 +209,29 @@ pub(crate) fn Defects(
                 button {class:"text-link", id:"defect-refresh", onclick:move |_| source.restart(), "{l.workspace().refresh}"}
             }
             if !project.archived {
-                crate::reported::ReportForm {key:"{id}",project:project.clone(),language,changed:move |_|source.restart()}
+                crate::reported::ReportForm {key:"{id}",project:project.clone(),language,changed:move |_|{ page.set(0); source.restart(); }}
                 Journeys {project:project.clone(), language, analysis}
             }
             match results.as_ref() {
                 None => rsx! {p {role:"status","{l.catalog().loading}"}},
                 Some(Err(_)) => rsx! {p {class:"notice", role:"alert", {l.translated("Could not load saved observations. Refresh to check again.", "Impossibile caricare le osservazioni salvate. Aggiorna per riprovare.")}}},
-                Some(Ok(rows)) => rsx! {records::Records {rows:rows.clone(), language, open}}
+                Some(Ok(results)) => rsx! {
+                    div {class:"defect-log",
+                        h2 {{l.translated("Results", "Risultati")}}
+                        if results.entries.is_empty() {
+                            p {{l.translated("No observations on this page.", "Nessuna osservazione in questa pagina.")}}
+                        } else {
+                            p {role:"status", {l.translated("Confirmed defects", "Difetti confermati")} " · {results.confirmed}   /   "
+                                {l.translated("All observations", "Osservazioni totali")} " · {results.total}"
+                            }
+                            for (row, count) in &results.entries {
+                                records::Record {key:"{row.operation}",row:row.clone(), count:*count, language, open,
+                                    changed:move |_|source.restart()}
+                            }
+                        }
+                        {records::pager(l,page,results.pages)}
+                    }
+                }
             }
         }
     }

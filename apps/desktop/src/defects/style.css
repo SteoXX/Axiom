@@ -36,9 +36,16 @@
 .defect-previous { padding: 1rem 0 0 1rem; }
 .defect-evidence dl { grid-template-columns: minmax(7rem, 20%) minmax(0, 1fr); gap: .6rem 1rem; }
 .defect-evidence dd { white-space: pre-wrap; font-size: .9rem; }
-.defect-attempt { margin-top: .6rem; }
+.defect-attempt, .defect-recovery, .defect-history { margin-top: .8rem; }
+.defect-recovery label, .defect-pages { display: flex; align-items: center; gap: .6rem; margin-block: .8rem; }
+.defect-recovery label { cursor: pointer; font-size: .9rem; }
+.defect-recovery input { margin: 0; accent-color: var(--accent); }
+.defect-pages { flex-wrap: wrap; justify-content: center; margin-top: 1.25rem; }
+.defect-pages button, .release-check { font-size: .85rem; }
+.defect-line summary, .defect-history > summary { font-size: .875rem; }
+.defect-line pre { margin-top: .35rem; }
 .defect-attempt summary { font-size: .84rem; }
-.defect-attempt pre {
+.defect-attempt pre, .defect-line pre {
   padding: .8rem; background: #101113; border-radius: .35rem; font-size: .8rem;
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto;
 }
