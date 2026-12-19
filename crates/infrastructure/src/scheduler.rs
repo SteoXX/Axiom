@@ -710,10 +710,7 @@ impl SqliteJournal {
             (build.phase, build.active),
             (Phase::Working, Some(_)) | (Phase::Ready, None)
         ) && !(build.phase == Phase::Reviewing
-            && expected.is_some_and(|s| {
-                s.state == axiom_engine::scheduler::State::Paused
-                    && s.status() == axiom_engine::history::Status::Finished
-            }))
+            && expected.is_some_and(Schedule::finished_while_paused))
         {
             return Err(Error::Denied);
         }

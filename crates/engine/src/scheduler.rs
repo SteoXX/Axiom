@@ -620,6 +620,12 @@ impl Schedule {
         })
     }
 
+    /// The last active lease may finish while assignment is paused. The
+    /// immutable receipt needs explicit consent before starting review.
+    pub fn finished_while_paused(&self) -> bool {
+        self.state == State::Paused && self.status() == Status::Finished
+    }
+
     pub fn status(&self) -> Status {
         if self
             .tasks

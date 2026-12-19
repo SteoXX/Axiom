@@ -113,10 +113,7 @@ pub(super) async fn dispatch(
             b.automatic = automatic;
             *b.settings = fresh;
             b.fault = None;
-            b.phase = if active
-                .as_ref()
-                .is_some_and(|s| s.state == State::Paused && s.status() == Status::Finished)
-            {
+            b.phase = if active.as_ref().is_some_and(Schedule::finished_while_paused) {
                 // A finished schedule is immutable. Explicit consent can
                 // advance this exact paused receipt to independent review.
                 Phase::Reviewing

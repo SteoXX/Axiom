@@ -74,11 +74,14 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
-        if next.build.as_deref().is_some_and(|b| {
-            b.fault.is_none() && matches!(b.phase, Phase::Initializing | Phase::Packaging)
-        }) && crate::coordination::paused(&mut tx)
-            .await
-            .map_err(|_| Error::Storage)?
+        let reservation = next.planning.is_some()
+            || next.build.as_deref().is_some_and(|b| {
+                b.fault.is_none() && matches!(b.phase, Phase::Initializing | Phase::Packaging)
+            });
+        if reservation
+            && crate::coordination::paused(&mut tx)
+                .await
+                .map_err(|_| Error::Storage)?
         {
             return Err(Error::Denied);
         }
@@ -140,6 +143,26 @@ mod tests {
         assert_eq!(db.product_at(project, 3).await, Err(Error::Stale));
         let failed = pending.finish(pending.planning.unwrap(), None).unwrap();
         db.save_product(&failed).await.unwrap();
+        // Discovery may complete after a pause. A new registration needs
+        // this intent to commit before the launcher can see a directory.
+        let (revision, _) = db.engine_control().await.unwrap();
+        db.pause_engine(revision, true).await.unwrap();
+        assert_eq!(
+            db.save_product(&failed.begin(RunId::new()).unwrap()).await,
+            Err(Error::Denied)
+        );
+        assert_eq!(db.product(project).await.unwrap(), failed);
+        assert!(
+            db.catalog()
+                .await
+                .unwrap()
+                .project(project)
+                .unwrap()
+                .local_t3
+                .is_none()
+        );
+        let (revision, _) = db.engine_control().await.unwrap();
+        db.pause_engine(revision, false).await.unwrap();
         db.change_catalog(1, Change::Archive(project))
             .await
             .unwrap();

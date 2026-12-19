@@ -209,3 +209,50 @@ async fn product_profile_pause_denies_new_filesystem_effects() {
         assert_eq!(db.product(p.project).await.unwrap(), p);
     }
 }
+
+#[tokio::test]
+async fn product_finished_under_pipeline_pause_requires_explicit_review_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (db, p) = product::ready_product(&root).await;
+    let working = db.enqueue_increment(&p, true).await.unwrap();
+    let run = working.execution().unwrap().active.unwrap();
+    let launch = db.reserve(&provider()).await.unwrap().unwrap();
+    let threads = Threads::new(Some(CONTRACT), None);
+    let trees = axiom_infrastructure::worktree_root(&root.join("profile"))
+        .await
+        .unwrap();
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&trees)).await,
+        Ok(Observation::Running)
+    );
+    let active = db.schedule(run, &provider()).await.unwrap().unwrap();
+    db.control(RequestId::new(), &active, Control::Pause)
+        .await
+        .unwrap();
+    finish(&db, &launch, &threads).await;
+    let finished = db.schedule(run, &provider()).await.unwrap().unwrap();
+    assert!(finished.finished_while_paused());
+    db.pause_product(&working, Some(&finished)).await.unwrap();
+    let paused = db.product(p.project).await.unwrap();
+    assert_eq!(paused.execution().unwrap().phase, Phase::Paused);
+    assert!(db.review(run).await.unwrap().is_none());
+    let reviewing = paused.transition(|b| b.phase = Phase::Reviewing).unwrap();
+    assert!(db.resume_product(&reviewing, Some(&active)).await.is_err());
+    db.resume_product(&reviewing, Some(&finished))
+        .await
+        .unwrap();
+    let reviewer = Reviewer::reporting("clean");
+    let consent = Consent {
+        request: RequestId::new(),
+        limits: db.review_limits(run).await.unwrap(),
+        sequence: finished.sequence,
+        revision: None,
+    };
+    db.start_guarded_review(run, &reviewer, Some(reviewing.sequence), consent)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reviewer.starts.get(), 1);
+    assert!(db.inspect_review(run, &reviewer).await.unwrap().clear());
+}
