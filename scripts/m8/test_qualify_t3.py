@@ -23,6 +23,7 @@ def start(role="plan", effort="medium", model="gpt-6.2-sol", provider="codex"):
 class Gate(unittest.TestCase):
     gate = GATE
     milestone = "M8"
+    limit = 5
     def setUp(self):
         dir_ = tempfile.TemporaryDirectory()
         self.addCleanup(dir_.cleanup)
@@ -104,8 +105,8 @@ esac
         self.assertNotEqual(self.invoke(["init"]).returncode, 0)
         with ThreadPoolExecutor(8) as pool:
             outcomes = list(pool.map(self.invoke, [start("feature", "high", "gpt-6.1-terra") for _ in range(8)]))
-        self.assertEqual(sum(r.returncode == 0 for r in outcomes), 4)
-        self.assertEqual((self.root / "launches").read_text().splitlines(), ["start"] * 5)
+        self.assertEqual(sum(r.returncode == 0 for r in outcomes), self.limit - 1)
+        self.assertEqual((self.root / "launches").read_text().splitlines(), ["start"] * self.limit)
 
     def test_missing_or_damaged_ledger_and_replaced_worker_refuse_dispatch(self):
         policy = self.root / "policy"

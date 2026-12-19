@@ -55,7 +55,7 @@ def ledger(path, milestone, *, init=False, title=None):
                         and re.fullmatch("[0-9a-f]{64}", key) and key not in seen)
                 seen.add(key)
             key = hashlib.sha256(title.encode()).hexdigest()
-            require(len(seen) < LIMIT and key not in seen)
+            require(len(seen) < (6 if milestone == "M12B" else LIMIT) and key not in seen)
             role = route(title)
             model, effort = ROUTES[role]
             file.write(f"{len(seen) + 1} {role} {model} {effort} {key}\n")
@@ -163,10 +163,10 @@ def show(t3, args):
 
 
 def main(args, *, milestone="M8", launcher=__file__):
-    require(milestone in ("M8", "M10", "M11"))
+    require(milestone in ("M8", "M10", "M11", "M12B"))
     os.environ.pop("OPENAI_API_KEY", None)
     os.environ.pop("CODEX_API_KEY", None)
-    if milestone in ("M10", "M11"):
+    if milestone in ("M10", "M11", "M12B"):
         require(not os.environ.get("OPENAI_BASE_URL"))
         if args == ["catalog", "finding"]:
             return supported(*WORK)
