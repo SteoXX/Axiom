@@ -31,6 +31,18 @@ Use **Defects → [Analyze user journeys](journeys.md)** to exercise agreed user
 
 Progress checkpoints allow resuming after interrupted work without replanning completed milestones. Packaging does not imply publication or deployment.
 
+### Desktop walkthrough
+
+Open **New software** in a catalog project. Save a brief with or without a visual interface. Choose one authorized planning turn or write a roadmap locally. Review questions, references and designs in the project or **Inbox**. Use **Roadmap** to review each increment’s stable ID, requirements, dependencies, write paths and commands. Resolve open decisions before approving. Keep changes small enough for the worker and independent review packets. The [design guide](DESIGN.md#new-product-decisions) describes local mockups.
+
+Open **Build and delivery** and enter an absolute path to a new, empty folder outside another checkout and the Axiom profile. Check the planned commands and routing. A path of `.` grants the entire repository. Local checks and agents require a trusted environment. The separate grant initializes Git, records working conventions, registers checks and starts execution. Enable automatic advance for subsequent verified batches when project policy permits. Assisted mode requires another confirmation. Compatible writers within a milestone can run together. Their combined revision still needs integrated checks and independent review.
+
+Use **Pipeline** to inspect tasks, review findings, checks and agent activity. **Analytics** uses the existing run records. Pausing stops new assignments. Already admitted work can finish. At an editable checkpoint, change the brief and inspect affected increments before saving. Review and approve the revised roadmap. A previous head is retained, and new work starts there. Unaffected verified branches remain complete.
+
+After a restart, inspect the saved operation first. Compare the original checkout and receipts. Check the original thread on quota, disconnect or an uncertain launch. Resume the displayed revision once resolved. A partial setup can be released without removing any files. Choose a new empty directory and grant setup again. Resolve failed checks or blocking findings in the existing Pipeline within its repair budget before resuming the product. External changes or a mismatched review block delivery. Preserve the user’s changes and reconcile against the recorded commit. Never reset a checkout as a recovery shortcut.
+
+**Package ready** means the ZIP matches the local reviewed Git revision. Open its path and read the launch instructions. Verify the primary journey in an isolated environment before calling the product qualified. See the [M11 exercise](m11-product.md) for what was actually tested.
+
 ## Common output
 
 Show criteria with evidence, reviewed revision, remaining risks, per-repository delivery links, user time and provider usage where available. For partial results distinguish usable work, blocked work and the next decision.

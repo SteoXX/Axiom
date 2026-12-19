@@ -53,6 +53,20 @@ Set the test project's worker and reviewer copies to Terra High before requestin
 
 Report the tested SHA, versions, session and turn counts, reservations without a confirmed result and any unverified provider metadata. Do not publish the private ledger or conversations.
 
+### M11 product trial
+
+M11 has its own five-turn limit across the entire milestone. The [Linux launcher](../scripts/m11/qualify_t3.py) shares the file lock, route checks and reservation code above. M8 and M10 histories are independent. Run `python3 -B scripts/m11/test_qualify_t3.py` offline. For an authorized trial, configure the [dedicated server](#scheduled-workers), subscription and protected directory first. Never point a live client at an unguarded launcher.
+
+```sh
+export AXIOM_M11_T3="$(command -v t3)"
+export AXIOM_T3_PATH="$PWD/scripts/m11/qualify_t3.py"
+export AXIOM_M11_LEDGER="$PRIVATE/m11.turns"
+for role in plan feature review fix finding; do "$AXIOM_T3_PATH" catalog "$role" || exit 1; done
+"$AXIOM_T3_PATH" init  # Once only for M11. Never run again after a restart.
+```
+
+Use one planning turn and reserve two implementation turns and two independent reviews. No budget remains for a continuation, repair or re-review after those five starts. Stop and seek separate authorization if further turns are required. Follow the [product workflow](WORKFLOWS.md#new-software--m11) and [trial record](m11-product.md). Verify the journal, checkout and original T3 thread on any interruption. Offline examples and qualification profiles must never change user defaults.
+
 ## Native CI
 
 The [native workflow](../.github/workflows/native.yml) runs formatting, Clippy, locked tests and a locked build on Ubuntu 24.04 x64, Windows Server 2025 x64 and macOS 15 arm64. It runs on pull requests and pushes to `main` with read-only repository access. The smoke step opens the built desktop in the runner's graphical session (Xvfb on Ubuntu). It requires a nonzero layout rectangle from the Overview heading in the WebView, matching WebView metadata and missing-CLI setup guidance before and after a language switch, the expected OS and CPU architecture, and a clean exit within 30 seconds. The smoke script uses an isolated `AXIOM_DATA_DIR` and sets `AXIOM_T3_PATH` to an absent file in a temporary directory, so no installed T3 is queried. It prints captured desktop output in the job log. The smoke probe emits `AXIOM_SMOKE_STAGE` at launch, mount and navigation boundaries. These diagnostics cannot satisfy the rendering assertion. The probe watches DOM mutations, scheduling a three-second timeout for selectors and two seconds for metadata. WebView timers can be delayed. The outer 30-second process limit includes startup, navigation and exit. Before switching projects the probe checks that each edited request field has been rendered back from the draft and the selected repository has a grant. The restored draft must still match all three fields and the repository selection.
