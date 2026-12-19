@@ -1,5 +1,6 @@
 //! Real registration, Git, subprocesses, admission and review journal. Only
 //! worker edits and independent reviewer responses are scripted.
+mod promotion;
 use super::*;
 use axiom_engine::defects::{Error as DefectError, Outcome, Probe, Report as Bug, Source};
 
@@ -372,4 +373,30 @@ async fn reported_output_assertion_rejects_a_false_green_and_checks_the_same_com
             );
         }
     }
+}
+
+#[tokio::test]
+async fn reported_newer_inconclusive_evidence_retires_earlier_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, mut probe, _) = fixture(dir.path()).await;
+    let row = db
+        .reproduce_report(dir.path(), probe.clone())
+        .await
+        .unwrap();
+    assert_eq!(row.outcome, Outcome::Confirmed);
+    if let Source::Reported { failure_line, .. } = &mut probe.source {
+        *failure_line = "unconfirmed".to_owned();
+    }
+    let project = probe.project;
+    let newer = db.reproduce_report(dir.path(), probe).await.unwrap();
+    assert_eq!(newer.outcome, Outcome::NeedsEvidence);
+    let request = axiom_engine::defects::Promotion {
+        project,
+        operations: vec![row.operation],
+        write: CONTRACT.into(),
+        automatic: true,
+        impact: axiom_engine::defects::Impact::Routine,
+    };
+    assert_eq!(db.promote(&request).await, Err(DefectError::Stale));
+    assert!(db.generations(project).await.unwrap().is_empty());
 }

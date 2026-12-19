@@ -121,7 +121,7 @@ Manage built-in and custom agents. Choose eligible models using capabilities, bu
 
 ### [M10 · Functional bugs and regressions](https://github.com/SteoXX/Axiom/milestone/11)
 
-Reproduce reports and discover regressions in parallel on a shared [evidence contract](adr/023-functional.md). Integrate both workflows before promoting eligible defects into bounded repairs.
+Reports and offline discovery share an [evidence contract](adr/023-functional.md). [Promote confirmed defects](journeys.md#repair-confirmed-defects) under project policy and inspect the [qualification results](m10-fixture.md). M9 remains on hold.
 
 | Issue | Deliverable | Depends on |
 | --- | --- | --- |

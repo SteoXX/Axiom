@@ -268,6 +268,29 @@ enum Scan {
     BeforeStart(Option<ProjectId>),
 }
 
+pub(super) fn initial_repair_revision(
+    g: &Generation,
+    schedule: &Schedule,
+) -> Result<Option<i64>, Error> {
+    if g.plan().is_some_and(|p| {
+        p.repair.is_some() && p.disposition == plan::review::Disposition::Automatic
+    }) && schedule
+        .tasks
+        .first()
+        .is_some_and(|task| task.attempts == 0)
+    {
+        Ok(Some(
+            g.workspace
+                .as_ref()
+                .ok_or(Error::Storage)?
+                .settings
+                .revision,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
 async fn project_queue(
     db: &mut SqliteConnection,
     provider: &Provider,
@@ -278,6 +301,15 @@ async fn project_queue(
     for (run, rank) in queued(db).await? {
         let (schedule, g) = load(db, run).await?.ok_or(Error::Storage)?;
         let mut a = admission(db, &g, provider, &held).await?;
+        // A temporary settings edit expires the initial automatic grant,
+        // even after restoring the old values. Never suppress inspection or
+        // an already-authorized candidate's deterministic verifier.
+        if let Some(revision) = initial_repair_revision(&g, &schedule)? {
+            let limits = crate::inspection::Limits::read(db, run)
+                .await
+                .map_err(storage)?;
+            a.current_grants &= limits.permits_automatic_repair(revision);
+        }
         if let Scan::BeforeStart(owner) = scan {
             a.budget.global -= 1;
             a.budget.project -= i64::from(owner == Some(schedule.project));

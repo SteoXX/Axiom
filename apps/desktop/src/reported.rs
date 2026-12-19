@@ -217,7 +217,7 @@ pub(crate) fn RepairReport(
         details {class:"bug-report",
             summary {{tr("Prepare a repair", "Prepara una correzione")}}
             fieldset {class:"bug-fields", disabled:busy(),
-                small {class:"bug-wide",{tr("Read the entire repository and write only within the path below. The fixed plan requires approval before execution. It includes all registered checks and requires independent review.", "Lettura dell’intero repository e scrittura solo nel percorso indicato. Il piano fisso richiede l’approvazione prima dell’esecuzione. Include tutti i test registrati e richiede una revisione indipendente.")}}
+                small {class:"bug-wide",{tr("T3 may have full access to the checkout. Axiom rejects changes outside the selected path. The fixed plan requires approval before execution. It includes all registered checks and requires independent review.", "T3 può avere accesso completo alla copia di lavoro. Axiom rifiuta le modifiche esterne al percorso selezionato. Il piano fisso richiede l’approvazione prima dell’esecuzione. Include tutti i test registrati e richiede una revisione indipendente.")}}
                 label {class:"bug-wide",{tr("One writable file or folder", "Un file o una cartella in scrittura")}
                     input {placeholder:"src/checkout.rs",oninput:move |e|write.set(e.value())}
                 }

@@ -54,3 +54,17 @@
   .defect-evidence dd { margin-bottom: .4rem; }
   .defect-record summary small, .defect-previous { margin-inline: 0; padding-inline: 0; }
 }
+.repair-options { margin-block: 1.1rem; border-inline-start: 2px solid var(--accent); padding-inline: 1rem; }
+.repair-options summary { font-weight: 580; }
+.repair-options small { display:block; line-height:1.55; }
+.repair-options p { max-width:80ch; font-size:.9rem; }
+.repair-path { display:grid; gap:.45rem; max-width:38rem; font-size:.9rem; }
+.repair-path + .repair-path { margin-top:.85rem; }
+.repair-path input, .repair-path select { padding:.65rem; background:#101113; color:inherit; border:1px solid var(--line); border-radius:.4rem; }
+.repair-auto, .repair-progress { display:flex; align-items:center; gap:.65rem; font-size:.9rem; }
+.repair-auto { cursor:pointer; }
+.repair-auto input { margin:0; accent-color:var(--accent); }
+.repair-options .primary { margin-block:1rem .5rem; }
+.repair-progress { margin:.45rem .25rem 1rem; flex-wrap:wrap; color:var(--accent); }
+.repair-progress[data-verified=true] { color:#69d8b1; }
+.repair-progress .text-link { margin-inline-start:auto; }

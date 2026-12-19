@@ -16,7 +16,7 @@ Use **Defects → [Report a bug](reported-bugs.md)**. Capture the expected and a
 
 ## Functional bug finding · M10
 
-Use **Defects → [Analyze user journeys](journeys.md)** to exercise agreed user journeys on disposable data. Keep the source tree unchanged during analysis. Collect steps, impact, expected and actual outcome, revision and evidence. Deduplicate observations and distinguish confirmed defects from hypotheses. In analysis-only mode, end with a report. In repair mode, create bounded child requests only for eligible confirmed defects. Public filing is a separate permission.
+Use **Defects → [Analyze user journeys](journeys.md)** to exercise agreed user journeys on disposable data. Keep the source tree unchanged during analysis. Collect steps, impact, expected and actual outcome, revision and evidence. Deduplicate observations and distinguish confirmed defects from hypotheses. In analysis-only mode, end with a report. To [repair confirmed defects](journeys.md#repair-confirmed-defects), select an explicit group with a common write scope. Request manual approval or authorize policy-eligible repair and independent review. Public filing is a separate permission.
 
 **Example.** Reopen a saved draft, change its timezone and check that the displayed date still matches the saved local date. Report the exact input and output.
 

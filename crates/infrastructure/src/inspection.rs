@@ -62,14 +62,18 @@ pub struct Limits {
 }
 
 impl Limits {
-    async fn read(db: &mut sqlx::SqliteConnection, run: RunId) -> Result<Self, Error> {
+    pub fn permits_automatic_repair(self, revision: i64) -> bool {
+        self.cycles > 0 && self.attempts > 0 && self.settings_revision <= revision
+    }
+
+    pub(super) async fn read(db: &mut sqlx::SqliteConnection, run: RunId) -> Result<Self, Error> {
         let limits = history::run_limits(db, run).await.map_err(storage)?;
         // A temporary tightening ends consent even after the value is restored.
         // Another project's preferences and NextRun do not apply to this run.
         let settings_revision = sqlx::query_scalar(
             "SELECT coalesce(max(revision),0) FROM preferences
              WHERE scope IN ('user','ceilings')
-             OR (scope='project' AND owner=(SELECT project_id FROM current_schedules WHERE run_id=?))",
+             OR (scope='project' AND owner=(SELECT project_id FROM runs JOIN requests USING(request_id) WHERE run_id=?))",
         )
         .bind(run.to_string())
         .fetch_one(db)

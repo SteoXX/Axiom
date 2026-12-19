@@ -86,37 +86,110 @@ fn touches_check(write: &str, check: &str) -> bool {
     }
 }
 
+impl Observation {
+    fn confirmed(&self, automatic: bool) -> Result<&Report, DefectError> {
+        let report = self.report.as_ref().ok_or(DefectError::Denied)?;
+        let verified = match self.probe.source {
+            Source::Reported { .. } => self.probe.classify_report(&self.receipts),
+            Source::Journey => crate::journeys::classify(&self.probe, &self.receipts),
+        };
+        if !self.selectable()
+            || self.receipts.len() != 2
+            || !report.valid()
+            || verified != (Outcome::Confirmed, Some(report.clone()))
+            || (automatic && !self.automatic_severity())
+        {
+            return Err(DefectError::Denied);
+        }
+        Ok(report)
+    }
+}
+
 impl Generation {
     pub fn repair_plan(
         project: &catalog::Project,
-        observation: &Observation,
+        observations: &[Observation],
         write: String,
         settings: EffectiveSettings,
+        automatic: bool,
+        impact: crate::defects::Impact,
     ) -> Result<Self, DefectError> {
+        use crate::settings::Limit;
+        let observation = observations.first().ok_or(DefectError::Invalid)?;
         let probe = &observation.probe;
         let repo = &probe.repository;
-        let report = observation.report.as_ref().ok_or(DefectError::Denied)?;
-        let regression = TestCommand::parse(&probe.command).map_err(|_| DefectError::Invalid)?;
-        if observation.outcome != Outcome::Confirmed
-            || observation.defect.is_none()
-            || observation.repair.is_some()
-            || observation.receipts.len() != 2
-            || !report.valid()
-            || project.id != probe.project
+        let mut selected = BTreeSet::new();
+        let mut assertions = BTreeMap::new();
+        let mut criteria = vec![];
+        let mut objectives = vec![];
+        let mut titles = vec![];
+        let mut keys = vec![];
+        let mut commands = vec![];
+        if project.id != probe.project
             || !project.repositories.contains(repo)
-            || !repo.registration.checks.contains(&probe.command)
-            || !repo
-                .registration
-                .checks
-                .iter()
-                .any(|c| TestCommand::parse(c).is_ok_and(|cmd| cmd != regression))
+            || observations.len() > crate::defects::Promotion::MAX
             || !settings
                 .flags
                 .get(&Flag::IndependentReview)
                 .is_some_and(|f| f.value)
+            || (automatic
+                && [Limit::Attempts, Limit::RepairCycles]
+                    .iter()
+                    .any(|k| settings.limits.get(k).is_none_or(|v| v.value == 0)))
         {
             return Err(DefectError::Denied);
         }
+        for row in observations {
+            let report = row.confirmed(automatic)?;
+            let cmd = &row.probe.command;
+            if row.probe.project != project.id
+                || row.probe.repository != *repo
+                || row.base != observation.base
+                || !selected.insert(row.defect)
+                || !repo.registration.checks.contains(cmd)
+            {
+                return Err(DefectError::Denied);
+            }
+            commands.push(TestCommand::parse(cmd).map_err(|_| DefectError::Invalid)?);
+            let comparison = match &row.probe.source {
+                Source::Reported { failure_line, .. } if failure_line.is_empty() => {
+                    Assertion::Output(report.expected.clone())
+                }
+                Source::Reported { failure_line, .. } => {
+                    Assertion::FailureLine(failure_line.clone())
+                }
+                Source::Journey => Assertion::Journey,
+            };
+            if assertions.insert(cmd.clone(), comparison).is_some() {
+                return Err(DefectError::Denied);
+            }
+            criteria.push(format!("{} · {}", report.scenario, report.expected));
+            titles.push(report.title.as_str());
+            keys.push(report.scenario.as_str());
+            objectives.push(format!(
+                "{} · {}
+{}
+{}
+{} → {}
+{}",
+                report.description,
+                report.environment,
+                report.steps,
+                report.scenario,
+                report.observed,
+                report.expected,
+                report.impact
+            ));
+        }
+        if !repo
+            .registration
+            .checks
+            .iter()
+            .any(|c| TestCommand::parse(c).is_ok_and(|cmd| !commands.contains(&cmd)))
+        {
+            return Err(DefectError::Denied);
+        }
+        let title = titles.join(" · ");
         if write == "."
             || !area(&write)
             || repo
@@ -132,19 +205,26 @@ impl Generation {
             read: vec![".".into()],
             write: vec![write],
         };
+        use crate::defects::Impact as Declaration;
+        let impacts = match impact {
+            Declaration::Routine => BTreeSet::new(),
+            Declaration::SharedContract => BTreeSet::from([Impact::SharedContract]),
+            Declaration::ConsequentialData => BTreeSet::from([Impact::ConsequentialData]),
+            Declaration::Uncertain if automatic => return Err(DefectError::Denied),
+            Declaration::Uncertain | Declaration::Both => {
+                BTreeSet::from([Impact::SharedContract, Impact::ConsequentialData])
+            }
+        };
         let request = Request {
             request: RequestId::new(),
             run: RunId::new(),
-            brief: format!(
-                "{} · {} @ {}",
-                report.title, report.scenario, observation.base
-            ),
-            criteria: vec![report.expected.clone()],
+            brief: format!("{} · {} @ {}", title, keys.join(", "), observation.base),
+            criteria,
             conventions:
                 "Preserve the regression and suite. Change only the cause of the reported behavior."
                     .into(),
             repositories: vec![scope.clone()],
-            impacts: BTreeSet::new(),
+            impacts,
         };
         // Generation retains a planner preference for compatibility. No
         // planner session or usage is recorded for a fixed repair graph.
@@ -169,21 +249,21 @@ impl Generation {
             state: State::Review,
         };
         let check = |command: &String| Check {
-            criterion: NonZeroU16::MIN,
+            criterion: NonZeroU16::new(
+                observations
+                    .iter()
+                    .position(|row| &row.probe.command == command)
+                    .unwrap_or_default() as u16
+                    + 1,
+            )
+            .unwrap(),
             repository: repo.id,
             command: command.clone(),
         };
         let worker = Task {
             id: "repair".to_owned().try_into().unwrap(),
-            title: report.title.clone(),
-            objective: format!(
-                "{}\n{}\n{}\n{}\n{}",
-                report.description,
-                report.steps,
-                report.environment,
-                report.observed,
-                report.impact
-            ),
+            title,
+            objective: objectives.join("\n\n"),
             dependencies: vec![],
             project: project.id,
             target: Target::Local,
@@ -221,27 +301,30 @@ impl Generation {
             .and_then(|w| w.plan.as_mut())
             .ok_or(DefectError::Invalid)?;
         plan.repair = Some(observation.operation);
-        plan.assertions.insert(
-            probe.command.clone(),
-            match &probe.source {
-                Source::Reported { failure_line, .. } if failure_line.is_empty() => {
-                    Assertion::Output(report.expected.clone())
-                }
-                Source::Reported { failure_line, .. } => {
-                    Assertion::FailureLine(failure_line.clone())
-                }
-                Source::Journey => Assertion::Journey,
-            },
-        );
-        plan.disposition = Disposition::Awaiting;
-        plan.endorsements.clear();
+        plan.assertions = assertions;
+        if automatic {
+            if plan.disposition != Disposition::Automatic {
+                return Err(DefectError::Denied);
+            }
+        } else {
+            plan.disposition = Disposition::Awaiting;
+            plan.endorsements.clear();
+        }
         plan.validate(&generation.input)
             .map_err(|_| DefectError::Invalid)?;
         // Avoid consuming the defect's only repair slot for a graph whose
         // frozen profiles or input cannot be used even before live preflight.
-        generation
-            .agent(Slot::Reviewer)
-            .map_err(|_| DefectError::Denied)?;
+        for slot in [Slot::Reviewer, Slot::Worker] {
+            let pin = generation.agent(slot).map_err(|_| DefectError::Denied)?;
+            if automatic
+                && pin.is_none_or(|p| {
+                    p.profile.definition.billing != crate::profiles::Billing::Subscription
+                        || p.profile.definition.budget == 0
+                })
+            {
+                return Err(DefectError::Denied);
+            }
+        }
         let task = generation
             .plan()
             .and_then(|p| p.tasks.first())

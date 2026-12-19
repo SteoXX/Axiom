@@ -75,6 +75,7 @@ pub enum Command {
     Implement(i64, Implementation),
     Report(Box<Probe>),
     RepairReport(ProjectId, OperationId, String),
+    Promote(defects::Promotion),
     Plan(Box<NewPlan>),
     Revise(Box<Generation>, Revision),
     Decide(Box<decisions::Context>, Option<Answer>),
@@ -169,6 +170,7 @@ impl Command {
                 | Self::Analyze(..)
                 | Self::Report(_)
                 | Self::RepairReport(..)
+                | Self::Promote(_)
                 | Self::Plan(_)
                 | Self::Revise(_, Revision::Resume)
                 | Self::Review(
@@ -248,6 +250,7 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
         Command::RepairReport(project, operation, write) => {
             Reply::RepairReport(db.repair_report(project, operation, write).await)
         }
+        Command::Promote(selection) => Reply::RepairReport(promote(ctx, request, selection).await),
         Command::Plan(input) => {
             let run = input.request.run;
             let result = standalone::plan(ctx, *input).await;
@@ -414,4 +417,53 @@ async fn analyze(
         ctx.changed();
     }
     Ok(())
+}
+
+/// Preflight before committing the one-shot link. Once a plan exists, any
+/// subsequent interruption leaves it visible in Runs. Never recreate it.
+async fn promote(
+    ctx: &Context,
+    request: RequestId,
+    selection: defects::Promotion,
+) -> Result<RunId, defects::Error> {
+    use defects::Error;
+    if selection.automatic {
+        crate::scheduler::worker()
+            .await
+            .map_err(|_| Error::Unavailable)?
+            .pool()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+    }
+    let generation = ctx.db.promote(&selection).await?;
+    let run = generation.input.run;
+    ctx.changed();
+    if selection.automatic {
+        if ctx.stopping() || ctx.paused().await {
+            return Err(Error::Denied);
+        }
+        let limits = ctx
+            .db
+            .review_limits(run)
+            .await
+            .map_err(|_| Error::Storage)?;
+        if !limits.permits_automatic_repair(
+            generation
+                .workspace
+                .as_ref()
+                .ok_or(Error::Denied)?
+                .settings
+                .revision,
+        ) {
+            return Err(Error::Denied);
+        }
+        ctx.db
+            .enqueue_local(request, &generation, Default::default(), false)
+            .await
+            .map_err(|_| Error::Stale)?;
+        review::follow_repair(ctx, run, limits)
+            .await
+            .map_err(|_| Error::Uncertain)?;
+    }
+    Ok(run)
 }
