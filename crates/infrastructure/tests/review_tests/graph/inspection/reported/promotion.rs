@@ -229,6 +229,10 @@ async fn promotion_recovers_one_worker_for_two_defects_and_reviews_the_exact_com
         .await
         .unwrap();
     let launch = reserve(&db, "repair").await;
+    assert_eq!(
+        db.repair_state(run, latest.operation).await.unwrap(),
+        axiom_engine::defects::RepairState::Reconcile(launch.lease.operation)
+    );
     let mut worker = Threads::new(Some(FILE), None);
     worker.value = FIX;
     let root = axiom_infrastructure::worktree_root(path).await.unwrap();
