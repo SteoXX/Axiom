@@ -67,6 +67,7 @@ async fn analyze_a_dirty_project_offline_and_reopen_its_evidence() {
     fs::write(path.join("personal.txt"), "private").unwrap();
     let before = snapshot(&path);
 
+    let gate = root.path().join("attempt");
     let start = || {
         Host(
             Process::new(env!("CARGO_BIN_EXE_axiom-background"))
@@ -74,6 +75,7 @@ async fn analyze_a_dirty_project_offline_and_reopen_its_evidence() {
                 .arg(&profile)
                 .env("AXIOM_T3_PATH", profile.join("absent"))
                 .env("T3CODE_HOME", &profile)
+                .env("JOURNEY_FIXTURE", &gate)
                 .spawn()
                 .unwrap(),
         )
@@ -92,10 +94,11 @@ async fn analyze_a_dirty_project_offline_and_reopen_its_evidence() {
     let checks =
         ["pair", "single", "change", "trio"].map(|mode| format!("{python} -B journey.py {mode}"));
     let missing = "./missing-journey".to_string();
+    let slow = format!("{python} -B journey.py interrupt");
     let registration = Registration {
         target: Target::Local(path.clone()),
         base: "main".into(),
-        checks: [checks.to_vec(), vec![missing.clone()]].concat(),
+        checks: [checks.to_vec(), vec![missing.clone(), slow.clone()]].concat(),
     };
     assert!(matches!(
         client
@@ -160,11 +163,14 @@ async fn analyze_a_dirty_project_offline_and_reopen_its_evidence() {
 
     assert!(matches!(
         client.workflow(analyze(vec![missing])).await,
-        Ok(Reply::Analysis(Err(Error::Uncertain)))
+        Ok(Reply::Analysis(Err(Error::Unavailable)))
     ));
     let all = db.observations(project).await.unwrap();
     assert_eq!(all[0].outcome, Outcome::Inconclusive);
     assert!(all[0].receipts.is_empty());
+    assert!(all[0].pending.is_none());
+    assert!(!db.catalog().await.unwrap().busy(project));
+    assert_eq!(fs::read_dir(profile.join("worktrees")).unwrap().count(), 0);
     assert_eq!(all[1..], saved);
     db.close().await;
     drop(host);
@@ -172,5 +178,87 @@ async fn analyze_a_dirty_project_offline_and_reopen_its_evidence() {
     let _client = connect(&profile).await;
     let reopened = SqliteJournal::open_read_only(&profile).await.unwrap();
     assert_eq!(reopened.observations(project).await.unwrap(), all);
+    #[cfg(unix)]
+    {
+        use axiom_engine::catalog::Error as CatalogError;
+        use tokio::time::{Duration, sleep, timeout};
+
+        let other = connect(&profile).await;
+        let command = analyze(vec![slow]);
+        let task = tokio::spawn(async move { other.workflow(command).await });
+        timeout(Duration::from_secs(8), async {
+            while fs::read_to_string(&gate).as_deref().ok() != Some("12") {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("second attempt did not start");
+        let row = reopened.observations(project).await.unwrap().remove(0);
+        let pending = row.pending.as_ref().unwrap();
+        assert_eq!(pending.attempt, 2);
+        assert_eq!(pending.owner, _client.instance());
+        assert_eq!(row.receipts.len(), 1);
+        assert_eq!(row.outcome, Outcome::Inconclusive);
+        assert!(row.defect.is_none());
+        let ack = || Command::AcknowledgeCheck(project, row.operation, 2);
+        assert!(matches!(
+            _client.workflow(ack()).await,
+            Ok(Reply::Analysis(Err(Error::Stale)))
+        ));
+        for change in [
+            Change::Archive(project),
+            Change::Remove(project),
+            Change::Detach(project, repo.id),
+            Change::Update(project, repo.id, repo.registration.clone()),
+        ] {
+            assert!(matches!(
+                _client.workflow(Command::Catalog(2, change)).await,
+                Ok(Reply::Catalog(Err(CatalogError::Busy)))
+            ));
+        }
+        drop(_next);
+        assert!(task.await.unwrap().is_err());
+        let _replacement = start();
+        let recovered = connect(&profile).await;
+        assert_ne!(pending.owner, recovered.instance());
+        assert_eq!(reopened.observations(project).await.unwrap()[0], row);
+        assert!(reopened.catalog().await.unwrap().busy(project));
+        assert!(matches!(
+            recovered
+                .workflow(Command::AcknowledgeCheck(project, row.operation, 1))
+                .await,
+            Ok(Reply::Analysis(Err(Error::Stale)))
+        ));
+        fs::write(gate.with_extension("stop"), "").unwrap();
+        let lock = fs::File::open(&gate).unwrap();
+        timeout(Duration::from_secs(3), async {
+            while lock.try_lock().is_err() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("original checker still running");
+        assert!(matches!(
+            recovered.workflow(ack()).await,
+            Ok(Reply::Analysis(Ok(())))
+        ));
+        assert!(matches!(
+            recovered.workflow(ack()).await,
+            Ok(Reply::Analysis(Err(Error::Stale)))
+        ));
+        assert_eq!(fs::read_to_string(gate).unwrap(), "12");
+        let released = reopened.observations(project).await.unwrap().remove(0);
+        assert!(released.pending.is_none());
+        assert_eq!(released.receipts, row.receipts);
+        assert!(released.defect.is_none());
+        assert!(pending.checkout.as_ref().unwrap().is_dir());
+        assert!(pending.output.as_ref().unwrap().is_dir());
+        assert!(matches!(
+            recovered
+                .workflow(Command::Catalog(2, Change::Remove(project)))
+                .await,
+            Ok(Reply::Catalog(Ok(())))
+        ));
+    }
     assert_eq!(snapshot(&path), before);
 }

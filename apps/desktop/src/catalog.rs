@@ -381,6 +381,11 @@ pub(crate) fn Projects(
                             }
                             if active {
                                 p { class: "notice", {copy.busy_hint} }
+                                if view.data.pending_checks.iter().any(|(project,_)| *project == id) {
+                                    button { disabled: busy, onclick: move |_| reopen.call(WorkspaceView::Defects),
+                                        {language.view(WorkspaceView::Defects)}
+                                    }
+                                }
                                 for item in view.data.active.iter().filter(|a| a.project == id) {
                                     {{
                                         match item.work {

@@ -89,6 +89,10 @@ pub struct Catalog {
     pub projects: Vec<Project>,
     #[serde(skip)]
     pub active: Vec<Active>,
+    /// Functional checks have no scheduled run. Their own durable intent
+    /// keeps the original registration available for inspection.
+    #[serde(skip)]
+    pub pending_checks: Vec<(ProjectId, RepositoryId)>,
     /// Pending plans from before catalog registration. Never infer ownership
     /// from a shared T3 project, a matching name or a reused filesystem path.
     #[serde(skip)]
@@ -147,6 +151,10 @@ impl Catalog {
 
     pub fn busy(&self, id: ProjectId) -> bool {
         self.active.iter().any(|a| a.project == id)
+            || self
+                .pending_checks
+                .iter()
+                .any(|(project, _)| *project == id)
     }
 
     fn editable(&mut self, id: ProjectId) -> Result<&mut Project, Error> {

@@ -33,6 +33,25 @@ report = dict(
     environment="Synthetic SQLite cart",
     evidence=f"units={count}, cents={price}, total={actual}",
 )
+if mode == "interrupt":
+    # The test controls the second attempt using files outside the checkout.
+    # An OS lock lets it verify child exit after killing the engine.
+    import fcntl
+    import time
+
+    gate = Path(os.environ["JOURNEY_FIXTURE"])
+    if gate.exists():
+        with gate.open("a") as log:
+            fcntl.flock(log, fcntl.LOCK_EX)
+            log.write("2")
+            log.flush()
+            for _ in range(500):
+                if gate.with_suffix(".stop").exists():
+                    break
+                time.sleep(0.02)
+            os._exit(1)
+    else:
+        gate.write_text("1")
 if mode == "change":
     Path("cart.py").write_text("edited in a disposable copy")
 print("AXIOM_JOURNEY", json.dumps(report))

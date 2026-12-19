@@ -65,6 +65,7 @@ pub enum Command {
     PlanningLink(Box<decisions::Context>),
     Catalog(i64, Change),
     Analyze(ProjectId, Box<catalog::Repository>, Vec<String>),
+    AcknowledgeCheck(ProjectId, OperationId, u8),
     Filter(ProjectId, history::Filter, history::Filter),
     Preferences(ProjectId, i64, Scope, Overrides),
     ActiveTime(ProjectId, RunId, analytics::Work),
@@ -208,6 +209,9 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
             }
             .await;
             Reply::PlanningLink(link)
+        }
+        Command::AcknowledgeCheck(project, operation, attempt) => {
+            Reply::Analysis(db.acknowledge_check(project, operation, attempt).await)
         }
         Command::Analyze(project, repo, commands) => {
             Reply::Analysis(analyze(ctx, project, *repo, commands).await)

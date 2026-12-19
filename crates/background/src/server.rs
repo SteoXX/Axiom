@@ -265,6 +265,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
         .map_err(|_| Error::Storage)?
         .with_start_profile(|| Box::pin(WorkerCli::start_profile()));
     let mut listener = transport::Listener::bind(&profile)?;
+    let instance = db.instance();
     let ctx = Context {
         db,
         profile,
@@ -272,7 +273,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
         clarification: Arc::new(tokio::sync::Semaphore::new(1)),
         runs: Default::default(),
         state: Arc::new(State {
-            instance: RequestId::new(),
+            instance,
             revision: AtomicU64::new(0),
             busy: AtomicUsize::new(0),
             reconciling: AtomicBool::new(true),
