@@ -42,13 +42,14 @@ pub(super) async fn bind(ctx: &Context, revision: i64, id: ProjectId) -> Result<
     // intent before the effect, even if the client drops its response channel.
     let directory = path.clone();
     tokio::task::spawn_blocking(move || {
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let created = {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&directory).map_err(|e| {
+            std::fs::DirBuilder::new().mode(0o700).create(&directory)
+        };
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir(&directory);
+        created.map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 Unconfirmed
             } else {

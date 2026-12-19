@@ -19,6 +19,15 @@ class PackagingTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.work = Path(directory.name)
 
+    @unittest.skipUnless(sys.platform == "win32", "Requires native Inno Setup")
+    def test_windows_installer_compiles_before_workspace_build(self):
+        # Exercise the real Pascal compiler without running the installer.
+        payload = self.work / "axiom-desktop.exe"
+        payload.write_bytes(b"fixture")
+        artifact, digest = build.package(payload, "0.2.0", self.work, "windows/x86_64")
+        self.assertTrue(artifact.is_file())
+        self.assertEqual(digest, build.sha256(payload))
+
     def test_mac_layout(self):
         app = self.work / "Axiom.app"
         binary = self.work / "desktop"

@@ -31,8 +31,8 @@ The [engine fixture](../crates/engine/src/inspection/tests.rs) adds 32 UTF-8 Jav
 | 24 files | 50,877 | 60,951 | 65,675 | Pass |
 | 50 files | 106,335 | 123,408 | 133,020 | Pass |
 | 60 KiB of backslashes in a text patch | — | 127,050 | 250,199 | Pass |
-| Integrated 50-file Git merge | 79,053 | 98,164 | 103,675 | Pass |
-| Single large product file | 75,751 | 83,758 | 86,884 | Pass |
+| Integrated 50-file Git merge | 79,053 | 98,386 | 103,898 | Pass |
+| Single large product file | 75,751 | 83,980 | 87,107 | Pass |
 
 The [three-writer test](../crates/infrastructure/tests/review_tests/graph/inspection/pinned.rs) combines frontend, backend, contract, migration, generated data and a lockfile. A detached check exceeds its display allowance. The saved patch remains complete. The test loses the launch response and reopens SQLite on the two-parent commit. A scripted reviewer flags the client’s incompatible contract requirement. The original owner corrects it, affected checks rerun and a second independent review covers all 50 files. The first receipt cannot clear the new revision. Exactly one start is observed per assessment.
 

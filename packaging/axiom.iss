@@ -36,17 +36,18 @@ Name: "{userprograms}\Axiom"; Filename: "{app}\axiom-desktop.exe"; IconFilename:
 
 [Code]
 { Pass registry constants directly. Inno 6 does not expose HKEY as a script type. }
-function HasRuntime(Machine: Boolean): Boolean;
 const
-  Client = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  WebViewClient = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+function HasRuntime(Machine: Boolean): Boolean;
 var
   Value: String;
   Parsed: Int64;
 begin
   if Machine then
-    Result := RegQueryStringValue(HKLM32, Client, 'pv', Value)
+    Result := RegQueryStringValue(HKLM32, WebViewClient, 'pv', Value)
   else
-    Result := RegQueryStringValue(HKCU, Client, 'pv', Value);
+    Result := RegQueryStringValue(HKCU, WebViewClient, 'pv', Value);
   if Result then
     Result := StrToVersion(Value, Parsed) and (Parsed > 0);
 end;
