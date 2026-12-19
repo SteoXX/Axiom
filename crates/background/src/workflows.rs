@@ -9,9 +9,10 @@ use axiom_engine::{
     catalog::{self, Change, Project},
     clarification::{self, ProjectId},
     decisions::{self, Answer},
+    defects::{self, Probe},
     delivery::{Target, publication::Release},
     feature, history,
-    ids::{RepositoryId, RequestId, RunId},
+    ids::{OperationId, RepositoryId, RequestId, RunId},
     implementation::{CommitId, Request},
     linked::{Inventory, LinkError, LinkedEnvironments},
     planning::{self, Generation, Model, Planner, review as plan},
@@ -70,6 +71,8 @@ pub enum Command {
     Profiles(ProjectId, i64, Box<profiles::Change>),
     Clarify(i64, Clarify),
     Implement(i64, Implementation),
+    Report(Box<Probe>),
+    RepairReport(ProjectId, OperationId, String),
     Plan(Box<NewPlan>),
     Revise(Box<Generation>, Revision),
     Decide(Box<decisions::Context>, Option<Answer>),
@@ -131,6 +134,8 @@ pub enum Reply {
     Profiles(Box<Result<profiles::Catalog, profiles::Error>>),
     Clarification(Box<Result<Clarification, clarification::Error>>),
     Implementation(Box<Result<Option<feature::Run>, feature::Error>>),
+    Report(Result<defects::Outcome, defects::Error>),
+    RepairReport(Result<RunId, defects::Error>),
     Plan(Result<(), planning::Error>),
     Decision(Result<(), decisions::Error>),
     Effect(Result<(), feature::Error>),
@@ -158,6 +163,8 @@ impl Command {
                         | Implementation::Publish(..)
                         | Implementation::Reconcile
                 )
+                | Self::Report(_)
+                | Self::RepairReport(..)
                 | Self::Plan(_)
                 | Self::Revise(_, Revision::Resume)
                 | Self::Review(
@@ -222,6 +229,14 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
         }
         Command::Implement(rev, action) => {
             Reply::Implementation(Box::new(standalone::implement(ctx, rev, action).await))
+        }
+        Command::Report(probe) => Reply::Report(
+            db.reproduce_report(&ctx.profile, *probe)
+                .await
+                .map(|row| row.outcome),
+        ),
+        Command::RepairReport(project, operation, write) => {
+            Reply::RepairReport(db.repair_report(project, operation, write).await)
         }
         Command::Plan(input) => {
             let run = input.request.run;

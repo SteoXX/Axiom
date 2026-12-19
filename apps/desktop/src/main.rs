@@ -17,6 +17,7 @@ mod plan_graph;
 mod planning;
 mod projection;
 mod recovery;
+mod reported;
 mod workspace;
 
 use std::env::{self, consts};

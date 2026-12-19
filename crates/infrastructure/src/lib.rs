@@ -18,6 +18,7 @@ mod quality;
 mod reader;
 pub mod recovery;
 mod repair;
+mod reported;
 mod routing;
 mod scheduler;
 mod settings;
