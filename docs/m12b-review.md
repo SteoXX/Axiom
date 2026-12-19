@@ -1,6 +1,6 @@
 # Complete multi-file review · M12B
 
-[Issue #82](https://github.com/SteoXX/Axiom/issues/82) extends [the independent review contract](adr/026-review-context.md). The measurements below use deterministic fixtures on Linux x64. No model or account was used. The existing-project feature trial and native install results are independent checks.
+[Issue #82](https://github.com/SteoXX/Axiom/issues/82) extends [the independent review contract](adr/026-review-context.md). The measurements below use deterministic fixtures on Linux x64 at `51ca6b7d14a08b3150a88f70d9e6adbb468af920`. No model or account was used. The existing-project feature trial and native install results are independent checks.
 
 ## Operator path
 
