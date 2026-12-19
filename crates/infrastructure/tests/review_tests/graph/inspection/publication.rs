@@ -165,7 +165,7 @@ impl<'a> Publisher<axiom_infrastructure::publication::Grant<'a>> for Forge<'_> {
     }
 }
 
-async fn two_repositories(dir: &Path) -> (SqliteJournal, RunId) {
+pub(super) async fn two_repositories(dir: &Path) -> (SqliteJournal, RunId) {
     let (planner, project, mut request) = setup(dir).await;
     let db = &planner.journal;
     let repo = &project.repositories[0];

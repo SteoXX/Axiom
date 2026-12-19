@@ -146,8 +146,12 @@ impl Run {
             })
     }
 
+    pub(crate) fn check_name(id: uuid::Uuid) -> String {
+        format!("{id}-check")
+    }
+
     pub fn check_path(&self) -> PathBuf {
-        self.path.with_file_name(format!("{}-check", self.id))
+        self.path.with_file_name(Self::check_name(self.id))
     }
 }
 

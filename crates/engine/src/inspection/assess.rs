@@ -185,26 +185,45 @@ impl Candidate {
     }
 }
 
-fn header(path: &str) -> String {
+pub(super) fn header(path: &str) -> String {
     format!("diff --git a/{path} b/{path}")
 }
 
 impl Change {
-    fn hunk_lines(&self, path: &str) -> impl Iterator<Item = &str> {
+    fn file_lines(&self, path: &str) -> impl Iterator<Item = &str> {
         let expected = header(path);
         self.diff
             .lines()
             .skip_while(move |line| *line != expected)
             .skip(1)
             .take_while(|line| !line.starts_with("diff --git "))
+    }
+
+    fn hunk_lines(&self, path: &str) -> impl Iterator<Item = &str> {
+        self.file_lines(path)
             .skip_while(|line| !line.starts_with("@@ "))
             .filter(|line| line.starts_with(['+', '-', ' ']))
     }
 
     fn cites(&self, path: &str, evidence: &str) -> bool {
-        planning::valid_input(evidence)
-            && evidence.starts_with(['+', '-'])
-            && self.hunk_lines(path).any(|line| line == evidence)
+        if !planning::valid_input(evidence) {
+            return false;
+        }
+        if evidence.starts_with(['+', '-']) {
+            return self.hunk_lines(path).any(|line| line == evidence);
+        }
+        // A permission change or an empty file can have no text hunk.
+        // Match only the exact Git operation, never an index or file header.
+        matches!(
+            evidence.rsplit_once(' '),
+            Some((
+                "old mode" | "new mode" | "new file mode" | "deleted file mode",
+                "100644" | "100755" | "120000"
+            ))
+        ) && self
+            .file_lines(path)
+            .take_while(|line| !line.starts_with("@@ "))
+            .any(|line| line == evidence)
     }
 }
 
@@ -241,6 +260,16 @@ impl Finding {
                 && matches.next().is_none()
                 && now.peek().is_some()
                 && !now.any(|line| !line.starts_with('-') && &line[1..] == text);
+        }
+        // An unrelated chmod must never settle a text defect. Reserve
+        // metadata-only resolutions for prior metadata findings.
+        if !evidence.starts_with(['+', '-'])
+            && self
+                .evidence
+                .lines()
+                .any(|line| line.starts_with(['+', '-']))
+        {
+            return false;
         }
         current.cites(&self.path, evidence) && !previous.cites(&self.path, evidence)
     }

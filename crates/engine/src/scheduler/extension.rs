@@ -128,7 +128,12 @@ impl Extension {
 
     /// The caller holds the lock on the completed schedule. The overlay and
     /// its new queue entries must commit in the same journal transaction.
-    pub fn enqueue(&self, schedule: &mut Schedule, g: &mut Generation) -> Result<(), Error> {
+    pub fn enqueue(
+        &self,
+        schedule: &mut Schedule,
+        g: &mut Generation,
+        root: Option<&std::path::Path>,
+    ) -> Result<(), Error> {
         if schedule.status() != Status::Finished || schedule.state == State::Cancelled {
             return Err(Error::Stale);
         }
@@ -160,9 +165,11 @@ impl Extension {
                 return Err(Error::Unapproved);
             }
             if execution::writer(task).is_some() {
-                execution::request(g, task).map_err(|error| match error {
-                    crate::feature::Error::InvalidInput => Error::RepairTooLarge,
-                    _ => Error::Invalid,
+                execution::request_at(g, task, root.ok_or(Error::Invalid)?).map_err(|error| {
+                    match error {
+                        crate::feature::Error::InvalidInput => Error::RepairTooLarge,
+                        _ => Error::Invalid,
+                    }
                 })?;
             }
         }

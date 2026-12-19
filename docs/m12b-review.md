@@ -6,7 +6,7 @@
 
 In **Plan review**, choose **Review only** for one independent T3 turn. **Review and repair** also authorizes eligible fixes and follow-up reviews under the existing limits. The engine first schedules missing mandatory checks on the combined head. It then measures the entire prompt and its JSON echo, verifies the remaining reviewer allowance and rechecks the approved revision after provider preflight. No file is sent separately.
 
-Open **Review evidence** to compare the file index and owners, input and patch byte counts, SHA vector, checks, criteria and integration assessment. A finding cites an exact changed line. For an interrupted turn choose **Check original review**. If the original user message or binding cannot be verified, keep the original reservation. Avoid a second start.
+Open **Review evidence** to compare the file index and owners, input and patch byte counts, SHA vector, checks, criteria and integration assessment. A finding cites an exact changed line or a Git mode operation from that file, including mode-only changes and empty files. For an interrupted turn choose **Check original review**. If the original user message or binding cannot be verified, keep the original reservation. Avoid a second start.
 
 An incomplete review blocks delivery. Preserve the checkout and inspect the original record. For an unsupported patch or a request beyond the envelope, prepare smaller independently testable changes and retain cross-component checks. Each resulting candidate needs its own complete review. Combining previous approvals cannot clear a new head.
 
@@ -38,7 +38,7 @@ The [three-writer test](../crates/infrastructure/tests/review_tests/graph/inspec
 
 The [scripted CLI](../crates/infrastructure/tests/review_tests/graph/inspection/consent.rs) captures real stdin and returns a heavily escaped request through the production T3 adapter. A truncated echo and a mismatched effort cannot complete the job. The original full echo and matching settings can. The same suite verifies that a lost start consumes the one-turn reviewer allowance across restart, repair and catalog reset.
 
-The [failure tests](../crates/infrastructure/tests/review_tests/graph/inspection/context.rs) cover external checkout edits during preflight, a binary replacement, an over-budget text patch, a patch beyond Git capture, an incomplete assessment, an oversized worker task and rollback of a repair too large for its worker. No unsupported packet reaches provider preflight. The [product workflow](../crates/infrastructure/tests/review_tests/graph/inspection/product.rs) advances only a reviewed head and reopens its ZIP.
+The [failure tests](../crates/infrastructure/tests/review_tests/graph/inspection/context.rs) cover external checkout edits during preflight, a binary replacement, an over-budget text patch, a patch beyond Git capture, an incomplete assessment, an oversized worker task and rollback of a repair too large for its worker, including a two-repository repair whose checkout path would exceed the brief limit. No unsupported packet reaches provider preflight. The [product workflow](../crates/infrastructure/tests/review_tests/graph/inspection/product.rs) advances only a reviewed head and reopens its ZIP.
 
 ## Limits by origin
 

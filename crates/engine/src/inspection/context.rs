@@ -46,7 +46,7 @@ impl Candidate {
             let mut expected = change
                 .owners
                 .iter()
-                .map(|(path, owner)| (format!("diff --git a/{path} b/{path}"), (path, owner)))
+                .map(|(path, owner)| (assess::header(path), (path, owner)))
                 .collect::<BTreeMap<_, _>>();
             let mut start = 0;
             for end in change

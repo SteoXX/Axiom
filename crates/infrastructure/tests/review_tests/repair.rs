@@ -74,7 +74,7 @@ async fn batch_joins_prior_checks_and_rechecks_all_affected_owners_once() {
     let mut s = Schedule::new(&g, [(api.id.clone(), port.clone())].into(), true).unwrap();
     complete(&mut s);
     let initial = Extension::verify(&[api.id.clone(), ui.id.clone()].into()).unwrap();
-    initial.enqueue(&mut s, &mut g).unwrap();
+    initial.enqueue(&mut s, &mut g, Some(dir.path())).unwrap();
     let checks = &g.plan().unwrap().tasks[3..];
     assert!(
         checks
@@ -87,9 +87,12 @@ async fn batch_joins_prior_checks_and_rechecks_all_affected_owners_once() {
         finding(ui, "label"),
     ];
     let batch = Extension::repair(&s, &g, &observations).unwrap();
-    assert_eq!(batch.enqueue(&mut s, &mut g), Err(ScheduleError::Stale));
+    assert_eq!(
+        batch.enqueue(&mut s, &mut g, Some(dir.path())),
+        Err(ScheduleError::Stale)
+    );
     complete(&mut s);
-    batch.enqueue(&mut s, &mut g).unwrap();
+    batch.enqueue(&mut s, &mut g, Some(dir.path())).unwrap();
     let derived = &g.plan().unwrap().tasks;
     let repairs = &derived[5..7];
     assert_eq!(derived.len(), 10);
@@ -118,7 +121,7 @@ async fn batch_joins_prior_checks_and_rechecks_all_affected_owners_once() {
     }
     complete(&mut s);
     let next = Extension::repair(&s, &g, &observations[..1]).unwrap();
-    next.enqueue(&mut s, &mut g).unwrap();
+    next.enqueue(&mut s, &mut g, Some(dir.path())).unwrap();
     assert_eq!(s.tasks.len(), 13);
     assert_eq!(s.derived[&s.tasks[10].id], api.id);
     assert_eq!(
@@ -144,7 +147,7 @@ async fn scope_damage_failed_work_and_forged_owners_cannot_start_a_new_turn() {
         Err(ScheduleError::Invalid)
     ));
     let batch = Extension::repair(&s, &g, &[finding(owner, "filter")]).unwrap();
-    batch.enqueue(&mut s, &mut g).unwrap();
+    batch.enqueue(&mut s, &mut g, Some(dir.path())).unwrap();
     assert_eq!(s.tasks.len(), 2);
     let provider = Provider::local(3);
     let mut pending = Pending::new(s, g, (1, 1), &admission(&provider)).unwrap();
@@ -196,7 +199,7 @@ async fn dependent_corrections_retain_transitive_input_edges_even_in_reverse_id_
     complete(&mut s);
     Extension::repair(&s, &g, &items)
         .unwrap()
-        .enqueue(&mut s, &mut g)
+        .enqueue(&mut s, &mut g, Some(dir.path()))
         .unwrap();
     let tasks = &g.plan().unwrap().tasks;
     let consumer = &tasks[4];
@@ -225,7 +228,7 @@ async fn tightening_one_owner_replays_only_surviving_corrections_and_their_check
     let findings = [finding(api, "filter"), finding(ui, "label")];
     complete(&mut s);
     let first = Extension::repair(&s, &g, &findings[..1]).unwrap();
-    first.enqueue(&mut s, &mut g).unwrap();
+    first.enqueue(&mut s, &mut g, Some(dir.path())).unwrap();
     complete(&mut s);
     let prior = s.tasks.clone();
     let candidate = Candidate {
@@ -242,7 +245,7 @@ async fn tightening_one_owner_replays_only_surviving_corrections_and_their_check
             .collect(),
     };
     let second = Extension::repair(&s, &g, &findings).unwrap();
-    second.enqueue(&mut s, &mut g).unwrap();
+    second.enqueue(&mut s, &mut g, Some(dir.path())).unwrap();
     let provider = Provider::local(3);
     let a = admission(&provider);
     let mut active = Pending::new(s.clone(), g.clone(), (1, 1), &a).unwrap();

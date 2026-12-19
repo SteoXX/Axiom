@@ -5,6 +5,7 @@ use super::*;
 pub(super) enum Fault {
     Partial,
     LongFinding,
+    Consumer,
     Changed(PathBuf),
     NeverCall,
 }
@@ -37,6 +38,10 @@ impl ReviewThreads for ProbeReview {
         match &self.1 {
             Fault::Partial => r.coverage.as_mut().unwrap().files.clear(),
             Fault::LongFinding => r.findings[0].description = "è".repeat(2000),
+            Fault::Consumer => {
+                r.findings[0].repository = job.packet.candidate.input.repositories[1].id;
+                r.findings[0].description = "x".repeat(2997);
+            }
             _ => unreachable!(),
         }
         Ok((binding, ReviewResult::Completed(r)))
@@ -185,4 +190,31 @@ async fn oversized_composed_worker_context_blocks_both_approvals_until_edited() 
         axiom_engine::planning::review::Disposition::Approved
     );
     assert_eq!(p.threads.launches.get(), 1);
+}
+
+#[tokio::test]
+async fn cross_repository_repair_counts_the_full_checkout_before_charging() {
+    use axiom_engine::scheduler::Extension;
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("è".repeat(32));
+    fs::create_dir(&profile).unwrap();
+    let (db, run) = publication::two_repositories(&profile).await;
+    let cli = ProbeReview(Reviewer::reporting("filter-v1 consumer"), Fault::Consumer);
+    db.start_review(run, &cli).await.unwrap().unwrap();
+    let assessed = db.inspect_review(run, &cli).await.unwrap();
+    let mut schedule = db.schedule(run, &provider()).await.unwrap().unwrap();
+    let mut g = db.generation(run).await.unwrap().unwrap();
+    let batch = Extension::repair(&schedule, &g, &assessed.findings).unwrap();
+    // With only the filename and full hash this would have been accepted.
+    batch
+        .enqueue(&mut schedule, &mut g, Some(Path::new("")))
+        .unwrap();
+    let before = db.repair_budget(run).await.unwrap();
+    assert_eq!(
+        db.repair_review(run, assessed.revision).await,
+        Err(feature::Error::RepairTooLarge)
+    );
+    assert_eq!(before, db.repair_budget(run).await.unwrap());
+    assert_eq!(db.review(run).await.unwrap(), Some(assessed));
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
 }

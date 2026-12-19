@@ -8,7 +8,7 @@ The earlier 16 KiB feature and 32 KiB product packets rejected a 24-file text ch
 
 ## Decision
 
-Build an [index](../../crates/engine/src/inspection/context.rs) from the exact cumulative Git diff of each repository in the reviewed vector. Partition at file boundaries, retain the original UTF-8 bytes and identify each file by repository, owner, relative path, byte range and hunk count. Order IDs by repository, approved owner and path. Account for each changed path once. Keep mode-only operations and empty-file changes. A reverted repository retains its commit history and checks even with no remaining files.
+Build an [index](../../crates/engine/src/inspection/context.rs) from the exact cumulative Git diff of each repository in the reviewed vector. Partition at file boundaries, retain the original UTF-8 bytes and identify each file by repository, owner, relative path, byte range and hunk count. Order IDs by repository, approved owner and path. Account for each changed path once. Keep mode-only operations and empty-file changes. Accept exact Git mode metadata only within the cited file. A mode line cannot resolve a text defect. A reverted repository retains its commit history and checks even with no remaining files.
 
 Send one complete packet to a fresh T3 reviewer under the frozen route. Include the approved plan, conventions, every criterion, command receipts, prior findings, base commits, revision vector, unchanged Git patch text and the index. Require acknowledgment of every ID once in order and a separate integrated assessment in the same response. Continue to require every criterion decision, passing command, cited defect and explicit resolution. Preserve the existing independent-session and repair checks. The index establishes which bytes were supplied. A reviewer’s acknowledgment records its claim of inspection. Neither establishes the quality of its reasoning.
 
@@ -16,7 +16,7 @@ Bound the full encoded prompt to 128 KiB and its JSON string echo to 256 KiB. Th
 
 Persist the index and estimate with the review intent, then the original binding and accepted report in the existing SQLite review journal. Missing context marks an older protocol. Reproduce the original legacy prompt and limits when reconciling its original session. Never replay a start to discover its result. Compare the exact user text echoed by T3 and revalidate the candidate from Git before accepting the report. An interrupted or uncertain observation carries no permission for another turn.
 
-On a fix, rebuild the complete packet and invalidate the previous assessment. Repeat every required check whose input vector changed. A blocker can be cleared only by a fresh reviewed result under the existing rules. Include complete findings and citations in the corrective brief. Roll back the repair reservation if the worker context cannot carry them.
+On a fix, rebuild the complete packet and invalidate the previous assessment. Repeat every required check whose input vector changed. A blocker can be cleared only by a fresh reviewed result under the existing rules. Include complete findings and citations in the corrective brief. Size every read-only prerequisite using the canonical worktree root, the fixed-width detached checkout name and the maximum full Git ID width before committing a cycle. Roll back the repair reservation if the worker context cannot carry it.
 
 ## Consequences
 

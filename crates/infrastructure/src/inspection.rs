@@ -576,6 +576,11 @@ impl SqliteJournal {
         if !review.repairable() {
             return Err(Error::InvalidInput);
         }
+        // Use the same canonical directory as worker::graph::prepare. No
+        // checkout creation or filesystem access under the reservation lock.
+        let options = self.pool.connect_options();
+        let profile = options.get_filename().parent().ok_or(Error::Storage)?;
+        let root = crate::git::canonical(&profile.join("worktrees")).await?;
         let fixes: Vec<_> = review
             .findings
             .iter()
@@ -591,7 +596,15 @@ impl SqliteJournal {
             .map_err(storage)?
         {
             RepairOutcome::Granted { cycle } => {
-                repair::append(&mut tx, run, review.candidate().sequence, request, &fixes).await?;
+                repair::append(
+                    &mut tx,
+                    run,
+                    review.candidate().sequence,
+                    request,
+                    &fixes,
+                    &root,
+                )
+                .await?;
                 review.cycle = cycle;
                 review.stage = Stage::Repairing;
             }

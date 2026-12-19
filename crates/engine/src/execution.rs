@@ -68,10 +68,14 @@ pub fn local_writer(g: &Generation) -> Option<(&Task, &Registration)> {
 }
 
 pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
+    request_at(g, task, Path::new(""))
+}
+
+pub(crate) fn request_at(g: &Generation, task: &Task, root: &Path) -> Result<Request, Error> {
     let guidance = g
         .agent(crate::profiles::Slot::Worker)?
         .map_or_else(String::new, |p| p.guidance());
-    compose(g, task, &guidance)
+    compose(g, task, &guidance, root)
 }
 
 /// Sizing does not need or grant provider access. In particular a missing
@@ -85,14 +89,14 @@ pub(crate) fn check_worker_inputs(g: &Generation) -> Result<(), crate::planning:
         .and_then(|p| p.agents.get(&crate::profiles::Slot::Worker))
         .map_or_else(String::new, |p| p.guidance());
     for task in &plan.tasks {
-        if writer(task).is_some() && compose(g, task, &guidance).is_err() {
+        if writer(task).is_some() && compose(g, task, &guidance, Path::new("")).is_err() {
             return Err(crate::planning::Invalid::WorkerContext(task.id.clone()));
         }
     }
     Ok(())
 }
 
-fn compose(g: &Generation, task: &Task, guidance: &str) -> Result<Request, Error> {
+fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<Request, Error> {
     let scope = writer(task).ok_or(Error::InvalidInput)?;
     let repo = g
         .input
@@ -137,16 +141,22 @@ fn compose(g: &Generation, task: &Task, guidance: &str) -> Result<Request, Error
             .command
             .clone(),
     };
-    // The full private path and exact commit are known only after the
-    // dependency copies exist. Include every known scope now and validate
-    // again with the real paths before creating or registering a writer.
+    // Size each prerequisite with a full SHA-256 ID and the same fixed-width
+    // filename as the detached copy. Planning knows only the filename. A
+    // repair must include the canonical profile root before charging a cycle.
     let mut scoped = request.clone();
     for read in task
         .scopes
         .iter()
         .filter(|s| s.repository != scope.repository)
     {
-        prerequisite(&mut scoped, read, "", "");
+        let path = root.join(Run::check_name(uuid::Uuid::nil()));
+        prerequisite(
+            &mut scoped,
+            read,
+            &"0".repeat(64),
+            path.to_str().ok_or(Error::InvalidInput)?,
+        );
     }
     scoped.fits().then_some(request).ok_or(Error::InvalidInput)
 }

@@ -1052,3 +1052,61 @@ fn measured_bytes_include_escaping_and_respect_the_selected_context() {
     assert_eq!(job.prepare(), Err(Error::ReviewTooLarge));
     assert!(job.context.is_none());
 }
+
+#[test]
+fn mode_only_and_empty_file_operations_accept_only_their_own_metadata() {
+    for metadata in [
+        "old mode 100755\nnew mode 100644",
+        "new file mode 100644",
+        "deleted file mode 100755",
+    ] {
+        let mut job = indexed();
+        let change = job.packet.candidate.changes.values_mut().next().unwrap();
+        change.diff = format!(
+            "diff --git a/{FILE} b/{FILE}\n{metadata}\ndiff --git a/src/other b/src/other\nnew file mode 100755\n@@ -0,0 +1 @@\n+other\n"
+        );
+        job.context = None;
+        assert!(!job.prompt().unwrap().contains("For a mode change"));
+        job.prepare().unwrap();
+        assert!(job.prompt().unwrap().contains("For a mode change"));
+        let mut r = report(&job.packet);
+        r.coverage = Some(Coverage {
+            files: vec![1, 2],
+            integration: "The changed entry no longer works with the consumer".into(),
+        });
+        r.findings[0].kind = Kind::Permissions;
+        r.findings[0].evidence = metadata.lines().last().unwrap().into();
+        let findings = job.assess(r.clone()).unwrap();
+        assert!(findings[0].blocking());
+        for invalid in [
+            "new file mode 100755",
+            "new mode 100755",
+            "new mode",
+            "+other",
+        ] {
+            r.findings[0].evidence = invalid.into();
+            assert!(job.assess(r.clone()).is_err());
+        }
+        let mut p = job.packet;
+        p.prior = findings;
+        advance(&mut p);
+        p.candidate.changes.values_mut().next().unwrap().diff = format!(
+            "diff --git a/{FILE} b/{FILE}\nnew file mode 100755\ndiff --git a/src/other b/src/other\n@@ -0,0 +1 @@\n+other\n"
+        );
+        let fixed = p.assess(resolution(&p, "new file mode 100755")).unwrap();
+        assert_eq!(fixed[0].disposition, Disposition::Resolved);
+    }
+}
+
+#[test]
+fn metadata_cannot_clear_an_unrelated_hunk_blocker() {
+    let mut p = packet();
+    p.prior = p.assess(report(&p)).unwrap();
+    advance(&mut p);
+    p.candidate.changes.values_mut().next().unwrap().diff =
+        PATCH.replace("--- a/", "old mode 100755\nnew mode 100644\n--- a/");
+    assert_eq!(
+        p.assess(resolution(&p, "new mode 100644")),
+        Err(Error::InvalidInput)
+    );
+}
