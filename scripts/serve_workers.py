@@ -33,7 +33,7 @@ def check_dedicated(home):
         if (receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 1024
                 or not re.fullmatch(
                     rb"axiom-single-worker-v2\n[1-9][0-9]{0,4}\nNo managed policy on this machine\. "
-                    rb"Every setting belongs to the user\. The running server \(pid [1-9][0-9]*, started "
+                    rb"Every setting belongs to the user\.\s+The running server \(pid [1-9][0-9]*, started "
                     rb"[^\n]+\) runs without a policy, as installed\.\n", receipt.read_bytes())):
             sys.exit("Unrecognized policy receipt")
     elif os.path.lexists(marker):

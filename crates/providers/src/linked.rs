@@ -23,7 +23,7 @@ struct Summary {
 }
 
 pub(super) async fn inventory(cli: &impl Probe) -> Result<Inventory, LinkError> {
-    if version(cli).await?.to_string() != "0.1.16" {
+    if version(cli).await?.to_string() != T3::VERSION {
         return Err(LinkError::Unsupported);
     }
     let help = command_output(cli.run(&["environment", "list", "--help"]).await?)?;

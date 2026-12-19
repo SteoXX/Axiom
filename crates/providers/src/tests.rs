@@ -332,6 +332,13 @@ async fn fresh_service_discovery_does_not_initialize_a_t3_profile() {
             self.0.run(args).await
         }
     }
+    let links = Fresh(Transcript(
+        serde_json::from_str(include_str!("../tests/fixtures/links-0.1.16.json")).unwrap(),
+    ));
+    assert_eq!(
+        crate::linked::inventory(&links).await.err(),
+        Some(axiom_engine::linked::LinkError::ServerOffline)
+    );
     let report = discover(&Fresh(Transcript::current())).await.unwrap();
     assert!(T3::can_start_service(&report));
     assert_eq!(report.provider, Readiness::Unverified);

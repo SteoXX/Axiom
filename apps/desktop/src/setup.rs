@@ -18,7 +18,14 @@ fn start_failure(result: Result<Reply, axiom_background::Error>) -> Option<Start
     use axiom_background::Error;
     match result {
         Ok(Reply::Service(Ok(()))) => None,
-        Err(Error::Paused | Error::Reconciling | Error::Stopping | Error::Unauthorized)
+        Err(
+            Error::Paused
+            | Error::Reconciling
+            | Error::Stopping
+            | Error::Unauthorized
+            | Error::Stale
+            | Error::Version,
+        )
         | Ok(Reply::Service(Err(DiscoveryError::Denied))) => Some(StartFailure::Refused),
         Ok(Reply::Service(Err(DiscoveryError::Timeout))) => Some(StartFailure::Unconfirmed),
         Ok(Reply::Service(Err(cause))) => Some(StartFailure::Unavailable(cause)),
@@ -231,6 +238,10 @@ mod tests {
 
     #[test]
     fn explicit_refusal_is_distinct_from_a_missing_start_receipt() {
+        assert_eq!(
+            start_failure(Err(Error::Stale)),
+            Some(StartFailure::Refused)
+        );
         assert_eq!(
             start_failure(Err(Error::Paused)),
             Some(StartFailure::Refused)

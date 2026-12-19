@@ -31,6 +31,12 @@ fn profile() -> tempfile::TempDir {
     let path = dir.path();
     // tempdir may use the parent's umask. The profile belongs solely to this test.
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    // A responding T3 service has an initialized environment even without
+    // any worker policy or settings. Keep the two simulated homes separate.
+    for home in [path.to_path_buf(), path.join("ordinary")] {
+        fs::create_dir_all(home.join("userdata")).unwrap();
+        fs::write(home.join("userdata/environment-id"), "fixture").unwrap();
+    }
     let cli = path.join("fixture");
     fs::write(&cli, include_bytes!("fixtures/clarification.py")).unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
@@ -62,7 +68,7 @@ async fn closing_the_only_client_during_dispatch_preserves_the_original_question
     let path = dir.path();
     let mut engine = Host(
         server(path)
-            .env("T3CODE_HOME", path.join("absent"))
+            .env("T3CODE_HOME", path.join("ordinary"))
             .spawn()
             .unwrap(),
     );
@@ -153,7 +159,6 @@ async fn implement(
 }
 
 fn start_request(path: &Path) -> Implementation {
-    fs::create_dir(path.join("userdata")).unwrap();
     let repo = path.join("repo");
     fs::create_dir(&repo).unwrap();
     for args in [
@@ -389,7 +394,7 @@ async fn late_running_receipt_cannot_erase_a_newer_cancellation() {
 fn launch_engine(path: &Path) -> Host {
     Host(
         server(path)
-            .env("T3CODE_HOME", path.join("absent"))
+            .env("T3CODE_HOME", path.join("ordinary"))
             .spawn()
             .unwrap(),
     )

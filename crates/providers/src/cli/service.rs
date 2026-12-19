@@ -112,6 +112,18 @@ mod tests {
         cmd
     }
 
+    #[tokio::test]
+    async fn unrelated_files_do_not_enable_probes_that_create_t3_state() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        assert!(!super::super::initialized_home(home).await);
+        std::fs::create_dir(home.join("userdata")).unwrap();
+        std::fs::write(home.join("axiom-worker-policy"), "unrelated").unwrap();
+        assert!(!super::super::initialized_home(home).await);
+        std::fs::write(home.join("userdata/environment-id"), "fixture").unwrap();
+        assert!(super::super::initialized_home(home).await);
+    }
+
     #[test]
     fn embedded_launcher_checks_exact_migration_before_probing_tools() {
         use std::{fs, os::unix::fs::PermissionsExt};

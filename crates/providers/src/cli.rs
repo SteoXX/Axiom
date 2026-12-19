@@ -180,19 +180,40 @@ fn spawn(mut command: CommandWrap) -> Result<ProbeChild, InvocationError> {
         })
 }
 
+#[cfg(target_os = "linux")]
+async fn initialized_home(home: &Path) -> bool {
+    use tokio::fs::symlink_metadata;
+    if !home.is_absolute() || !symlink_metadata(home).await.is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let data = home.join("userdata");
+    if !symlink_metadata(&data).await.is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    // A nonempty directory alone conveys no ownership. Recognize an existing
+    // T3 environment or a dedicated service receipt. Neither grants a start.
+    if symlink_metadata(data.join("environment-id"))
+        .await
+        .is_ok_and(|m| m.is_file())
+    {
+        return true;
+    }
+    let receipt = home.join("axiom-worker-policy");
+    symlink_metadata(&receipt)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() <= 1024)
+        && tokio::fs::read(receipt)
+            .await
+            .is_ok_and(|s| s.starts_with(b"axiom-single-worker-v2\n"))
+}
+
 impl Probe for PathBuf {
     #[cfg(target_os = "linux")]
     async fn fresh_home(&self) -> bool {
-        let Some(home) = env::var_os("T3CODE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-        else {
+        let Some(home) = env::var_os("T3CODE_HOME") else {
             return false;
         };
-        match tokio::fs::read_dir(home).await {
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-            Ok(mut entries) => matches!(entries.next_entry().await, Ok(None)),
-        }
+        !initialized_home(Path::new(&home)).await
     }
 
     async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {

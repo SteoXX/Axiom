@@ -53,7 +53,6 @@ async fn discover(cli: &impl Probe) -> Result<Discovery, DiscoveryError> {
     let version = version(cli).await?;
     // On Linux the 0.1.16 status and list commands initialize an empty
     // T3 home, including secrets, even when no server has ever run there.
-    let fresh = version.to_string() == T3::VERSION && cli.fresh_home().await;
     let mut result = Discovery {
         version: version.to_string(),
         server: Readiness::Unverified,
@@ -81,7 +80,7 @@ async fn discover(cli: &impl Probe) -> Result<Discovery, DiscoveryError> {
             .controls
             .insert(Status, flags(&help, "status", &["--json"]));
         if result.require(Status).is_ok()
-            && (fresh || !valid_status(cli.run(&["status", "--json"]).await))
+            && (cli.fresh_home().await || !valid_status(cli.run(&["status", "--json"]).await))
         {
             result.controls.insert(Status, Unverified);
         }
@@ -132,11 +131,7 @@ async fn discover(cli: &impl Probe) -> Result<Discovery, DiscoveryError> {
             && result.require(List).is_ok()
             && flags(&help, &command, &["--project"]) == Supported
         {
-            result.server = if fresh {
-                Readiness::NotReady
-            } else {
-                server_readiness(cli).await.unwrap_or(Readiness::Unverified)
-            };
+            result.server = server_readiness(cli).await.unwrap_or(Readiness::Unverified);
         }
     }
     Ok(result)
@@ -193,6 +188,10 @@ fn project_missing(error: &str, identifier: &str) -> bool {
 }
 
 async fn server_readiness(cli: &impl Probe) -> Result<Readiness, DiscoveryError> {
+    // All callers, including the linked inventory, share this boundary.
+    if cli.fresh_home().await {
+        return Ok(Readiness::NotReady);
+    }
     let reply = cli
         .run(&["thread", "list", "--project", NIL_PROJECT, "--json"])
         .await?;
