@@ -110,7 +110,7 @@ pub(super) fn Plan(l: Language, p: Product, editor: Editor, disabled: bool) -> E
                 button {disabled,onclick:move |_|editor.edit(seq,|d|if let Some(plan)=&mut d.proposal{plan.increments.push(Increment::default());}),
                     {l.translated("Add increment","Aggiungi incremento")}}
                 if !valid {p {class:"notice",role:"status",{l.translated("Check required sections, IDs, field coverage, paths, commands and dependencies.","Verifica sezioni obbligatorie, ID, copertura dei campi, percorsi, comandi e dipendenze.")}}}
-                button {class:"primary",id:"save-roadmap",disabled:disabled||!valid,onclick:move |_|editor.submit(id,seq,Action::Edit(plan.clone())),
+                button {class:"primary",id:"save-roadmap",disabled:disabled||!valid,onclick:move |_|editor.submit_draft(id,seq,|draft|draft.proposal.clone().map(Action::Edit)),
                     {l.translated("Save revision for review","Salva revisione da esaminare")}}
             } else {
                 Overview {l,p}
@@ -261,7 +261,7 @@ pub(super) fn Decision(l: Language, p: Product, editor: Editor, disabled: bool) 
                     label {{l.translated("Reason","Motivo")}
                         textarea {rows:3,initial_value:"{reason}",disabled,oninput:move |e|editor.edit(seq,|d|d.rejection=e.value())}
                     }
-                    button {disabled:disabled||reason.trim().is_empty(),onclick:move |_|editor.submit(id,seq,Action::Reject(reason.clone())),
+                    button {disabled:disabled||reason.trim().is_empty(),onclick:move |_|editor.submit_draft(id,seq,|draft|Some(Action::Reject(draft.rejection.clone()))),
                         {l.translated("Reject this revision","Rifiuta questa revisione")}}
                 }
             }

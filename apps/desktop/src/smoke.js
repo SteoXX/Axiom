@@ -142,7 +142,7 @@ for (const language of [nextLanguage, initialLanguage]) {
     }
 }
 (await waitFor("#product-visual:enabled")).click();
-await waitFor("#product-visual[data-visual=true]");
+// Exercise a change and a save in the same event batch.
 (await waitFor("#save-brief:enabled")).click();
 await until(() => shell.querySelector(".product-state")?.textContent.includes("v1"),
     () => "Brief was not recorded offline");
@@ -490,7 +490,9 @@ await waitFor(`[data-draft="${projectId(4)}"]`);
 await enterDraft("#request-brief", "Draft 4");
 await enterDraft("#request-criteria", "Criteria 4");
 await enterDraft("#request-conventions", "Conventions 4");
-(await waitFor(".request-repo input")).click();
+// Wait for the settings-backed scope editor before toggling its repository.
+await waitFor("#planning-model:enabled");
+(await waitFor(".request-repo input:enabled")).click();
 // The offline launch controls are disabled before and after selection.
 // The grant appears only once the project has processed the change.
 await waitFor(".request-scope .plan-grant");

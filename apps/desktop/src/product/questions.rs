@@ -82,7 +82,7 @@ pub(super) fn Group(l: Language, p: Product, editor: Editor, busy: bool) -> Elem
             if changed {p {class:"notice",{l.translated("Saving your edited brief will close these questions.","Il salvataggio dei requisiti modificati chiuderà queste domande.")}}}
             div {class:"product-actions",
                 button {class:"primary",disabled:busy||changed||answers.iter().any(|a|a.trim().is_empty()),
-                    onclick:move |_|editor.submit(id,seq,Action::Answer(answers.clone())),
+                    onclick:move |_|editor.submit_draft(id,seq,|draft|Some(Action::Answer(draft.answers.clone()))),
                     {l.translated("Save answers","Salva risposte")}}
                 small {{l.translated("Continue in New software when ready. No turn starts now.","Continua in Nuovo software quando vuoi. Nessun turno viene avviato ora.")}}
             }

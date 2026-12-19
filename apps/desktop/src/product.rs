@@ -71,6 +71,22 @@ impl Editor {
         update(&mut draft);
     }
 
+    // A final input and a click can arrive in one WebView batch. Read
+    // the latest fields at the click, not from the preceding render.
+    fn submit_draft(
+        self,
+        project: ProjectId,
+        sequence: i64,
+        action: impl FnOnce(&Draft) -> Option<Action>,
+    ) {
+        let draft = self.draft.peek();
+        if draft.sequence == Some(sequence)
+            && let Some(value) = action(&draft)
+        {
+            self.submit(project, sequence, value);
+        }
+    }
+
     fn submit(self, project: ProjectId, sequence: i64, action: Action) {
         self.dispatch(
             sequence,
@@ -409,13 +425,13 @@ fn BriefForm(l: Language, p: Product, editor: Editor, disabled: bool) -> Element
             if changed && p.proposal.is_some() {
                 p {role:"status",class:"notice",
                     {l.translated("Affected increments","Incrementi interessati")} " · "
-                    {impact.into_iter().collect::<Vec<_>>().join(", ")}
+                    if impact.is_empty() {{l.translated("None","Nessuno")}}else{{impact.into_iter().collect::<Vec<_>>().join(", ")}}
                     {l.translated(". Review the roadmap again after saving.",". Riesamina il piano dopo il salvataggio.")}
                 }
             }
             div {class:"product-actions",
                 button {id:"save-brief",class:"primary",disabled:disabled||!changed||b.get(Idea).trim().is_empty(),
-                    onclick:{let value=b.clone(); move |_|editor.submit(id,seq,Action::Save(value.clone()))},
+                    onclick:move |_|editor.submit_draft(id,seq,|draft|draft.brief.clone().map(Action::Save)),
                     {l.translated("Save brief","Salva requisiti")}}
                 small {if changed {{l.translated("Unsaved changes","Modifiche non salvate")}} else {{l.translated("Local draft · no repository needed","Bozza locale · nessun repository richiesto")}}}
             }
@@ -451,7 +467,13 @@ fn Planner(l: Language, p: Product, editor: Editor, online: bool, disabled: bool
                 {l.translated("Authorize one planning turn","Autorizza un turno di pianificazione")}
             }
             button {id:"generate-product",class:"primary",disabled:blocked||!authorized(),
-                onclick:move |_|{authorized.set(false);editor.submit(id,seq,Action::Generate(model()));},
+                onclick:move |_|{
+                    if blocked || !authorized(){return;}
+                    authorized.set(false);
+                    let draft=editor.draft.peek();
+                    if draft.sequence==Some(seq) && (draft.proposal.is_some() || draft.brief.as_ref().is_some_and(|b|b!=&p.brief)) {return;}
+                    editor.submit(id,seq,Action::Generate(model()));
+                },
                 if p.proposal.is_some() {{l.translated("Regenerate roadmap","Rigenera piano")}}
                 else {{l.translated("Generate roadmap","Genera piano")}}
             }
