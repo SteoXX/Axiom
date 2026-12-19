@@ -423,7 +423,10 @@ async fn review_current(ctx: &Context, p: &Product) -> Result<(), Error> {
     }
     review::product(ctx, request, p.sequence)
         .await
-        .map_err(|_| Error::Uncertain)
+        .map_err(|error| match error {
+            axiom_engine::feature::Error::ReviewTooLarge => Error::ReviewTooLarge,
+            _ => Error::Uncertain,
+        })
 }
 
 async fn acknowledge(ctx: &Context, p: &Product, advance: bool) -> Result<Product, Error> {

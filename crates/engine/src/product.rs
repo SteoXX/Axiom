@@ -22,6 +22,7 @@ pub enum Error {
     Storage,
     Unavailable,
     Uncertain,
+    ReviewTooLarge,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

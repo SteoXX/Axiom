@@ -1,5 +1,6 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
 mod analytics;
+mod backup;
 pub mod bootstrap;
 mod candidate;
 pub mod catalog;
@@ -110,7 +111,7 @@ pub struct SqliteJournal {
     start_profile: StartProfile,
 }
 
-const SCHEMA_VERSION: i64 = 23;
+const SCHEMA_VERSION: i64 = 24;
 
 impl SqliteJournal {
     /// The profile lock holder and all its journal clones share this identity.
@@ -152,7 +153,7 @@ impl SqliteJournal {
             .max_connections(1)
             .connect_with(
                 SqliteConnectOptions::new()
-                    .filename(database)
+                    .filename(&database)
                     .create_if_missing(true),
             )
             .await
@@ -168,7 +169,21 @@ impl SqliteJournal {
         if version > SCHEMA_VERSION {
             return Err(Error::NewerSchema);
         }
+        // An existing journal must have a known version before migration.
+        if version < 0 {
+            return Err(Error::Storage);
+        }
+        if (1..SCHEMA_VERSION).contains(&version) {
+            backup::snapshot(directory, &database, version).await?;
+        }
         if version == 0 {
+            let objects: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+            if objects != 0 {
+                return Err(Error::Storage);
+            }
             sqlx::raw_sql(include_str!("../migrations/0001_clarifications.sql"))
                 .execute(&mut *tx)
                 .await
@@ -310,6 +325,14 @@ impl SqliteJournal {
         }
         if version < 23 {
             sqlx::raw_sql(include_str!("../migrations/0023_products.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 24 {
+            // Product snapshots can now record a definite pre-launch size
+            // rejection. Older engines cannot decode that fault.
+            sqlx::query("PRAGMA user_version = 24")
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
