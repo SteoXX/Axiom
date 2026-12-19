@@ -208,3 +208,14 @@ mod tests {
         assert!(!result.matches_failure("expected 9, got 10"));
     }
 }
+
+/// A verified label describes the recorded candidate, never the source branch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RepairState {
+    Approval,
+    Queued,
+    Running,
+    Reviewing,
+    NeedsAction,
+    Verified(CommitId),
+}

@@ -65,6 +65,7 @@ async fn finish_batch(
     ctx: &Context,
     run: RunId,
     prior: i64,
+    derived: bool,
 ) -> Result<i64, Error> {
     ctx.wake_workers();
     for _ in 0..150 {
@@ -73,7 +74,7 @@ async fn finish_batch(
         admission(ctx).await?;
         let working = ctx.working();
         let current = schedule(db, run).await?;
-        if current.derived.is_empty() || current.state != State::Running {
+        if (derived && current.derived.is_empty()) || current.state != State::Running {
             return Err(Error::Stale);
         }
         if batch_finished(prior, current.sequence, current.status(), working)? {
@@ -103,7 +104,7 @@ impl Request {
             return Ok(false);
         }
         self.revision = Some(batch.revision);
-        self.sequence = finish_batch(&ctx.db, ctx, self.run, self.sequence).await?;
+        self.sequence = finish_batch(&ctx.db, ctx, self.run, self.sequence, true).await?;
         Ok(true)
     }
 }
@@ -145,7 +146,7 @@ pub(super) async fn run(ctx: &Context, mut request: Request, action: Action) -> 
             )
             .await?
         {
-            finish_batch(db, ctx, run, request.sequence).await?;
+            finish_batch(db, ctx, run, request.sequence, true).await?;
         }
         return Ok(());
     }
@@ -184,7 +185,7 @@ pub(super) async fn run(ctx: &Context, mut request: Request, action: Action) -> 
                 return Err(Error::InvalidCandidate);
             }
             checks_queued = true;
-            request.sequence = finish_batch(db, ctx, run, request.sequence).await?;
+            request.sequence = finish_batch(db, ctx, run, request.sequence, true).await?;
         };
         let operation = review.job.id;
         for _ in 0..90 {
@@ -239,4 +240,22 @@ fn active_review_excludes_only_its_own_run_until_the_owner_exits() {
     let _other = owners.claim(RunId::new()).unwrap();
     drop(owner);
     let _inspector = owners.claim(run).unwrap();
+}
+
+/// This grant covers the initial writer, integrated checks and one independent
+/// review only. Further fixes and delivery retain their existing consent gates.
+pub(super) async fn follow_repair(ctx: &Context, run_id: RunId) -> Result<(), Error> {
+    let sequence = finish_batch(&ctx.db, ctx, run_id, 0, false).await?;
+    let limits = ctx.db.review_limits(run_id).await?;
+    run(
+        ctx,
+        Request {
+            run: run_id,
+            sequence,
+            revision: None,
+            limits,
+        },
+        Action::Only,
+    )
+    .await
 }

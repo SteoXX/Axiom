@@ -1,6 +1,7 @@
 //! A project can inspect evidence offline. Only the background engine can
 //! admit the selected, registered local checks.
 mod records;
+mod repairs;
 
 use crate::{
     canvas::{WorkspaceView, spawn_for_tool},
@@ -182,6 +183,7 @@ pub(crate) fn Defects(
     language: Language,
     analysis: Signal<Analysis>,
     open: EventHandler<RunId>,
+    track: EventHandler<RunId>,
 ) -> Element {
     let l = language;
     let id = project.id;
@@ -224,9 +226,15 @@ pub(crate) fn Defects(
                             p {role:"status", {l.translated("Confirmed defects", "Difetti confermati")} " · {results.confirmed}   /   "
                                 {l.translated("All observations", "Osservazioni totali")} " · {results.total}"
                             }
+                            if !project.archived {
+                                repairs::Choose {key:"{id}-{page}",project:id,language,choices:results.entries.iter().map(|(r,_)|r.clone()).collect::<Vec<_>>(),open,changed:move |_|source.restart()}
+                            }
                             for (row, count) in &results.entries {
                                 records::Record {key:"{row.operation}",row:row.clone(), count:*count, language, open,
                                     changed:move |_|source.restart()}
+                                if let Some(run)=row.repair {
+                                    repairs::Progress {key:"{run}-{row.operation}",run,language,open,track}
+                                }
                             }
                         }
                         {records::pager(l,page,results.pages)}

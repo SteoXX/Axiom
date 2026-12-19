@@ -165,3 +165,87 @@ impl SqliteJournal {
         Ok(plan)
     }
 }
+
+impl SqliteJournal {
+    /// Read all three journals in one snapshot. A historical review never
+    /// certifies a different schedule sequence or a different selection.
+    pub async fn repair_state(
+        &self,
+        run: RunId,
+    ) -> Result<axiom_engine::defects::RepairState, Error> {
+        use axiom_engine::{
+            defects::RepairState as State,
+            history::Status,
+            planning::review::Disposition,
+            scheduler::{Schedule, State as RunState},
+        };
+        let row: (String, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT p.state, s.state, r.state FROM planning p
+              LEFT JOIN current_schedules s ON s.run_id=p.run_id
+              LEFT JOIN current_reviews r ON r.run_id=s.run_id AND r.schedule_sequence=s.sequence
+              WHERE p.run_id=? AND EXISTS (SELECT 1 FROM functional_repairs WHERE run_id=p.run_id)
+              ORDER BY p.sequence DESC LIMIT 1",
+        )
+        .bind(run.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage)?;
+        tokio::task::spawn_blocking(move || {
+            let (plan, schedule, review) = row;
+            let Some(schedule) = schedule else {
+                let g: Generation = serde_json::from_str(&plan).map_err(storage)?;
+                return Ok(
+                    if g.plan()
+                        .is_some_and(|p| p.disposition == Disposition::Awaiting)
+                    {
+                        State::Approval
+                    } else {
+                        State::NeedsAction
+                    },
+                );
+            };
+            let s: Schedule = serde_json::from_str(&schedule).map_err(storage)?;
+            if s.state != RunState::Running {
+                return Ok(State::NeedsAction);
+            }
+            Ok(match s.status() {
+                Status::Failed => State::NeedsAction,
+                Status::Active => State::Running,
+                Status::Waiting => State::Queued,
+                Status::Finished => {
+                    let Some(review) = review else {
+                        return Ok(State::NeedsAction);
+                    };
+                    let r: crate::inspection::Review =
+                        serde_json::from_str(&review).map_err(storage)?;
+                    let candidate = r.candidate();
+                    if candidate.run != run || candidate.sequence != s.sequence {
+                        return Err(Error::Storage);
+                    }
+                    if r.pending() {
+                        State::Reviewing
+                    } else if r.clear()
+                        && candidate.vector.len() == 1
+                        && candidate
+                            .changes
+                            .values()
+                            .any(|change| !change.diff.is_empty())
+                    {
+                        State::Verified(
+                            candidate
+                                .vector
+                                .values()
+                                .next()
+                                .ok_or(Error::Storage)?
+                                .clone(),
+                        )
+                    } else {
+                        State::NeedsAction
+                    }
+                }
+            })
+        })
+        .await
+        .map_err(storage)?
+    }
+}

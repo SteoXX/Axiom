@@ -182,7 +182,8 @@ pub(crate) fn ProjectScreen(
     use WorkspaceView::*;
     match current {
         Defects => rsx! {
-            crate::defects::Defects { project, language, analysis: session.analysis,
+            crate::defects::Defects { key:"{project.id}",project, language, analysis: session.analysis,
+                track:move |run|{focus.write().run=Some(run); navigate.call(Runs);},
                 open: move |run| { focus.write().run = Some(run); navigate.call(Review); }
             }
         },
