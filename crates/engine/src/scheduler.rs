@@ -681,6 +681,30 @@ impl Schedule {
             })
     }
 
+    /// Reconcile a settled product cancellation without spending or refunding
+    /// attempts. Only a separate retry can run an interrupted writer again.
+    pub fn hold_cancelled_product(&mut self) -> Result<(), Error> {
+        if self.state != State::Cancelled
+            || self
+                .tasks
+                .iter()
+                .any(|t| matches!(t.state, TaskState::Active(_)))
+        {
+            return Err(Error::Stale);
+        }
+        for task in &mut self.tasks {
+            if task.state == TaskState::Cancelled {
+                task.state = if task.attempts == 0 && task.operation.is_none() {
+                    TaskState::Queued(None)
+                } else {
+                    TaskState::Failed
+                };
+            }
+        }
+        self.state = State::Paused;
+        self.advance()
+    }
+
     pub fn control(&mut self, command: Control, budget: Budget) -> Result<(), Error> {
         if self.state == State::Cancelled || self.status() == Status::Finished {
             return Err(Error::Stale);

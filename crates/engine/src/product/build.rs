@@ -218,6 +218,18 @@ impl Product {
         Ok(())
     }
 
+    pub fn ready_to_package(&self) -> bool {
+        self.status == Status::Approved
+            && self.next().is_none()
+            && self.build.as_deref().is_some_and(|b| {
+                b.can_resume()
+                    && b.active.is_none()
+                    && b.pending.is_none()
+                    && b.base.is_some()
+                    && !b.checkpoints.is_empty()
+            })
+    }
+
     pub fn execution(&self) -> Result<&Build, Error> {
         self.build.as_deref().ok_or(Error::Stale)
     }

@@ -256,3 +256,40 @@ async fn product_finished_under_pipeline_pause_requires_explicit_review_resume()
     assert_eq!(reviewer.starts.get(), 1);
     assert!(db.inspect_review(run, &reviewer).await.unwrap().clear());
 }
+
+#[tokio::test]
+async fn product_cancel_after_failure_preserves_the_original_retry_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (db, p) = product::ready_product(&root).await;
+    let working = db.enqueue_increment(&p, true).await.unwrap();
+    let run = working.execution().unwrap().active.unwrap();
+    writer(&root.join("profile"), &db, "invalid version", false).await;
+    let failed = db.schedule(run, &provider()).await.unwrap().unwrap();
+    let attempts = failed.tasks[0].attempts;
+    assert_eq!(attempts, 1);
+    db.control(RequestId::new(), &failed, Control::Cancel)
+        .await
+        .unwrap();
+    let cancelled = db.schedule(run, &provider()).await.unwrap().unwrap();
+    db.release_cancelled_product(&working, &cancelled)
+        .await
+        .unwrap();
+    let restored = db.product(p.project).await.unwrap();
+    assert_eq!(restored.execution().unwrap().active, Some(run));
+    let held = db.schedule(run, &provider()).await.unwrap().unwrap();
+    assert_eq!(held.state, State::Paused);
+    assert_eq!(held.tasks, failed.tasks);
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    db.control(
+        RequestId::new(),
+        &held,
+        Control::Retry(held.tasks[0].id.clone()),
+    )
+    .await
+    .unwrap();
+    let retry = db.schedule(run, &provider()).await.unwrap().unwrap();
+    assert_eq!(retry.tasks[0].attempts, attempts);
+    assert_eq!(retry.state, State::Paused);
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+}

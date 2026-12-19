@@ -162,7 +162,9 @@ pub(super) fn Progress(
                         }
                     }
                     if allowed && build.is_none_or(|b|b.can_resume()) {
-                        if !online && build.is_some() {
+                        if p.ready_to_package() {
+                            LocalExport {l,locked,submit}
+                        } else if !online && build.is_some() {
                             p {class:"notice","{l.workspace().offline}"}
                         } else {
                             Grant {l,p:p.clone(),online,locked,submit}
@@ -210,6 +212,23 @@ pub(super) fn Progress(
                     }
                 }
             }
+        }
+    }
+}
+
+#[component]
+fn LocalExport(l: Language, locked: bool, submit: EventHandler<Control>) -> Element {
+    let engine = crate::lifecycle::status();
+    let ready = engine
+        .read()
+        .as_ref()
+        .is_some_and(|s| !s.reconciling && !s.paused);
+    rsx! {
+        div {class:"product-card product-stack",
+            p {{l.translated("All increments are verified. Export the recorded revision locally without starting an agent.","Tutti gli incrementi sono verificati. Esporta la revisione registrata in locale senza avviare agenti.")}}
+            if !ready {small {{l.translated("Wait for the engine or resume it in Settings.","Attendi il motore o riattivalo nelle Impostazioni.")}}}
+            button {class:"primary",disabled:locked||!ready,onclick:move |_|submit.call(Control::Resume{automatic:false}),
+                {l.translated("Create local ZIP","Crea ZIP locale")}}
         }
     }
 }

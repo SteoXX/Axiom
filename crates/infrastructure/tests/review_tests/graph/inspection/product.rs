@@ -198,6 +198,8 @@ async fn product_reopens_after_fast_forward_and_queues_only_the_next_increment()
         .unwrap();
     let sealed = acknowledge(&db, &final_intent).await;
     assert!(sealed.next().is_none());
+    assert!(sealed.ready_to_package());
+    assert!(!paused.ready_to_package());
     assert_eq!(sealed.execution().unwrap().checkpoints.len(), 2);
     assert!(db.reserve(&provider()).await.unwrap().is_none());
     let package = profile.join("release.zip");

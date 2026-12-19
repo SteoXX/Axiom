@@ -678,18 +678,47 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
-        let schedule = checked_snapshot(&mut tx, expected)
+        let mut schedule = checked_snapshot(&mut tx, expected)
             .await
             .map_err(|_| Error::Stale)?;
-        if schedule.state!=State::Cancelled
-            || schedule.tasks.iter().any(|t|!matches!(t.state,TaskState::Cancelled|TaskState::Succeeded) || t.attempts>1)
-            || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM review_events WHERE run_id=?1 UNION ALL SELECT 1 FROM active_leases WHERE run_id=?1 UNION ALL SELECT 1 FROM budget_decisions WHERE run_id=?1)").bind(schedule.run.to_string()).fetch_one(&mut *tx).await.map_err(|_|Error::Storage)? {
+        if schedule.state != State::Cancelled
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM review_events WHERE run_id=?1
+                    UNION ALL SELECT 1 FROM active_leases WHERE run_id=?1
+                    UNION ALL SELECT 1 FROM budget_decisions WHERE run_id=?1)",
+            )
+            .bind(schedule.run.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| Error::Storage)?
+        {
             return Err(Error::Denied);
+        }
+        // Only a completely unstarted batch can be detached. Preserve every
+        // earlier success, failure and retry counter on the original schedule.
+        let started = schedule
+            .tasks
+            .iter()
+            .any(|t| t.attempts != 0 || t.operation.is_some() || t.state != TaskState::Cancelled);
+        if started {
+            schedule
+                .hold_cancelled_product()
+                .map_err(|_| Error::Denied)?;
+            append(
+                &mut tx,
+                &schedule,
+                RequestId::new(),
+                Event::Control(Control::Pause),
+            )
+            .await
+            .map_err(|_| Error::Storage)?;
         }
         let next = product.transition(|b| {
             b.phase = Phase::Paused;
-            b.active = None;
-            b.batch.clear();
+            if !started {
+                b.active = None;
+                b.batch.clear();
+            }
             b.automatic = false;
             b.fault = None;
         })?;
