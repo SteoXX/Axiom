@@ -66,6 +66,7 @@ fn Queue(
     open_run: EventHandler<RunTarget>,
 ) -> Element {
     let labels = language.inbox();
+    let mut products = crate::product::use_pending(project);
     let mut recovery = crate::recovery::use_items(project);
     let mut items = use_resource(move || {
         crate::lifecycle::epoch();
@@ -183,7 +184,8 @@ fn Queue(
     let recovering = recovery.read();
     let recovery_rows = recovering.as_ref().and_then(|r| r.as_ref().ok());
     let entries = source.as_ref().and_then(|r| r.as_ref().ok());
-    let count = entries.map_or(0, Vec::len)
+    let count = crate::product::pending_count(products)
+        + entries.map_or(0, Vec::len)
         + recovery_rows.map_or(0, Vec::len)
         + disputed
             .as_ref()
@@ -209,6 +211,7 @@ fn Queue(
                 h1 { "{labels.title} · {count}" }
                 button { id: "refresh-inbox", disabled, onclick: move |_| {
                     feedback.set(None);
+                    products.restart();
                     refresh();
                 }, "{labels.refresh}" }
             }
@@ -317,6 +320,7 @@ fn Queue(
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
                 None => rsx! {},
             }
+            crate::product::Decisions { language, products }
             match source.as_ref() {
                 None => rsx! { p { role: "status", "{labels.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },

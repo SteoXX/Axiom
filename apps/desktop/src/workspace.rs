@@ -39,6 +39,7 @@ pub(crate) struct Focus {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Session {
     pub draft: Signal<RequestDraft>,
+    pub product: crate::product::Editor,
     pub viewport: Signal<crate::plan_graph::Viewport>,
     pub planning: Signal<bool>,
     pub analysis: Signal<crate::defects::Analysis>,
@@ -55,6 +56,14 @@ struct SavedSession {
 pub(crate) struct Sessions(Rc<RefCell<Vec<SavedSession>>>);
 
 impl Sessions {
+    pub(crate) fn existing(&self, id: ProjectId) -> Option<Session> {
+        self.0
+            .borrow()
+            .iter()
+            .find(|saved| saved.project == id)
+            .map(|saved| saved.state)
+    }
+
     // Called only during the Canvas render, so both signals belong to that
     // persistent scope. A late event always edits the original project's draft.
     pub(crate) fn for_project(&self, project: &Project) -> Session {
@@ -64,6 +73,7 @@ impl Sessions {
         }
         let session = Session {
             draft: Signal::new(RequestDraft::default()),
+            product: crate::product::Editor::new(),
             viewport: Signal::new(crate::plan_graph::Viewport::default()),
             planning: Signal::new(false),
             analysis: Signal::new(crate::defects::Analysis::Idle),
@@ -181,6 +191,9 @@ pub(crate) fn ProjectScreen(
     let mut focus = session.focus;
     use WorkspaceView::*;
     match current {
+        Product => rsx! {
+            crate::product::Studio { project, language, discovery, editor: session.product }
+        },
         Defects => rsx! {
             crate::defects::Defects { key:"{project.id}",project, language, analysis: session.analysis,
                 track:move |run|{focus.write().run=Some(run); navigate.call(Runs);},

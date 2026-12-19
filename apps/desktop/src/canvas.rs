@@ -69,6 +69,7 @@ pub(crate) enum WorkspaceView {
     Agents,
     Analytics,
     Defects,
+    Product,
     Request,
     Runs,
     Pipeline,
@@ -192,7 +193,7 @@ pub fn Canvas(
     count: Signal<usize>,
     switch_language: EventHandler<()>,
 ) -> Element {
-    let sessions = use_hook(workspace::Sessions::default);
+    let sessions = use_context_provider(workspace::Sessions::default);
     let mut catalog = use_signal(catalog::State::default);
     crate::pipeline::provide_driver(catalog, count);
     use_effect(move || catalog::dispatch(catalog, count, None));
@@ -318,6 +319,7 @@ pub fn Canvas(
         | WorkspaceView::Agents
         | WorkspaceView::Analytics
         | WorkspaceView::Defects
+        | WorkspaceView::Product
         | WorkspaceView::Request
         | WorkspaceView::Runs
         | WorkspaceView::Pipeline

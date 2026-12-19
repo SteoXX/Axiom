@@ -121,6 +121,35 @@ for (const language of [nextLanguage, initialLanguage]) {
     }
 }
 (await waitFor("#catalog-save:enabled")).click();
+// Save an idea before registering a repository. A language switch and loss
+// of focus preserve the text. An offline planning grant stays unavailable.
+dioxus.send("new software");
+(await waitFor("#project-product:enabled")).click();
+const idea = await waitFor("#product-idea:enabled");
+idea.focus();
+idea.value = "Città · Map accessible public spaces";
+idea.dispatchEvent(new Event("input", { bubbles: true }));
+await waitFor("#save-brief:enabled");
+idea.blur();
+for (const language of [nextLanguage, initialLanguage]) {
+    languageButton.click();
+    await verifyMetadata(language);
+    if ((await waitFor("#product-idea:enabled")).value !== idea.value ||
+        (await waitFor("#save-brief:enabled")).textContent.trim() !==
+            (language === "it" ? "Salva requisiti" : "Save brief") ||
+        !shell.querySelector("#generate-product:disabled")) {
+        throw new Error("Offline product draft or locale lost");
+    }
+}
+(await waitFor("#save-brief:enabled")).click();
+await until(() => shell.querySelector(".product-state")?.textContent.includes("v1"),
+    () => "Brief was not recorded offline");
+(await waitFor("#projects:enabled")).click();
+(await waitFor("#product:enabled")).click();
+if ((await waitFor("#product-idea:enabled")).value !== idea.value) {
+    throw new Error("Saved brief was not restored");
+}
+(await waitFor("#projects:enabled")).click();
 (await waitFor("#project-history:enabled")).click();
 const statusFilter = await waitFor("#history-status:enabled");
 statusFilter.value = "1";
