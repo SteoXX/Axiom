@@ -466,6 +466,11 @@ impl FeatureThreads for WorkerCli {
 }
 
 impl LocalCli {
+    pub async fn check_brief_registration(&self) -> Result<(), Error> {
+        self.worker().pool().await.map_err(|_| Error::Unavailable)?;
+        super::require_flags(&self.0, "project", "add", &["--title"]).await
+    }
+
     /// Register a fresh, private planning directory. This is deliberately
     /// separate from any eventual user-selected repository destination.
     pub async fn register_brief(
@@ -473,8 +478,7 @@ impl LocalCli {
         path: &std::path::Path,
         run: axiom_engine::ids::RunId,
     ) -> Result<ProjectId, Error> {
-        self.worker().pool().await.map_err(|_| Error::Unavailable)?;
-        super::require_flags(&self.0, "project", "add", &["--title"]).await?;
+        self.check_brief_registration().await?;
         if !path.is_absolute()
             || !tokio::fs::symlink_metadata(path)
                 .await

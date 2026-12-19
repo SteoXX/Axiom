@@ -37,6 +37,13 @@ case "$*" in
     if test -f "$T3CODE_HOME/live"; then echo '[]'; else
         echo 'No running T3 Code server uses test. Start T3 Code, then retry.' >&2; exit 1
     fi;;
+ 'project add --help') printf 't3 project add [flags]\nFLAGS\n  --title\n';;
+ 'project add '*)
+    test "$3" = "$HOME/Axiom/planning-${5#Axiom-}" && test "$4" = "--title" || exit 2
+    test -d "$3" && test -z "$(ls -A "$3")" || exit 2
+    echo "$5" >> "$HOME/registrations"
+    test ! -f "$HOME/lose-receipt" || exit 1
+    echo "Added project 00000000-0000-0000-0000-000000000033 ($5) at $3.";;
  'policy show')
     if test -f "$T3CODE_HOME/live"; then
         echo "No managed policy on this machine. Every setting belongs to the user. The running server (pid $(cat "$T3CODE_HOME/live"), started today) runs without a policy, as installed."
@@ -319,4 +326,115 @@ async fn isolated_service_refuses_missing_login_then_reconnects_and_stops_once()
     assert_eq!(fs::read_to_string(auth).unwrap(), "preserved");
     assert!(!root.path().join("unexpected").exists());
     quit(client, owner).await;
+}
+
+#[tokio::test]
+async fn planning_registration_is_scoped_and_never_repeated_on_a_lost_receipt() {
+    use axiom_background::workflows::BindingError;
+    use axiom_engine::catalog::{Change, Registration, Target};
+    use axiom_infrastructure::SqliteJournal;
+    for lose in [false, true] {
+        let Setup {
+            root,
+            profile,
+            owner,
+            client,
+            paths,
+        } = fixture().await;
+        let dir = root.path();
+        let db = SqliteJournal::open(&profile).await.unwrap();
+        let checkout = dir.join("original checkout");
+        assert!(
+            Process::new("git")
+                .args(["init", "-q", "-b", "main"])
+                .arg(&checkout)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(checkout.join("private"), "unchanged").unwrap();
+        let project = db
+            .change_catalog(0, Change::Create("Sample".into(), None))
+            .await
+            .unwrap()
+            .projects[0]
+            .id;
+        let catalog = db
+            .change_catalog(
+                1,
+                Change::Attach(
+                    project,
+                    Registration {
+                        target: Target::Local(checkout.clone()),
+                        base: "main".into(),
+                        checks: vec!["git status".into()],
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+        let revision = catalog.revision;
+        let bind = async |rev| {
+            let Reply::Binding(result) = client
+                .workflow(Command::BindPlanning(rev, project))
+                .await
+                .unwrap()
+            else {
+                panic!("missing binding response")
+            };
+            result
+        };
+        run(
+            &client,
+            inspect(&client).await.revision,
+            Action::Save(paths.clone()),
+        )
+        .await
+        .unwrap();
+        let marker = profile.join(format!("planning-{project}"));
+        assert_eq!(bind(revision).await, Err(BindingError::Unavailable));
+        assert!(!marker.exists());
+        fs::create_dir(paths.home.join("userdata")).unwrap();
+        fs::write(paths.home.join("live"), "561").unwrap();
+        fs::write(paths.home.join("axiom-worker-policy"),
+            "axiom-single-worker-v2\n1\nNo managed policy on this machine. Every setting belongs to the user. The running server (pid 561, started today) runs without a policy, as installed.\n").unwrap();
+        assert_eq!(bind(revision - 1).await, Err(BindingError::Changed));
+        assert!(!marker.exists());
+        if lose {
+            fs::write(dir.join("lose-receipt"), "").unwrap();
+        }
+        let expected = if lose {
+            Err(BindingError::Unconfirmed)
+        } else {
+            Ok(())
+        };
+        assert_eq!(bind(revision).await, expected);
+        assert!(marker.is_dir());
+        let next = db.catalog().await.unwrap();
+        assert_eq!(
+            next.projects[0].repositories,
+            catalog.projects[0].repositories
+        );
+        assert_eq!(next.projects[0].name, "Sample");
+        assert_eq!(next.projects[0].local_t3.is_some(), !lose);
+        assert_eq!(
+            bind(next.revision).await,
+            Err(if lose {
+                BindingError::Unconfirmed
+            } else {
+                BindingError::Changed
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("registrations")).unwrap(),
+            format!("Axiom-{project}\n")
+        );
+        assert!(!dir.join("unexpected").exists());
+        assert_eq!(
+            fs::read_to_string(checkout.join("private")).unwrap(),
+            "unchanged"
+        );
+        db.close().await;
+        quit(client, owner).await;
+    }
 }

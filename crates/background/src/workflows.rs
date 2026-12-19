@@ -1,6 +1,8 @@
 //! Commands that used to own operations in a window. Only observations and
 //! typed, local replies cross this boundary. The original journals still own
 //! intent, expected revisions, authorization, leases and effect receipts.
+mod binding;
+pub use binding::BindingError;
 mod build;
 mod product;
 pub mod review;
@@ -69,6 +71,7 @@ pub enum Command {
     Eligibility,
     PlanningLink(Box<decisions::Context>),
     Catalog(i64, Change),
+    BindPlanning(i64, ProjectId),
     Analyze(ProjectId, Box<catalog::Repository>, Vec<String>),
     AcknowledgeCheck(ProjectId, OperationId, u8),
     Filter(ProjectId, history::Filter, history::Filter),
@@ -140,6 +143,7 @@ pub enum Reply {
     Eligibility(Result<scheduler::Provider, scheduler::Error>),
     PlanningLink(Option<String>),
     Catalog(Result<(), catalog::Error>),
+    Binding(Result<(), BindingError>),
     Analysis(Result<(), defects::Error>),
     Filter(Result<(), history::Error>),
     Preferences(Box<Result<Settings, history::Error>>),
@@ -180,6 +184,7 @@ impl Command {
         matches!(
             self,
             Self::Service(_, crate::setup::Action::Start)
+                | Self::BindPlanning(..)
                 | Self::Clarify(_, Clarify::Start(..) | Clarify::Answer(..))
                 | Self::Implement(
                     _,
@@ -241,6 +246,9 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
         }
         Command::Analyze(project, repo, commands) => {
             Reply::Analysis(analyze(ctx, project, *repo, commands).await)
+        }
+        Command::BindPlanning(revision, project) => {
+            Reply::Binding(binding::bind(ctx, revision, project).await)
         }
         Command::Catalog(expected, change) => {
             Reply::Catalog(db.change_catalog(expected, change).await.map(drop))

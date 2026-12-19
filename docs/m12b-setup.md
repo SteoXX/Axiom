@@ -29,3 +29,9 @@ cargo test --locked --offline -p axiom-background --test setup -- --include-igno
 ```
 
 Check a fresh profile, a path containing spaces and Unicode, permissions, refusal of unrelated files and links, concurrent saves, malformed overrides, login refusal, credential preservation, live PID receipt, detach, stale stop and explicit shutdown. These tests do not establish native installation or provider interoperability.
+
+## Connect an existing local project
+
+In **Projects**, create or select an active project, register the local repositories and save any edits. If you already have a planning project in the same T3 environment, enter its ID manually and save. Otherwise, with a verified dedicated worker and a resumed engine, choose **Create T3 planning project** in project details. This is available for idle projects with at least one local repository, no linked targets and no existing T3 binding.
+
+The engine registers a new empty directory inside the private Axiom profile. It sends no checkout and requests no turn. On success the catalog stores the returned UUID. The private directory persists as the project-specific registration intent. If a response is lost, refresh Projects and inspect the original `Axiom-<project UUID>` project in T3. Enter its ID manually if missing. Never delete the directory to force another attempt. The [offline process test](../crates/background/tests/setup.rs) covers unavailable service, stale catalog, successful registration and lost acknowledgement.

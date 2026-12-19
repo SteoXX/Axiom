@@ -57,6 +57,18 @@ pub(crate) fn provide(report: Report, diagnostics: Signal<Option<Diagnostics>>) 
     });
 }
 
+pub(crate) fn worker_ready() -> bool {
+    let state = use_context::<State>();
+    let ready = state
+        .diagnostics
+        .read()
+        .as_ref()
+        .is_some_and(|d| d.worker_slots.is_some());
+    ready
+        && !(state.starting)()
+        && lifecycle::status()().is_some_and(|s| !s.paused && !s.reconciling)
+}
+
 pub(crate) fn title(language: Language) -> &'static str {
     language.translated("Setup and diagnostics", "Configurazione e diagnostica")
 }
