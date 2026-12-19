@@ -28,7 +28,7 @@ Axiom will coordinate existing coding agents. A small bug may need one agent and
 
 ## Execution boundaries
 
-Local work can use T3 Code or, once implemented, direct harness adapters. **Only a connected T3 Code environment may run agents on another machine.** Axiom does not pair machines, install remote workers or silently reroute a remote task to a local provider.
+Axiom uses T3 Code exclusively for provider access and agent turns. Direct integrations are on hold for M9. Local deterministic checks work offline. **Only a connected T3 Code environment may run agents on another machine.** Axiom does not pair machines, install remote workers or silently reroute a remote task to a local provider.
 
 Closing the window leaves the local engine running. Open Axiom again with the same profile to reconnect. Use **Settings → Pause all starts** to hold new work, or **Quit Axiom** to pause and stop the engine. After a full quit, use **Resume all starts** to restore admission. See [desktop lifecycle](docs/TESTING.md#background-engine). Powering off the coordinating computer suspends Axiom scheduling. Only work already handed to a still-running T3 environment may continue there.
 

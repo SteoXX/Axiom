@@ -2,7 +2,7 @@
 
 ## From first launch to delivery
 
-The shell opens offline with an empty project list. A setup check distinguishes Git, an available harness, a T3 connection, and optional GitHub authorization. Only actions needing a missing capability are disabled. Direct adapters remain local even when T3 happens to be connected.
+The shell opens offline with an empty project list. A setup check distinguishes Git, an available harness, a T3 connection, and optional GitHub authorization. Only actions needing a missing capability are disabled. T3 Code is required for all AI execution while M9 is on hold. Local deterministic checks remain available offline.
 
 1. Create a project and attach one or more local repositories. For linked work, select a target supplied by T3. Show branch, existing changes, active runs and check commands per repository.
 2. Enter a request with criteria, attachments and optional constraints. Pick a [workflow](WORKFLOWS.md), or inspect the suggested one. A draft can be edited without running an agent.

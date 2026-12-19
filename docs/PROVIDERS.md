@@ -2,16 +2,16 @@
 
 New live tests follow the [qualification policy](TESTING.md#live-qualification-budget), including the exact role, model, effort and shared counter. Capability examples and historical receipts below do not authorize a new launch.
 
-## Two routes
+## Active route and deferred adapters
 
 | Route | Local target | Linked target | First qualification |
 | --- | --- | --- | --- |
 | T3 Code | Supported after live validation | Exclusive route, using T3-linked environments | M1 |
-| Codex App Server | Planned | Reject | M9 |
-| Claude Agent SDK via local bridge | Planned | Reject | M9 |
-| Google Antigravity for Gemini models | Planned | Reject | M9 |
+| Codex App Server | On hold | Reject | M9 |
+| Claude Agent SDK via local bridge | On hold | Reject | M9 |
+| Google Antigravity for Gemini models | On hold | Reject | M9 |
 
-See the [local clarification matrix](#clarification-evidence) for the scope of live checks. The application must keep working in direct local mode without T3 once M9 ships.
+See the [local clarification matrix](#clarification-evidence) for the scope of live checks. Under [ADR 023](adr/023-functional.md), all provider access and AI turns require T3 Code until M9 is explicitly resumed. Keep the adapter interfaces. Never fall back to a direct provider. Local deterministic checks need no T3 installation.
 
 ## Adapter boundary
 

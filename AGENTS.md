@@ -13,7 +13,7 @@ These instructions apply to contributors and coding agents building Axiom. Produ
 
 - This is a new Rust 2024 application. Keep domain logic independent of Dioxus, SQLite and provider SDKs. Start with the workspace in [architecture](docs/ARCHITECTURE.md). Add dependencies for a concrete use case.
 - Use typed IDs and errors across boundaries. Avoid blocking the UI executor. Own child processes, cancellation and pending tasks explicitly. No network calls or provider login during ordinary tests.
-- Direct adapters are local only. Linked targets always require T3 Code. Never add an Axiom remote runner, remote shell transport, host discovery, pairing, tunnel or fallback to another machine.
+- M9 is on hold. Use T3 Code exclusively for all provider access and AI turns. Keep deterministic local checks available offline. Preserve adapter ports without adding direct fallback. Linked targets always require T3 Code. Never add an Axiom remote runner, remote shell transport, host discovery, pairing, tunnel or fallback to another machine.
 - Persist intent before external effects. On uncertain completion, inspect the original session, branch or PR. Avoid blind retries. Bind evidence to the exact candidate revision.
 - Preserve the user's checkout. Never delete an unowned worktree or discard uncommitted changes. A project removal only changes the Axiom catalog.
 - Keep provider material in the OS credential store. Exclude machine-specific paths, personal data and raw conversations from published evidence. A paid API fallback needs explicit approval.

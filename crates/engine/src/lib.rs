@@ -20,6 +20,7 @@ pub mod analytics;
 pub mod catalog;
 pub mod clarification;
 pub mod decisions;
+pub mod defects;
 pub mod delivery;
 pub mod execution;
 pub mod feature;

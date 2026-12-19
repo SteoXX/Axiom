@@ -10,10 +10,13 @@ flowchart TD
     UI -.->|Read only| State
     Engine --> Git["Local Git and GitHub delivery"]
     Engine --> Gate{"Execution target"}
-    Gate -->|Local| Local["Direct adapter or local T3"]
+    Gate -->|Local| Local["Local T3 Code"]
+    Engine --> Checks["Offline deterministic checks"]
     Gate -->|Linked| T3["Connected T3 Code"]
     T3 --> Host["T3-managed environment"]
 ```
+
+[ADR 023](adr/023-functional.md) puts M9 on hold. Local and linked AI execution require T3 Code. A missing route blocks only dependent actions.
 
 ## Workspace
 

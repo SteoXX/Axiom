@@ -3,6 +3,7 @@ mod analytics;
 mod candidate;
 pub mod catalog;
 mod coordination;
+mod defects;
 mod delivery;
 pub use delivery::Github;
 mod git;
@@ -104,7 +105,7 @@ pub struct SqliteJournal {
     start_profile: StartProfile,
 }
 
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 impl SqliteJournal {
     /// Read the live worker eligibility and the shared ceiling immediately
@@ -287,6 +288,12 @@ impl SqliteJournal {
         }
         if version < 21 {
             sqlx::raw_sql(include_str!("../migrations/0021_active_time.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 22 {
+            sqlx::raw_sql(include_str!("../migrations/0022_defects.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
