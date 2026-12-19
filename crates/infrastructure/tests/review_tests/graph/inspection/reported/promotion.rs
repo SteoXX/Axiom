@@ -110,6 +110,7 @@ fn request(probe: &Probe, operations: &[OperationId], automatic: bool) -> Promot
         operations: operations.to_vec(),
         write: FILE.into(),
         automatic,
+        impact: axiom_engine::defects::Impact::Routine,
     }
 }
 
@@ -271,6 +272,15 @@ async fn promotion_recovers_one_worker_for_two_defects_and_reviews_the_exact_com
     assert!(reviewed.clear());
     let c = reviewed.candidate();
     let repo = probe.repository.id;
+    use axiom_engine::defects::RepairState;
+    assert_eq!(
+        db.repair_state(run, after.operation).await.unwrap(),
+        RepairState::Historical
+    );
+    assert_eq!(
+        db.repair_state(run, selection.operations[0]).await.unwrap(),
+        RepairState::Verified(c.vector[&repo].clone())
+    );
     assert_eq!(c.vector[&repo].as_str(), candidate(&original));
     assert_eq!(c.changes[&repo].base, first.base);
     assert_eq!(c.changes[&repo].owners.keys().collect::<Vec<_>>(), [FILE]);
@@ -289,6 +299,22 @@ async fn promotion_respects_policy_scope_and_manual_selection() {
     let threshold = scan(&db, dir.path(), &probe, 0).await;
     let premium = scan(&db, dir.path(), &probe, 1).await;
     let mut selection = request(&probe, &[threshold.operation], true);
+    use axiom_engine::defects::Impact;
+    for impact in [
+        Impact::Uncertain,
+        Impact::SharedContract,
+        Impact::ConsequentialData,
+        Impact::Both,
+    ] {
+        assert!(
+            db.promote(&Promotion {
+                impact,
+                ..selection.clone()
+            })
+            .await
+            .is_err()
+        );
+    }
     for write in [".", "../outside", "checks.py"] {
         let bad = Promotion {
             write: write.into(),
@@ -425,4 +451,30 @@ async fn promotion_rejects_an_automatic_worker_that_also_edits_the_check() {
         CHECKS
     );
     assert!(db.delivery_candidates(g.input.run).await.is_err());
+}
+
+#[tokio::test]
+async fn promotion_loses_consent_when_queued_settings_change_even_temporarily() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, probe) = shipping(dir.path()).await;
+    let threshold = scan(&db, dir.path(), &probe, 0).await;
+    let selection = request(&probe, &[threshold.operation], true);
+    let g = db.promote(&selection).await.unwrap();
+    let run = g.input.run;
+    let original = db.review_limits(run).await.unwrap();
+    db.enqueue_local(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let mut revision = db.settings(probe.project).await.unwrap().revision;
+    let mut off = Overrides::default();
+    off.limits.insert(Limit::RepairCycles, 0);
+    for overrides in [off, Overrides::default()] {
+        revision = db
+            .save_settings(probe.project, revision, Layer::Project, overrides)
+            .await
+            .unwrap()
+            .revision;
+        assert_ne!(db.review_limits(run).await.unwrap(), original);
+        assert!(db.reserve(&provider()).await.unwrap().is_none());
+    }
 }

@@ -59,7 +59,8 @@
 .repair-options small { display:block; line-height:1.55; }
 .repair-options p { max-width:80ch; font-size:.9rem; }
 .repair-path { display:grid; gap:.45rem; max-width:38rem; font-size:.9rem; }
-.repair-path input { padding:.65rem; background:#101113; color:inherit; border:1px solid var(--line); border-radius:.4rem; }
+.repair-path + .repair-path { margin-top:.85rem; }
+.repair-path input, .repair-path select { padding:.65rem; background:#101113; color:inherit; border:1px solid var(--line); border-radius:.4rem; }
 .repair-auto, .repair-progress { display:flex; align-items:center; gap:.65rem; font-size:.9rem; }
 .repair-auto { cursor:pointer; }
 .repair-auto input { margin:0; accent-color:var(--accent); }

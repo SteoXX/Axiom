@@ -93,14 +93,11 @@ impl Observation {
             Source::Reported { .. } => self.probe.classify_report(&self.receipts),
             Source::Journey => crate::journeys::classify(&self.probe, &self.receipts),
         };
-        if self.outcome != Outcome::Confirmed
-            || self.pending.is_some()
-            || self.repair.is_some()
-            || self.defect.is_none()
+        if !self.selectable()
             || self.receipts.len() != 2
             || !report.valid()
             || verified != (Outcome::Confirmed, Some(report.clone()))
-            || (automatic && report.severity < crate::inspection::Severity::Medium)
+            || (automatic && !self.automatic_severity())
         {
             return Err(DefectError::Denied);
         }
@@ -115,6 +112,7 @@ impl Generation {
         write: String,
         settings: EffectiveSettings,
         automatic: bool,
+        impact: crate::defects::Impact,
     ) -> Result<Self, DefectError> {
         use crate::settings::Limit;
         let observation = observations.first().ok_or(DefectError::Invalid)?;
@@ -207,6 +205,16 @@ impl Generation {
             read: vec![".".into()],
             write: vec![write],
         };
+        use crate::defects::Impact as Declaration;
+        let impacts = match impact {
+            Declaration::Routine => BTreeSet::new(),
+            Declaration::SharedContract => BTreeSet::from([Impact::SharedContract]),
+            Declaration::ConsequentialData => BTreeSet::from([Impact::ConsequentialData]),
+            Declaration::Uncertain if automatic => return Err(DefectError::Denied),
+            Declaration::Uncertain | Declaration::Both => {
+                BTreeSet::from([Impact::SharedContract, Impact::ConsequentialData])
+            }
+        };
         let request = Request {
             request: RequestId::new(),
             run: RunId::new(),
@@ -216,7 +224,7 @@ impl Generation {
                 "Preserve the regression and suite. Change only the cause of the reported behavior."
                     .into(),
             repositories: vec![scope.clone()],
-            impacts: BTreeSet::new(),
+            impacts,
         };
         // Generation retains a planner preference for compatibility. No
         // planner session or usage is recorded for a fixed repair graph.

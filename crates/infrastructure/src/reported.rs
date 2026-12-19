@@ -3,7 +3,7 @@
 use crate::{SqliteJournal, coordination, parallel, planning};
 use axiom_engine::{
     clarification::ProjectId,
-    defects::{Error, Observation, Outcome, Probe, Promotion, Source},
+    defects::{Error, Impact, Observation, Outcome, Probe, Promotion, Source},
     ids::{OperationId, RunId},
     planning::Generation,
 };
@@ -84,7 +84,11 @@ impl SqliteJournal {
         if !matches!(row.probe.source, Source::Reported { .. }) {
             return Err(Error::Denied);
         }
-        Ok(self.create_repair(&[row], write, false).await?.input.run)
+        Ok(self
+            .create_repair(&[row], write, false, Impact::Routine)
+            .await?
+            .input
+            .run)
     }
 
     pub async fn promote(&self, request: &Promotion) -> Result<Generation, Error> {
@@ -95,8 +99,13 @@ impl SqliteJournal {
         for &operation in &request.operations {
             rows.push(self.observation(request.project, operation).await?);
         }
-        self.create_repair(&rows, request.write.clone(), request.automatic)
-            .await
+        self.create_repair(
+            &rows,
+            request.write.clone(),
+            request.automatic,
+            request.impact,
+        )
+        .await
     }
 
     async fn create_repair(
@@ -104,6 +113,7 @@ impl SqliteJournal {
         rows: &[Observation],
         write: String,
         automatic: bool,
+        impact: Impact,
     ) -> Result<Generation, Error> {
         let row = rows.first().ok_or(Error::Invalid)?;
         let catalog = self.catalog().await.map_err(storage)?;
@@ -123,7 +133,7 @@ impl SqliteJournal {
             .map_err(storage)?
             .effective()
             .map_err(storage)?;
-        let plan = Generation::repair_plan(project, rows, write, settings, automatic)?;
+        let plan = Generation::repair_plan(project, rows, write, settings, automatic, impact)?;
         let run = plan.input.run;
         let mut tx = self
             .pool
@@ -153,7 +163,8 @@ impl SqliteJournal {
                      WHERE newer.project_id=p.project_id AND newer.repository_id=p.repository_id
                        AND newer.rowid>p.rowid AND (result.defect_id=r.defect_id OR
                         (newer.base=p.base AND json_extract(newer.probe,'$.command')=json_extract(p.probe,'$.command')
-                         AND json_extract(newer.probe,'$.source')='Journey')))
+                         AND (json_extract(newer.probe,'$.source')='Journey'
+                              OR json_extract(newer.probe,'$.source.Reported.report.scenario')=json_extract(r.report,'$.scenario') COLLATE NOCASE))))
                  ON CONFLICT(defect_id) DO NOTHING")
                 .bind(run.to_string()).bind(row.operation.to_string()).bind(defect.to_string())
                 .execute(&mut *tx).await.map_err(storage)?;
@@ -172,6 +183,7 @@ impl SqliteJournal {
     pub async fn repair_state(
         &self,
         run: RunId,
+        operation: OperationId,
     ) -> Result<axiom_engine::defects::RepairState, Error> {
         use axiom_engine::{
             defects::RepairState as State,
@@ -179,19 +191,27 @@ impl SqliteJournal {
             planning::review::Disposition,
             scheduler::{Schedule, State as RunState},
         };
-        let row: (String, Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT p.state, s.state, r.state FROM planning p
+        let row: (String, Option<String>, Option<String>,bool,Option<String>) = sqlx::query_as(
+            "SELECT p.state, s.state, r.state, l.operation=?1,
+              (SELECT n.target FROM visible_recovery_notices n WHERE n.terminal=0
+               AND (json_extract(n.target,'$.Worker[0]')=?2 OR json_extract(n.target,'$.Review[0]')=?2) LIMIT 1)
+              FROM planning p JOIN functional_repairs l ON l.run_id=p.run_id
+              JOIN functional_results f ON f.defect_id=l.defect_id AND f.operation=?1
               LEFT JOIN current_schedules s ON s.run_id=p.run_id
               LEFT JOIN current_reviews r ON r.run_id=s.run_id AND r.schedule_sequence=s.sequence
-              WHERE p.run_id=? AND EXISTS (SELECT 1 FROM functional_repairs WHERE run_id=p.run_id)
-              ORDER BY p.sequence DESC LIMIT 1",
-        )
-        .bind(run.to_string())
-        .fetch_one(&self.pool)
-        .await
-        .map_err(storage)?;
+              WHERE p.run_id=?2 ORDER BY p.sequence DESC LIMIT 1")
+            .bind(operation.to_string()).bind(run.to_string()).fetch_one(&self.pool).await.map_err(storage)?;
         tokio::task::spawn_blocking(move || {
-            let (plan, schedule, review) = row;
+            let (plan, schedule, review, current, notice) = row;
+            use crate::recovery::Target;
+            if let Some(target) = notice {
+                match serde_json::from_str(&target).map_err(storage)? {
+                    Target::Worker(_, op) | Target::Review(_, op) => {
+                        return Ok(State::Reconcile(op));
+                    }
+                    _ => return Err(Error::Storage),
+                }
+            }
             let Some(schedule) = schedule else {
                 let g: Generation = serde_json::from_str(&plan).map_err(storage)?;
                 return Ok(
@@ -210,7 +230,18 @@ impl SqliteJournal {
             }
             Ok(match s.status() {
                 Status::Failed => State::NeedsAction,
-                Status::Active => State::Running,
+                Status::Active => s
+                    .tasks
+                    .iter()
+                    .find_map(|task| match &task.state {
+                        axiom_engine::scheduler::TaskState::Active(lease)
+                            if lease.unknown || lease.cancel_requested =>
+                        {
+                            Some(State::Reconcile(lease.operation))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(State::Running),
                 Status::Waiting => State::Queued,
                 Status::Finished => {
                     let Some(review) = review else {
@@ -222,8 +253,12 @@ impl SqliteJournal {
                     if candidate.run != run || candidate.sequence != s.sequence {
                         return Err(Error::Storage);
                     }
-                    if r.pending() {
+                    if r.stage == crate::inspection::Stage::Launching {
+                        State::Reconcile(r.job.id)
+                    } else if r.pending() {
                         State::Reviewing
+                    } else if !current {
+                        State::Historical
                     } else if r.clear()
                         && candidate.vector.len() == 1
                         && candidate

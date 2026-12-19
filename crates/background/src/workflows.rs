@@ -442,11 +442,26 @@ async fn promote(
         if ctx.stopping() || ctx.paused().await {
             return Err(Error::Denied);
         }
+        let limits = ctx
+            .db
+            .review_limits(run)
+            .await
+            .map_err(|_| Error::Storage)?;
+        if !limits.permits_automatic_repair(
+            generation
+                .workspace
+                .as_ref()
+                .ok_or(Error::Denied)?
+                .settings
+                .revision,
+        ) {
+            return Err(Error::Denied);
+        }
         ctx.db
             .enqueue_local(request, &generation, Default::default(), false)
             .await
             .map_err(|_| Error::Stale)?;
-        review::follow_repair(ctx, run)
+        review::follow_repair(ctx, run, limits)
             .await
             .map_err(|_| Error::Uncertain)?;
     }

@@ -2,9 +2,8 @@
 //! revalidates the evidence, policy and current registration before creating a run.
 use super::*;
 use axiom_engine::{
-    defects::{Promotion, RepairState},
+    defects::{Impact, Promotion, RepairState},
     ids::OperationId,
-    inspection::Severity,
 };
 
 fn prompt(l: Language, problem: Error) -> &'static str {
@@ -30,17 +29,10 @@ pub(super) fn Choose(
     let mut selected = use_signal(BTreeSet::<OperationId>::new);
     let mut scope = use_signal(String::new);
     let mut automatic = use_signal(|| false);
+    let mut impact = use_signal(|| Impact::Uncertain);
     let mut busy = use_signal(|| false);
     let mut problem = use_signal(|| None);
-    let visible: Vec<_> = choices
-        .iter()
-        .filter(|row| {
-            row.defect.is_some()
-                && row.repair.is_none()
-                && row.outcome == Outcome::Confirmed
-                && row.pending.is_none()
-        })
-        .collect();
+    let visible: Vec<_> = choices.iter().filter(|row| row.selectable()).collect();
     let picked: Vec<_> = visible
         .iter()
         .copied()
@@ -53,18 +45,13 @@ pub(super) fn Choose(
             head.probe.repository == row.probe.repository && head.base == row.base
         })
     };
-    let eligible = |row: &Observation| {
-        row.report
-            .as_ref()
-            .is_some_and(|r| r.severity >= Severity::Medium)
-    };
     let ids = picked.iter().map(|r| r.operation).collect::<Vec<_>>();
     let safe = n > 0
         && n <= Promotion::MAX
         && n == selected.read().len()
         && picked
             .iter()
-            .all(|row| compatible(row) && (!automatic() || eligible(row)))
+            .all(|row| compatible(row) && (!automatic() || row.automatic_severity()))
         && !matches!(scope.read().trim(), "" | ".");
     let start = move |_| {
         if *busy.peek() || !safe {
@@ -76,6 +63,7 @@ pub(super) fn Choose(
             operations: ids.clone(),
             write: scope.read().trim().to_owned(),
             automatic: auto,
+            impact: impact(),
         };
         problem.set(None);
         busy.set(true);
@@ -92,6 +80,7 @@ pub(super) fn Choose(
                 Ok(run) => {
                     selected.write().clear();
                     automatic.set(false);
+                    impact.set(Impact::Uncertain);
                     scope.set(String::new());
                     if !auto {
                         open.call(run);
@@ -121,7 +110,7 @@ pub(super) fn Choose(
                                             let id=row.operation;
                                             move |evt:FormEvent| {
                                                 if evt.checked(){selected.write().insert(id);}else{selected.write().remove(&id);}
-                                                automatic.set(false);
+                                                automatic.set(false);impact.set(Impact::Uncertain);
                                                 problem.set(None);
                                             }
                                         }
@@ -135,12 +124,33 @@ pub(super) fn Choose(
                         label {class:"repair-path",
                             {tr("Writable file or folder", "File o cartella in scrittura")} " · {repository_name(&head.probe.repository.registration.target)}"
                             input {id:"repair-prefix", placeholder:"src/checkout.rs",value:"{scope}",disabled:busy(),
-                                oninput:move |event|{scope.set(event.value());automatic.set(false);problem.set(None);}}
+                                oninput:move |event|{scope.set(event.value());automatic.set(false);impact.set(Impact::Uncertain);problem.set(None);}}
                         }
-                        p {{tr("One worker can read the entire repository and write only within this path. All registered checks and an independent review are required. No publishing or merging.", "Un worker può leggere tutto il repository e scrivere solo in questo percorso. Sono richiesti tutti i test registrati e una revisione indipendente. Nessuna pubblicazione o integrazione sul ramo principale.")}}
-                        if picked.iter().all(|r|eligible(r)) {
+                        label {class:"repair-path",
+                            {tr("Impact of the change","Impatto della modifica")}
+                            select {id:"repair-impact",disabled:busy(),value:"{impact():?}",onchange:move |event|{
+                                automatic.set(false);
+                                problem.set(None);
+                                impact.set(match event.value().as_str(){
+                                    "Routine"=>Impact::Routine, "SharedContract"=>Impact::SharedContract,
+                                    "ConsequentialData"=>Impact::ConsequentialData, "Both"=>Impact::Both,_=>Impact::Uncertain
+                                });
+                            },
+                                for (value,label) in [
+                                    (Impact::Uncertain,tr("Unknown · require approval","Incerto · richiedi approvazione")),
+                                    (Impact::Routine,tr("Local change only","Solo modifica locale")),
+                                    (Impact::SharedContract,tr("Shared contract","Contratto condiviso")),
+                                    (Impact::ConsequentialData,tr("Consequential data changes","Modifiche rilevanti ai dati")),
+                                    (Impact::Both,tr("Shared contract and data changes","Contratto condiviso e modifiche ai dati"))
+                                ] {
+                                    option {value:"{value:?}",selected:value==impact(),"{label}"}
+                                }
+                            }
+                        }
+                        p {{tr("T3 may have full access to the checkout. Axiom rejects changes outside this path and requires all registered checks and an independent review. This action never publishes or merges.", "T3 può avere accesso completo alla copia di lavoro. Axiom rifiuta modifiche esterne al percorso e richiede tutti i test registrati e una revisione indipendente. Questa azione non pubblica né integra le modifiche.")}}
+                        if picked.iter().all(|r|r.automatic_severity()) {
                             label {class:"repair-auto",
-                                input {r#type:"checkbox",checked:automatic(),disabled:busy(),onchange:move |event|{automatic.set(event.checked());problem.set(None);}}
+                                input {r#type:"checkbox",checked:automatic(),disabled:busy()||impact()==Impact::Uncertain,onchange:move |event|{automatic.set(event.checked());problem.set(None);}}
                                 {tr("Authorize automatic repair and independent review via T3 Code, subject to project policy.", "Autorizza correzione automatica e revisione indipendente tramite T3 Code secondo le regole del progetto.")}
                             }
                         } else {
@@ -161,6 +171,7 @@ pub(super) fn Choose(
 #[component]
 pub(super) fn Progress(
     run: RunId,
+    operation: OperationId,
     language: Language,
     open: EventHandler<RunId>,
     track: EventHandler<RunId>,
@@ -172,13 +183,21 @@ pub(super) fn Progress(
             journal()
                 .await
                 .map_err(|_| Error::Storage)?
-                .repair_state(run)
+                .repair_state(run, operation)
                 .await
         }
     });
     let result = source.read();
     let stage = result.as_ref().and_then(|r| r.as_ref().ok());
     let label = match stage {
+        Some(RepairState::Historical) => l.translated(
+            "New observation · Previous repair is historical",
+            "Nuova osservazione · Correzione precedente in cronologia",
+        ),
+        Some(RepairState::Reconcile(_)) => l.translated(
+            "Check original operation in Runs or Inbox",
+            "Controlla l’operazione originale in Esecuzioni o Posta in arrivo",
+        ),
         Some(RepairState::Approval) => l.translated(
             "Selected · Awaiting approval",
             "Selezionato · In attesa di approvazione",
@@ -202,6 +221,7 @@ pub(super) fn Progress(
     rsx! {
         div {class:"repair-progress","data-verified":matches!(stage,Some(RepairState::Verified(_))).to_string(),
             strong {"{label}"}
+            if let Some(RepairState::Reconcile(op))=stage {code {title:"{op}", "{op}"}}
             if let Some(RepairState::Verified(sha))=stage {code {title:"{sha}", "{&sha.as_str()[..12]}"}}
             button {class:"text-link",onclick:move |_|if approval {open.call(run)}else{track.call(run)},
                 {if approval {l.translated("Open plan","Apri piano")}else{l.translated("Open run","Apri esecuzione")}} " →"

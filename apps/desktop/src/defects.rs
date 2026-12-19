@@ -233,7 +233,7 @@ pub(crate) fn Defects(
                                 records::Record {key:"{row.operation}",row:row.clone(), count:*count, language, open,
                                     changed:move |_|source.restart()}
                                 if let Some(run)=row.repair {
-                                    repairs::Progress {key:"{run}-{row.operation}",run,language,open,track}
+                                    repairs::Progress {key:"{run}-{row.operation}",run,operation:row.operation,language,open,track}
                                 }
                             }
                         }

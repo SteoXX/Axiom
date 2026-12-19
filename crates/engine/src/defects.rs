@@ -150,6 +150,32 @@ pub struct Observation {
     pub repair: Option<RunId>,
 }
 
+impl Observation {
+    pub fn selectable(&self) -> bool {
+        self.outcome == Outcome::Confirmed
+            && self.defect.is_some()
+            && self.pending.is_none()
+            && self.repair.is_none()
+    }
+
+    pub fn automatic_severity(&self) -> bool {
+        self.report
+            .as_ref()
+            .is_some_and(|r| r.severity >= Severity::Medium)
+    }
+}
+
+/// A required declaration, even for an apparently small change. Uncertainty
+/// requires manual approval. Never infer low impact from a narrow path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Impact {
+    Routine,
+    SharedContract,
+    ConsequentialData,
+    Both,
+    Uncertain,
+}
+
 /// Explicit consent for one selection on one repository and base. A caller
 /// can choose observation IDs but cannot supply a diagnosis or a task graph.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -159,6 +185,7 @@ pub struct Promotion {
     pub operations: Vec<OperationId>,
     pub write: String,
     pub automatic: bool,
+    pub impact: Impact,
 }
 
 impl Promotion {
@@ -213,6 +240,8 @@ mod tests {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RepairState {
     Approval,
+    Historical,
+    Reconcile(OperationId),
     Queued,
     Running,
     Reviewing,

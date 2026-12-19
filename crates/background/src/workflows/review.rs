@@ -58,6 +58,11 @@ fn batch_finished(prior: i64, sequence: i64, status: Status, working: bool) -> R
     Ok(false)
 }
 
+enum Batch {
+    Initial,
+    Derived,
+}
+
 // The normal scheduler owns starts and inspections, including other projects.
 // Follow only this run. Pausing, a lost result or timing out ends the loop.
 async fn finish_batch(
@@ -65,7 +70,7 @@ async fn finish_batch(
     ctx: &Context,
     run: RunId,
     prior: i64,
-    derived: bool,
+    batch: Batch,
 ) -> Result<i64, Error> {
     ctx.wake_workers();
     for _ in 0..150 {
@@ -74,7 +79,9 @@ async fn finish_batch(
         admission(ctx).await?;
         let working = ctx.working();
         let current = schedule(db, run).await?;
-        if (derived && current.derived.is_empty()) || current.state != State::Running {
+        if (matches!(batch, Batch::Derived) && current.derived.is_empty())
+            || current.state != State::Running
+        {
             return Err(Error::Stale);
         }
         if batch_finished(prior, current.sequence, current.status(), working)? {
@@ -104,7 +111,7 @@ impl Request {
             return Ok(false);
         }
         self.revision = Some(batch.revision);
-        self.sequence = finish_batch(&ctx.db, ctx, self.run, self.sequence, true).await?;
+        self.sequence = finish_batch(&ctx.db, ctx, self.run, self.sequence, Batch::Derived).await?;
         Ok(true)
     }
 }
@@ -146,7 +153,7 @@ pub(super) async fn run(ctx: &Context, mut request: Request, action: Action) -> 
             )
             .await?
         {
-            finish_batch(db, ctx, run, request.sequence, true).await?;
+            finish_batch(db, ctx, run, request.sequence, Batch::Derived).await?;
         }
         return Ok(());
     }
@@ -185,7 +192,7 @@ pub(super) async fn run(ctx: &Context, mut request: Request, action: Action) -> 
                 return Err(Error::InvalidCandidate);
             }
             checks_queued = true;
-            request.sequence = finish_batch(db, ctx, run, request.sequence, true).await?;
+            request.sequence = finish_batch(db, ctx, run, request.sequence, Batch::Derived).await?;
         };
         let operation = review.job.id;
         for _ in 0..90 {
@@ -244,9 +251,15 @@ fn active_review_excludes_only_its_own_run_until_the_owner_exits() {
 
 /// This grant covers the initial writer, integrated checks and one independent
 /// review only. Further fixes and delivery retain their existing consent gates.
-pub(super) async fn follow_repair(ctx: &Context, run_id: RunId) -> Result<(), Error> {
-    let sequence = finish_batch(&ctx.db, ctx, run_id, 0, false).await?;
-    let limits = ctx.db.review_limits(run_id).await?;
+pub(super) async fn follow_repair(
+    ctx: &Context,
+    run_id: RunId,
+    limits: Limits,
+) -> Result<(), Error> {
+    let sequence = finish_batch(&ctx.db, ctx, run_id, 0, Batch::Initial).await?;
+    if ctx.db.review_limits(run_id).await? != limits {
+        return Err(Error::Stale);
+    }
     run(
         ctx,
         Request {
