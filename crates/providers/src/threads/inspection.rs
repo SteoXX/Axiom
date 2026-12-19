@@ -27,11 +27,7 @@ fn selected(job: &Job) -> Result<Profile, Error> {
 
 fn prompt(job: &Job) -> Result<String, Error> {
     selected(job)?;
-    let text = job.prompt().map_err(|_| Error::InvalidInput)?;
-    if text.len() > cli::MAX_REVIEW_INPUT {
-        return Err(Error::InvalidInput);
-    }
-    Ok(text)
+    job.prompt().map_err(|_| Error::InvalidInput)
 }
 
 impl LocalCli {
@@ -145,7 +141,7 @@ impl ReviewThreads for LocalCli {
             .start_turn_tracked(
                 job.project,
                 &title,
-                cli::Input::Review(&text),
+                cli::Input::Inspection(&text),
                 model,
                 &format!("reasoningEffort={effort}"),
                 job.agent

@@ -1,6 +1,6 @@
 # 024 · Review product intent before granting repository access
 
-**Proposed** · Extends [009](009-planning.md), [012](012-plan-review.md), [014](014-integration.md), [016](016-inspection.md), [018](018-background.md), [019](019-interruption-recovery.md) and [023](023-functional.md). Supersedes no earlier decision.
+**Proposed** · Extends [009](009-planning.md), [012](012-plan-review.md), [014](014-integration.md), [016](016-inspection.md), [018](018-background.md), [019](019-interruption-recovery.md) and [023](023-functional.md). Amends the [inspection limit](016-inspection.md) for new products.
 
 ## Context
 
@@ -13,6 +13,10 @@ Use one [versioned product](../../crates/engine/src/product.rs) per catalog proj
 Product planning extends the original one-turn protocol. One explicit request reserves a run before registering an empty planning directory if necessary. The existing planning journal records the actual launch, frozen profiles, routing, provider selection, shared capacity and original thread. A suggestion carries no repository grant. Only a valid terminal reply can produce a decision or proposal. Check the original run after an interruption. A missing launch row means no planner dispatch was possible. An unconfirmed registration can leave an unused T3 project. Never resend a turn to discover its result.
 
 An approved roadmap identifies stable increments with requirement fields, earlier prerequisites, observable criteria, write prefixes and exact foreground commands. Changing a field invalidates its consumers and their transitive dependents. Technical changes to the common stack or architecture affect all increments. Local visual alternatives contain structured layout and color data. Store a bounded, decoded raster reference privately. Pass the approved, versioned design description to both implementation and review.
+
+A batch of disjoint ready writers within one milestone compiles into the existing scoped task graph. Commit the product link, planning generation, pinned base and schedule together. Freeze the project policy and check the current grant again before advancing. Preserve all prior checks on the integrated revision. A new-product inspection can carry up to 32 KiB of UTF-8 input because a small standalone application replacement includes both the old and new files, plus design, checks and review instructions. Reject larger packets before launch. Never truncate a diff. The 16 KiB bound for other reviews and desktop planning is unchanged.
+
+Record the exact reviewed candidate and schedule before a local fast-forward. Recover only against the original owner receipt, clean main and expected commit. A completed move can be acknowledged without another launch. The unchanged old base requires a new grant and candidate verification. Reserve a private destination before exporting the exact Git tree to ZIP. Reinspect existing bytes before recording completion. Never overwrite another output.
 
 ## Consequences
 
