@@ -1,5 +1,6 @@
 //! Versioned product decisions, independent of any repository. Only an explicit
 //! approval authorizes the current roadmap. It never grants a worker launch.
+mod design;
 mod roadmap;
 use crate::{
     clarification::ProjectId,
@@ -7,6 +8,7 @@ use crate::{
     ids::RunId,
     planning::{Model, valid_input},
 };
+pub use design::*;
 pub use roadmap::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -41,6 +43,14 @@ pub enum Action {
     Answer(Vec<String>),
     Generate(Model),
     Inspect,
+    Explore {
+        style: String,
+        image: Option<Vec<u8>>,
+    },
+    Annotate(usize, String),
+    RejectConcept(usize, String),
+    Vary(usize),
+    Choose(usize),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -84,6 +94,7 @@ pub struct Product {
     pub answers: Vec<(String, String)>,
     pub approved: BTreeSet<String>,
     pub rejection: String,
+    pub design: Option<Design>,
 }
 
 impl Product {
@@ -99,6 +110,7 @@ impl Product {
             answers: Vec::new(),
             approved: BTreeSet::new(),
             rejection: String::new(),
+            design: None,
         }
     }
 
@@ -124,6 +136,9 @@ impl Product {
                     return Err(Error::Stale);
                 }
                 next.invalidate(self.impact(&brief));
+                if brief.visual != self.brief.visual {
+                    next.design = None;
+                }
                 next.brief = brief;
                 // Older unanswered questions remain inspectable on their original snapshot.
                 next.questions.clear();
@@ -154,12 +169,20 @@ impl Product {
                 self.brief.validate()?;
                 let proposal = self.proposal.as_ref().ok_or(Error::Invalid)?;
                 proposal.validate()?;
-                if !proposal.open.trim().is_empty() || !self.uncovered().is_empty() {
+                if !proposal.open.trim().is_empty()
+                    || !self.uncovered().is_empty()
+                    || (self.brief.visual && self.reference().is_none())
+                {
                     return Err(Error::Denied);
                 }
                 next.approved = proposal.increments.iter().map(|i| i.id.clone()).collect();
                 next.status = Status::Approved;
             }
+            Action::Explore { .. }
+            | Action::Annotate(..)
+            | Action::RejectConcept(..)
+            | Action::Vary(_)
+            | Action::Choose(_) => next.design_action(action)?,
             _ => return Err(Error::Denied),
         }
         Ok(next)
@@ -203,7 +226,12 @@ impl Product {
 
     fn propose(&mut self, proposal: Proposal) {
         if let Some(old) = &self.proposal {
-            self.invalidate(old.changes(&proposal));
+            let mut changed = old.changes(&proposal);
+            if self.design.is_some() && self.concepts(old) != self.concepts(&proposal) {
+                changed.extend(old.affected(|i| i.fields.contains(&Field::Style)));
+                self.design = None;
+            }
+            self.invalidate(changed);
         }
         self.proposal = Some(proposal);
         self.rejection.clear();
@@ -211,6 +239,13 @@ impl Product {
     }
 
     fn invalidate(&mut self, affected: BTreeSet<String>) {
+        if self.proposal.as_ref().is_some_and(|p| {
+            p.increments
+                .iter()
+                .any(|i| affected.contains(&i.id) && i.fields.contains(&Field::Style))
+        }) {
+            self.design = None;
+        }
         self.approved.retain(|id| !affected.contains(id));
     }
 
@@ -226,13 +261,17 @@ impl Product {
     }
 
     pub fn impact(&self, brief: &Brief) -> BTreeSet<String> {
+        let layout_changed = brief.visual != self.brief.visual
+            || (self.brief.visual
+                && [Field::Idea, Field::Journey, Field::Features]
+                    .iter()
+                    .any(|&f| brief.get(f) != self.brief.get(f)));
         self.proposal
             .as_ref()
             .map(|p| {
                 p.affected(|i| {
                     i.fields.iter().any(|&f| {
-                        brief.get(f) != self.brief.get(f)
-                            || (f == Field::Style && brief.visual != self.brief.visual)
+                        brief.get(f) != self.brief.get(f) || (f == Field::Style && layout_changed)
                     })
                 })
             })

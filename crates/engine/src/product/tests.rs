@@ -170,3 +170,99 @@ fn product_questions_need_a_complete_answer_and_an_explicit_new_turn() {
     assert_eq!(proposed.status, Status::Proposed);
     assert_eq!(proposed.answers, answered.answers);
 }
+
+fn visual() -> Product {
+    let mut p = draft();
+    p.brief.visual = true;
+    let mut proposal = plan();
+    proposal.increments[2].fields.push(Field::Style);
+    p.apply(Action::Edit(proposal)).unwrap()
+}
+
+#[test]
+fn product_local_concepts_preserve_decisions_and_bind_visual_approval_to_inputs() {
+    let explore = Action::Explore {
+        style: "Large type".into(),
+        image: None,
+    };
+    assert_eq!(
+        draft()
+            .apply(Action::Edit(plan()))
+            .unwrap()
+            .apply(explore.clone()),
+        Err(Error::Denied)
+    );
+    let proposed = visual();
+    assert_eq!(proposed.apply(Action::Approve), Err(Error::Denied));
+    let concepts = proposed.apply(explore).unwrap();
+    let options = &concepts.design.as_ref().unwrap().concepts;
+    assert_eq!(options.len(), 3);
+    assert_eq!(options[0].sections[0], "Filter opening hours");
+    assert_ne!(options[0].layout, options[1].layout);
+    let rejected = concepts
+        .apply(Action::Annotate(0, "Move hours first".into()))
+        .unwrap()
+        .apply(Action::RejectConcept(0, "Too dense".into()))
+        .unwrap();
+    assert_eq!(rejected.apply(Action::Choose(0)), Err(Error::Denied));
+    assert_eq!(rejected.apply(Action::Choose(3)), Err(Error::Stale));
+    let selected = rejected
+        .apply(Action::Vary(0))
+        .unwrap()
+        .apply(Action::Choose(3))
+        .unwrap();
+    let reference = selected.reference().unwrap();
+    assert!(
+        reference.contains("Focus")
+            && reference.contains("Move hours first")
+            && reference.contains("Large type")
+            && reference.contains(&format!("r{}", selected.sequence))
+    );
+    let approved = selected.apply(Action::Approve).unwrap();
+    let restored: Product =
+        serde_json::from_slice(&serde_json::to_vec(&approved).unwrap()).unwrap();
+    assert_eq!(restored.reference(), Some(reference));
+    let revised = restored.apply(Action::Choose(1)).unwrap();
+    assert_eq!(revised.approved, ["filter".into(), "list".into()].into());
+    assert_eq!(revised.status, Status::Proposed);
+    let mut changed = restored.brief.clone();
+    changed.fields.insert(Field::Style, "High contrast".into());
+    let saved = restored.apply(Action::Save(changed)).unwrap();
+    assert!(saved.reference().is_none());
+    assert_eq!(saved.approved, revised.approved);
+}
+
+#[test]
+fn product_reencodes_only_bounded_png_and_jpeg_as_private_previews() {
+    use image::{ImageFormat, RgbImage};
+    let encode = |width, format| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        RgbImage::new(width, 1)
+            .write_to(&mut bytes, format)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let explore = |image| {
+        visual().apply(Action::Explore {
+            style: String::new(),
+            image: Some(image),
+        })
+    };
+    for bytes in [
+        vec![0; 1024 * 1024 + 1],
+        b"<svg/>".to_vec(),
+        b"\x89PNG\r\n\x1a\n".to_vec(),
+        encode(4097, ImageFormat::Png),
+    ] {
+        assert_eq!(explore(bytes), Err(Error::Invalid));
+    }
+    for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+        let p = explore(encode(500, format))
+            .unwrap()
+            .apply(Action::Choose(1))
+            .unwrap();
+        let uri = p.design.as_ref().unwrap().image.as_ref().unwrap();
+        assert!(uri.starts_with("data:image/png;base64,"));
+        assert!(!p.reference().unwrap().contains("base64"));
+    }
+}
