@@ -28,6 +28,7 @@ pub mod history;
 pub mod ids;
 pub mod implementation;
 pub mod inspection;
+pub mod journeys;
 pub mod linked;
 pub mod parallel;
 pub mod planning;

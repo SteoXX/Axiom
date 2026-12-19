@@ -26,6 +26,10 @@ fn item(view: WorkspaceView) -> (&'static str, &'static str) {
             "M6 3v12 M18 9a9 9 0 0 1-9 9 M6 21a3 3 0 1 1 0-6 3 3 0 0 1 0 6 M18 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6",
         ),
         Runs => ("runs", "M3 12h4l3-7 4 14 3-7h4"),
+        Defects => (
+            "defects",
+            "M6 9h12v6a6 6 0 0 1-12 0z M9 9V7a3 3 0 0 1 6 0v2 M12 14v7 M3 6l3 3 M18 9l3-3 M2 13h4 M18 13h4 M3 20l3-3 M18 17l3 3",
+        ),
         Analytics => ("analytics", "M3 3v18h18 M7 16v-5 M12 16V5 M17 16V8"),
         History => ("history", "M3 5v5h5 M3 10a9 9 0 1 1 1 7 M12 7v5l4 2"),
         Inbox => ("inbox", "M3 14l3-10h12l3 10v5H3z M3 14h5l2 3h4l2-3h5"),
@@ -108,7 +112,7 @@ pub(crate) fn Frame(
         (copy.workspace, &[Overview, Projects, Request]),
         (
             copy.delivery,
-            &[Runs, Pipeline, Inbox, Changes, History, Analytics],
+            &[Runs, Pipeline, Inbox, Changes, Defects, History, Analytics],
         ),
         (copy.tools, &[Clarification, Implementation, Linked]),
         ("", &[Agents, Settings]),
@@ -116,7 +120,7 @@ pub(crate) fn Frame(
     let disabled = |view| {
         let needs_project = matches!(
             view,
-            Agents | Request | Runs | Pipeline | Changes | History | Analytics
+            Agents | Request | Runs | Pipeline | Changes | Defects | History | Analytics
         );
         locked
             || (needs_project && active.is_none())

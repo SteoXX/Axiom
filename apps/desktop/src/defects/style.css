@@ -1,0 +1,49 @@
+.defects .workspace-title { margin-bottom: 1.65rem; }
+.defects .text-link { margin: 0; }
+.journeys, .defect-record {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: .75rem;
+  padding: clamp(1rem, 2vw, 1.5rem);
+}
+.defects h2 { margin: 0; }
+.journeys p { max-width: 77ch; }
+.journey-repo, .journey-checks legend, .defect-evidence dt {
+  color: var(--muted);
+  font: 500 .85rem/1.5 system-ui, sans-serif;
+}
+.journey-repo { display: grid; gap: .45rem; margin-top: 1rem; }
+.journey-repo select {
+  max-width: 100%; min-width: 0; color: #f2f4f7; background: #101113;
+  font: inherit; border: 1px solid #454951; padding: .6rem; border-radius: .45rem;
+}
+.journey-checks { border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
+.journey-checks legend { padding: 0; margin-bottom: .35rem; }
+.journey-checks label { display: flex; align-items: center; gap: .65rem; cursor: pointer; padding: .45rem 0; }
+.journey-checks input { margin: 0; flex: none; accent-color: var(--accent); }
+.journey-checks code { color: #f2f4f7; }
+.defect-log { margin-top: 2rem; }
+.defect-record { margin-top: .75rem; padding-block: 1rem; }
+.defect-record summary { line-height: 1.7; }
+.defect-record summary::marker { color: var(--muted); }
+.defect-record strong { color: #f2f4f7; font-weight: 580; }
+.defect-record summary small { display: block; margin-inline-start: 1rem; }
+.defect-state, .defect-severity { margin-inline-end: .75rem; font-size: .82rem; }
+.defect-state { color: #ffc66d; font-weight: 600; }
+.defect-state[data-state=Confirmed] { color: #ffa89d; }
+.defect-state[data-state=Passed] { color: #69d8b1; }
+.defect-evidence, .defect-previous { margin-top: .9rem; border-top: 1px solid var(--line); }
+.defect-previous { padding: 1rem 0 0 1rem; }
+.defect-evidence dl { grid-template-columns: minmax(7rem, 20%) minmax(0, 1fr); gap: .6rem 1rem; }
+.defect-evidence dd { white-space: pre-wrap; font-size: .9rem; }
+.defect-attempt { margin-top: .6rem; }
+.defect-attempt summary { font-size: .84rem; }
+.defect-attempt pre {
+  padding: .8rem; background: #101113; border-radius: .35rem; font-size: .8rem;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto;
+}
+@media (max-width: 740px) {
+  .defect-evidence dl { grid-template-columns: minmax(0, 1fr); gap: .25rem; }
+  .defect-evidence dd { margin-bottom: .4rem; }
+  .defect-record summary small, .defect-previous { margin-inline: 0; padding-inline: 0; }
+}

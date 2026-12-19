@@ -105,6 +105,20 @@ def seed_inbox(directory):
                                     'run','43000000-0000-4000-8000-000000000040',
                                     'limit','Attempts','maximum',2,'used',2,
                                     'problems',json_array(),'task','step-2'));
+                -- A historical local check with a lost receipt. The project
+                -- now has only a linked registration and must stay read-only.
+                INSERT OR IGNORE INTO functional_probes(operation,project_id,repository_id,base,probe)
+                VALUES ('48000000-0000-4000-8000-000000000001',
+                        '41000000-0000-4000-8000-000000000003',
+                        '49000000-0000-4000-8000-000000000001',
+                        '1234567890123456789012345678901234567890',
+                        json_object('project','41000000-0000-4000-8000-000000000003',
+                                    'repository',json_object('id','49000000-0000-4000-8000-000000000001',
+                                        'registration',json_object('base','main','target',json_object('Local','/fixture'),
+                                            'checks',json_array('cart-check'))),
+                                    'source','Journey','command','cart-check'));
+                INSERT OR IGNORE INTO functional_checks(operation,attempt)
+                VALUES ('48000000-0000-4000-8000-000000000001',1);
             END;
         """)
         db.commit()

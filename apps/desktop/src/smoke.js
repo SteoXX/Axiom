@@ -624,8 +624,25 @@ await until(() => shell.querySelector("#analytics-measured")?.textContent === "4
     shell.querySelector('[data-time-revision="1"]'), () => "Active seconds were not saved");
 (await waitFor("#analytics-export:enabled")).click();
 await waitFor("#analytics-receipt");
-languageButton.click();
-await verifyMetadata(initialLanguage);
+dioxus.send("defects");
+(await waitFor("#defects:enabled")).click();
+await waitFor("#journey-unavailable");
+const historical = await waitFor(".defect-record > summary");
+historical.focus();
+if (document.activeElement !== historical) throw new Error("Observation is not focusable");
+historical.click();
+for (const language of [nextLanguage, initialLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const title = language === "it" ? "Difetti" : "Defects";
+    const missing = language === "it" ? "Nessun risultato registrato" : "No check result recorded";
+    if (shell.querySelector(".defects h1")?.textContent !== title ||
+        !historical.textContent.includes("cart-check") ||
+        !shell.querySelector(".defect-record[open] .notice")?.textContent.includes(missing) ||
+        shell.querySelector("#journey-run") || shell.querySelector(".defect-record button")) {
+        throw new Error("Linked project lost the offline observation or enabled local actions");
+    }
+}
 return `${width}x${height}, Axiom, T3 setup, agent profiles, routing and analytics, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
 
 } catch (error) {

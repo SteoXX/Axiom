@@ -9,6 +9,7 @@ use axiom_engine::{
     catalog::{self, Change, Project},
     clarification::{self, ProjectId},
     decisions::{self, Answer},
+    defects,
     delivery::{Target, publication::Release},
     feature, history,
     ids::{RepositoryId, RequestId, RunId},
@@ -63,6 +64,7 @@ pub enum Command {
     Eligibility,
     PlanningLink(Box<decisions::Context>),
     Catalog(i64, Change),
+    Analyze(ProjectId, Box<catalog::Repository>, Vec<String>),
     Filter(ProjectId, history::Filter, history::Filter),
     Preferences(ProjectId, i64, Scope, Overrides),
     ActiveTime(ProjectId, RunId, analytics::Work),
@@ -124,6 +126,7 @@ pub enum Reply {
     Eligibility(Result<scheduler::Provider, scheduler::Error>),
     PlanningLink(Option<String>),
     Catalog(Result<(), catalog::Error>),
+    Analysis(Result<(), defects::Error>),
     Filter(Result<(), history::Error>),
     Preferences(Box<Result<Settings, history::Error>>),
     ActiveTime(Result<analytics::Work, analytics::Error>),
@@ -158,6 +161,7 @@ impl Command {
                         | Implementation::Publish(..)
                         | Implementation::Reconcile
                 )
+                | Self::Analyze(..)
                 | Self::Plan(_)
                 | Self::Revise(_, Revision::Resume)
                 | Self::Review(
@@ -198,6 +202,9 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
             }
             .await;
             Reply::PlanningLink(link)
+        }
+        Command::Analyze(project, repo, commands) => {
+            Reply::Analysis(analyze(ctx, project, *repo, commands).await)
         }
         Command::Catalog(expected, change) => {
             Reply::Catalog(db.change_catalog(expected, change).await.map(drop))
@@ -355,5 +362,38 @@ async fn recheck(ctx: &Context, expected: &decisions::Context) -> Result<(), dec
         threads: provider().await.map_err(|_| Error::Unavailable)?,
     };
     planner.inspect_decision(expected).await?;
+    Ok(())
+}
+
+async fn analyze(
+    ctx: &Context,
+    project: ProjectId,
+    repository: catalog::Repository,
+    commands: Vec<String>,
+) -> Result<(), defects::Error> {
+    use defects::{Error, Probe, Source};
+    let allowed = &repository.registration.checks;
+    if commands.is_empty()
+        || commands.len() > allowed.len()
+        || !matches!(repository.registration.target, catalog::Target::Local(_))
+        || commands.iter().any(|cmd| !allowed.contains(cmd))
+        || commands.iter().collect::<BTreeSet<_>>().len() != commands.len()
+    {
+        return Err(Error::Denied);
+    }
+    // One user selection. Admission is checked against the live registration
+    // and profile pause again before each attempt, including confirmation.
+    for command in commands {
+        let probe = Probe {
+            project,
+            repository: repository.clone(),
+            command,
+            source: Source::Journey,
+        };
+        ctx.db
+            .probe(&ctx.profile, probe, axiom_engine::journeys::classify)
+            .await?;
+        ctx.changed();
+    }
     Ok(())
 }

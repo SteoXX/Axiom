@@ -41,6 +41,7 @@ impl Language {
     pub(crate) fn view(self, view: WorkspaceView) -> &'static str {
         use WorkspaceView::*;
         match view {
+            Defects => self.translated("Defects", "Difetti"),
             Analytics => self.translated("Analytics", "Analisi"),
             Agents => self.translated("Agents", "Agenti"),
             Overview => self.translated("Overview", "Panoramica"),

@@ -5,6 +5,7 @@ mod agents;
 mod analytics;
 mod canvas;
 mod catalog;
+mod defects;
 mod discovery;
 mod history;
 mod implementation;
