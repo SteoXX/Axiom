@@ -49,11 +49,19 @@ fn read_image(path: &Path) -> Option<Vec<u8>> {
 fn Explore(l: Language, p: Product, editor: Editor, disabled: bool) -> Element {
     let id = p.project;
     let seq = p.sequence;
+    let original = p
+        .design
+        .as_ref()
+        .map(|d| d.style.clone())
+        .unwrap_or_else(|| p.brief.get(Field::Style).into());
     let mut style = use_signal(|| {
-        p.design
+        let draft = editor.draft.peek();
+        draft
+            .style
             .as_ref()
-            .map(|d| d.style.clone())
-            .unwrap_or_else(|| p.brief.get(Field::Style).into())
+            .filter(|_| draft.sequence == Some(seq))
+            .cloned()
+            .unwrap_or_else(|| original.clone())
     });
     let mut image = use_signal(|| None::<Vec<u8>>);
     let mut reading = use_signal(|| false);
@@ -62,7 +70,10 @@ fn Explore(l: Language, p: Product, editor: Editor, disabled: bool) -> Element {
     rsx! {
         div {class:"product-stack",
             label {{l.translated("Style and constraints","Stile e vincoli")}
-                textarea {rows:2,disabled,initial_value:"{style}",oninput:move |e|style.set(e.value())}
+                textarea {rows:2,disabled,value:"{style}",oninput:{let initial=original.clone();move |e:FormEvent|{style.set(e.value());editor.edit(seq,|d|d.style=(initial!=e.value()).then(||e.value()));}}}
+            }
+            if style()!=original {
+                button {disabled,onclick:{let value=original.clone();move |_|{style.set(value.clone());editor.edit(seq,|d|d.style=None);}},"{l.catalog().cancel}"}
             }
             label {{l.translated("Optional reference · PNG or JPEG up to 1 MiB, 4096 × 4096","Riferimento facoltativo · PNG o JPEG fino a 1 MiB, 4096 × 4096")}
                 for key in [picker()] {
@@ -90,7 +101,7 @@ fn Explore(l: Language, p: Product, editor: Editor, disabled: bool) -> Element {
                 button {onclick:move |_|{image.set(None);invalid.set(false);picker+=1;},{l.translated("Remove file","Rimuovi file")}}
             }
             small {{l.translated("Only the resized preview stays in your profile. Describe required details in the notes for implementation and review.","Solo l’anteprima ridimensionata resta nel profilo. Descrivi i dettagli necessari nelle note per sviluppo e revisione.")}}
-            button {class:"primary",id:"explore-design",disabled:disabled||reading()||invalid(),
+            button {class:"primary explore-design",disabled:disabled||reading()||invalid(),
                 onclick:move |_|editor.submit(id,seq,Action::Explore{style:style(),image:image()}),
                 {l.translated("Create local layouts","Crea layout locali")}}
         }
@@ -101,8 +112,17 @@ fn Explore(l: Language, p: Product, editor: Editor, disabled: bool) -> Element {
 pub(super) fn Compare(l: Language, p: Product, editor: Editor, disabled: bool) -> Element {
     let seq = p.sequence;
     let id = p.project;
+    let restyling =
+        editor.draft.read().sequence == Some(seq) && editor.draft.read().style.is_some();
     let mut enlarged = use_signal(|| None::<usize>);
-    let pending = use_signal(|| None::<usize>);
+    let pending = use_signal(|| {
+        let draft = editor.draft.peek();
+        draft
+            .note
+            .as_ref()
+            .filter(|_| draft.sequence == Some(seq))
+            .map(|(index, _)| *index)
+    });
     rsx! {
         div {class:"product-stack",
             h2 {{l.translated("Explore visual directions","Esplora gli stili visivi")}}
@@ -127,13 +147,13 @@ pub(super) fn Compare(l: Language, p: Product, editor: Editor, disabled: bool) -
                                     onclick:move |_|enlarged.set(if enlarged().is_some(){None}else{Some(i)}),
                                     if enlarged().is_none() {{l.translated("Enlarge","Ingrandisci")}}else{{l.translated("Back to comparison","Torna al confronto")}}
                                 }
-                                Actions {l,c:c.clone(),i,accepted:design.accepted==Some(i),pending,disabled,
+                                Actions {l,c:c.clone(),i,editor,seq,accepted:design.accepted==Some(i),pending,disabled:disabled||restyling,
                                     submit:move |action|editor.submit(id,seq,action)}
                             }
                         }
                     }
                 }
-                details {class:"product-card",
+                details {class:"product-card",open:restyling,
                     summary {{l.translated("Start another design round","Avvia una nuova serie di design")}}
                     small {{l.translated("Earlier concepts and images remain in history. Attach a new reference if needed.","Le proposte precedenti e le immagini restano nella cronologia. Allega un nuovo riferimento se necessario.")}}
                     Explore {l,p:p.clone(),editor,disabled:disabled||pending().is_some()}
@@ -150,12 +170,22 @@ fn Actions(
     l: Language,
     c: Concept,
     i: usize,
+    editor: Editor,
+    seq: i64,
     accepted: bool,
     mut pending: Signal<Option<usize>>,
     disabled: bool,
     submit: EventHandler<Action>,
 ) -> Element {
-    let mut text = use_signal(|| c.annotation.clone());
+    let mut text = use_signal(|| {
+        let draft = editor.draft.peek();
+        draft
+            .note
+            .as_ref()
+            .filter(|(index, _)| draft.sequence == Some(seq) && *index == i)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| c.annotation.clone())
+    });
     let dirty = *text.read() != c.annotation;
     let blocked = disabled || pending().is_some_and(|index| index != i);
     let rejected = !c.rejection.is_empty();
@@ -164,11 +194,19 @@ fn Actions(
             p {class:"notice","{status(l,Status::Rejected)} · {c.rejection}"}
         } else {
             label {{l.translated("Notes or rejection reason","Note o motivo del rifiuto")}
-                textarea {rows:2,disabled:blocked,initial_value:"{text}",
-                    oninput:move |e|{pending.set((c.annotation!=e.value()).then_some(i));text.set(e.value());}
+                textarea {rows:2,disabled:blocked,value:"{text}",
+                    oninput:{let original=c.annotation.clone();move |e:FormEvent|{let changed=original!=e.value();
+                        pending.set(changed.then_some(i));
+                        text.set(e.value());
+                        editor.edit(seq,|d|d.note=changed.then(||(i,e.value())));}}
                 }
             }
             div {class:"product-actions",
+                if dirty {
+                    button {disabled:blocked,onclick:{let original=c.annotation.clone(); move |_|{
+                        text.set(original.clone());pending.set(None);editor.edit(seq,|d|d.note=None);
+                    }},"{l.catalog().cancel}"}
+                }
                 button {class:"annotate",disabled:blocked||!dirty,onclick:move |_|submit.call(Action::Annotate(i,text())),{l.translated("Save notes","Salva note")}}
                 button {class:"reject-concept",disabled:blocked||text.read().trim().is_empty(),onclick:move |_|submit.call(Action::RejectConcept(i,text())),{l.translated("Reject","Rifiuta")}}
             }

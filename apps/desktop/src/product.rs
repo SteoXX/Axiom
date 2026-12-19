@@ -35,6 +35,17 @@ struct Draft {
     proposal: Option<Proposal>,
     answers: Vec<String>,
     rejection: String,
+    note: Option<(usize, String)>,
+    style: Option<String>,
+}
+
+impl Draft {
+    fn conflicts_with_design(&self, p: &Product) -> bool {
+        self.sequence == Some(p.sequence)
+            && (self.proposal.is_some()
+                || self.brief.as_ref().is_some_and(|b| b != &p.brief)
+                || !self.rejection.is_empty())
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -276,7 +287,10 @@ fn Revision(
         }
     });
     let locked = (editor.operation)() == Operation::Pending || archived;
-    let busy = locked || p.build.as_ref().is_some_and(|b| !b.editable());
+    let disabled = locked || p.build.as_ref().is_some_and(|b| !b.editable());
+    let designing = editor.draft.read().sequence == Some(seq)
+        && (editor.draft.read().note.is_some() || editor.draft.read().style.is_some());
+    let busy = disabled || designing;
     let editing =
         editor.draft.read().sequence == Some(seq) && editor.draft.read().proposal.is_some();
     let changing = editor.draft.read().sequence == Some(seq)
@@ -291,18 +305,24 @@ fn Revision(
             for tab in [Page::Brief,Page::Roadmap,Page::Design,Page::Delivery,Page::History].into_iter().filter(|tab|*tab!=Page::Design || p.brief.visual) {
                 button {"data-product-page":"{tab:?}",aria_pressed:page()==tab, disabled:(tab==Page::Delivery && p.status!=Status::Approved && p.build.is_none())||(tab==Page::Roadmap && seq==0)||(tab==Page::Design && !matches!(p.status,Status::Proposed|Status::Approved)),
                     onclick:move |_|page.set(tab), "{tab.title(l)}"
-                    if (tab==Page::Brief && changing)||(tab==Page::Roadmap && editing) {" *"}
+                    if (tab==Page::Brief && changing)||(tab==Page::Roadmap && editing)||(tab==Page::Design && designing) {" *"}
                 }
             }
             span {class:"product-state", "v{seq} · {status(l,p.status)}"}
+        }
+        if designing && page()!=Page::Design {
+            p {class:"notice",{l.translated("Save or discard your design edits before continuing.","Salva o annulla le modifiche al design prima di continuare.")}}
         }
         if p.status==Status::Draft && seq>1 {PlanningOutcome {l,id,seq}}
         if page()==Page::History {
             roadmap::History {l,current:p.clone()}
         } else if page()==Page::Delivery {
-            delivery::Progress {l,p:p.clone(),online,editor,locked,changing:editing||changing,track}
+            delivery::Progress {l,p:p.clone(),online,editor,locked,changing:editing||changing||designing,track}
         } else if page()==Page::Design {
-            design::Compare {l,p:p.clone(),editor,disabled:busy||editing||changing}
+            if editor.draft.read().conflicts_with_design(&p){
+                p {class:"notice",{l.translated("Finish your brief or roadmap edits before choosing a design.","Completa le modifiche ai requisiti o al piano prima di scegliere un design.")}}
+            }
+            design::Compare {l,p:p.clone(),editor,disabled:disabled||editor.draft.read().conflicts_with_design(&p)}
         } else {
             if p.status==Status::Questions {
                 questions::Group {l,p:p.clone(),editor,busy:busy||changing}
@@ -486,11 +506,10 @@ fn PlanningOutcome(l: Language, id: ProjectId, seq: i64) -> Element {
     // Older proposals may still be visible. Never imply that a failed
     // generation produced them.
     let failed = use_resource(move || async move {
-        let history = journal().await.ok()?.product_history(id).await.ok()?;
-        history
-            .iter()
-            .find(|row| row.sequence == seq - 1 && row.status == Status::Planning)?
+        let previous = journal().await.ok()?.product_at(id, seq - 1).await.ok()?;
+        previous
             .planning
+            .filter(|_| previous.status == Status::Planning)
     });
     rsx! {
         if let Some(Some(run))=failed.read().as_ref(){

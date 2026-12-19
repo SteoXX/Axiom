@@ -169,8 +169,9 @@ planFields.forEach((field, i) => {
 });
 (await waitFor("#save-roadmap:enabled")).click();
 await waitFor("#approve-roadmap:disabled");
-(await waitFor("#open-design:enabled")).click();
-(await waitFor("#explore-design:enabled")).click();
+await waitFor("#inbox .badge");
+(await waitFor("#inbox:enabled")).click();
+(await waitFor(".inbox .product-decision .explore-design:enabled")).click();
 for (const name of ["workspace", "board", "focus"]) {
     if (!(await waitFor(".concept.mock-" + name)).textContent.includes("Show accessible parks")) {
         throw new Error("Concept is missing the product journey");
@@ -181,10 +182,12 @@ for (const name of ["workspace", "board", "focus"]) {
 await waitFor(".concept-card:nth-child(3)");
 await enter(".concept-card textarea", "Keep keyboard navigation");
 (await waitFor(".concept-card .annotate:enabled")).click();
-await until(() => shell.querySelector(".product-state")?.textContent.includes("v4"),
-    () => "Could not annotate the concept");
+await waitFor('.inbox .product-decision[data-revision="4"]');
 (await waitFor(".concept-card .vary:enabled")).click();
 (await waitFor(".concept-card:nth-child(4) .choose:enabled")).click();
+await until(() => !shell.querySelector(".inbox .product-decision") && shell.querySelector(".inbox-heading h1")?.textContent.endsWith("· 0"),
+    () => "Chosen visual decision is still pending");
+(await waitFor("#product:enabled")).click();
 await waitFor(".product-side .concept");
 (await waitFor("#approve-roadmap:enabled")).click();
 await until(() => shell.querySelector(".product-state")?.textContent.includes("v7"),
@@ -194,6 +197,12 @@ await waitFor("#build-product:disabled");
 if (!shell.querySelector("#product-authorize:disabled") || !shell.querySelector(".product-side .concept")) {
     throw new Error("Offline build must preserve design and withhold execution");
 }
+(await waitFor("[data-product-page=History]:enabled")).click();
+const revisions = await waitFor(".product-stack select");
+revisions.value = "1";
+revisions.dispatchEvent(new Event("change", {bubbles:true}));
+await until(() => shell.querySelector(".product-comparison h2")?.textContent.startsWith("v1 ·"),
+    () => "Selected historical brief was not restored");
 (await waitFor("#projects:enabled")).click();
 (await waitFor("#project-history:enabled")).click();
 const statusFilter = await waitFor("#history-status:enabled");

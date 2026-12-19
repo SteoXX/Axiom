@@ -1,6 +1,6 @@
 use super::*;
 use axiom_engine::{
-    product::build::{Action as Control, Build, Phase},
+    product::build::{Action as Control, Phase},
     profiles::Slot,
     settings::EffectiveSettings,
 };
@@ -42,8 +42,24 @@ fn fault(l: Language, e: Error) -> &'static str {
     }
 }
 
-fn can_pause(b: &Build) -> bool {
-    matches!(b.phase, Phase::Working | Phase::Ready | Phase::Reviewing)
+#[component]
+fn AbandonSetup(l: Language, disabled: bool, submit: EventHandler<Control>) -> Element {
+    let mut acknowledged = use_signal(|| false);
+    rsx! {
+        details {class:"product-fold",
+            summary {{l.translated("Release stalled setup","Sblocca configurazione interrotta")}}
+            div {class:"product-stack",
+                p {class:"notice",{l.translated("Inspect the saved operation first. Release only if setup has stopped. Axiom leaves the directory and all files untouched. Your approvals remain valid. Starting again requires an empty folder and fresh authorization.","Verifica prima l’operazione salvata. Procedi solo se la configurazione si è interrotta. Axiom conserva la cartella e tutti i file. Le approvazioni restano valide. Per ricominciare servono una cartella vuota e una nuova autorizzazione.")}}
+                label {class:"product-check",
+                    input {r#type:"checkbox",disabled,checked:acknowledged(),onchange:move |e|acknowledged.set(e.checked())}
+                    {l.translated("I inspected the original setup and want to release it.","Ho verificato la configurazione originale e voglio sbloccarla.")}
+                }
+                button {id:"release-product",disabled:disabled||!acknowledged(),onclick:move |_|{
+                    if acknowledged()&&!disabled {acknowledged.set(false);submit.call(Control::AbandonInitialization);}
+                },{l.translated("Release setup","Sblocca configurazione")}}
+            }
+        }
+    }
 }
 
 #[component]
@@ -91,7 +107,7 @@ pub(super) fn Progress(
                             button {class:"primary",onclick:move |_|track.call(run),"{l.view(crate::canvas::WorkspaceView::Pipeline)} →"}
                             code {{b.batch.join(" · ")}}
                         }
-                        if can_pause(b) {
+                        if b.can_pause() {
                             button {id:"pause-product",disabled:locked,onclick:move |_|submit.call(Control::Pause),{l.translated("Pause","Pausa")}}
                         }
                         if p.status==Status::Approved {
@@ -100,12 +116,15 @@ pub(super) fn Progress(
                                 else {{l.translated("Inspect saved operation","Verifica operazione salvata")}}}
                         }
                     }
-                    if can_pause(b) {
+                    if b.can_pause() {
                         small {{l.translated("After an interruption, inspect the saved operation first. Resume only once it is paused.","Dopo un’interruzione, verifica prima l’operazione salvata. Riprendi solo quando è in pausa.")}}
                     }
                     if !complete {
                         small {if b.automatic {{l.translated("Automatic advance","Avanzamento automatico")}}else{{l.translated("One batch at a time","Un gruppo alla volta")}}
                             " · "{l.translated("Pausing stops new assignments. Work already started can finish.","La pausa blocca le nuove assegnazioni. Le attività già avviate possono terminare.")}}
+                    }
+                    if b.phase==Phase::Initializing && p.status==Status::Approved {
+                        AbandonSetup {l,disabled:locked||changing,submit}
                     }
                     if let Some(e)=b.fault {p {role:"alert",class:"notice","{fault(l,e)}"}}
                 }

@@ -16,7 +16,9 @@ pub(crate) fn use_pending(project: Option<ProjectId>) -> Pending {
                     continue;
                 }
                 let p = db.product(entry.id).await?;
-                if p.status == Status::Questions {
+                if p.status == Status::Questions
+                    || (p.status == Status::Proposed && p.brief.visual && p.reference().is_none())
+                {
                     rows.push((entry.name, p));
                 }
             }
@@ -42,17 +44,36 @@ pub(crate) fn Decisions(language: Language, products: Pending) -> Element {
             Some(Ok(rows))=>rsx!{
                 for (name,p) in rows {
                     if let Some(session)=sessions.existing(p.project){
-                        div {key:"{p.project}-{p.sequence}",class:"product",
-                            style {{include_str!("style.css")}}
-                            h2 {"{name} · {l.view(crate::canvas::WorkspaceView::Product)}"}
-                            Group {l,p:p.clone(),editor:session.product,busy:(session.product.operation)()==Operation::Pending}
-                            small {role:"status","{message(l,(session.product.operation)())}"}
-                        }
+                        PendingProduct {key:"{p.project}-{p.sequence}",l,name:name.clone(),p:p.clone(),editor:session.product}
                     }
                 }
             },
             Some(Err(e))=>rsx!{p {class:"notice",role:"alert","{message(l,Operation::Finished(Err(*e)))}"}},
             None=>rsx!{},
+        }
+    }
+}
+
+#[component]
+fn PendingProduct(l: Language, name: String, p: Product, editor: Editor) -> Element {
+    let op = (editor.operation)();
+    let busy = op == Operation::Pending;
+    let draft = editor.draft.read();
+    let changed = draft.conflicts_with_design(&p);
+    let seq = p.sequence;
+    rsx! {
+        div {class:"product product-decision","data-revision":"{seq}",
+            style {{include_str!("style.css")} {include_str!("design.css")}}
+            h2 {"{name} · {l.view(crate::canvas::WorkspaceView::Product)}"}
+            if p.status==Status::Questions {
+                Group {l,p,editor,busy}
+            } else {
+                if changed {
+                    p {class:"notice",{l.translated("Finish your edits in New software before choosing a design.","Completa le modifiche in Nuovo software prima di scegliere un design.")}}
+                }
+                design::Compare {l,p,editor,disabled:busy||changed}
+            }
+            small {role:"status","{message(l,op)}"}
         }
     }
 }

@@ -149,7 +149,7 @@ fn IncrementForm(
         l.translated("Check commands", "Comandi di verifica"),
     ];
     let values = [
-        increment.id,
+        increment.id.to_string(),
         increment.milestone,
         increment.title,
         increment.objective,
@@ -167,12 +167,12 @@ fn IncrementForm(
                         textarea {rows:2,initial_value:"{text}",oninput:move |e|{
                             let mut value=entry.write();
                             match i{
-                                0=>value.id=e.value(),
+                                0=>value.id=e.value().into(),
                                 1=>value.milestone=e.value(),
                                 2=>value.title=e.value(),
                                 3=>value.objective=e.value(),
                                 4=>value.criteria=lines(e.value()),
-                                5=>value.depends=lines(e.value()),
+                                5=>value.depends=lines(e.value()).into_iter().map(Into::into).collect(),
                                 6=>value.scope=lines(e.value()),
                                 _=>value.checks=lines(e.value()),
                             }
@@ -278,7 +278,7 @@ pub(super) fn History(l: Language, current: Product) -> Element {
         journal()
             .await
             .map_err(|_| Error::Storage)?
-            .product_history(id)
+            .product_sequences(id)
             .await
     });
     let mut selected = use_signal(|| None::<i64>);
@@ -286,26 +286,45 @@ pub(super) fn History(l: Language, current: Product) -> Element {
         match history.read().as_ref(){
             Some(Ok(rows)) if rows.is_empty()=>rsx!{p {{l.translated("Save the brief to start its history.","Salva i requisiti per iniziare la cronologia.")}}},
             Some(Ok(rows))=>{
-                let previous=rows.iter().rev().skip(1).find(|p|selected().is_none_or(|s|p.sequence==s));
+                let earlier=rows.iter().rev().copied().filter(|seq|*seq<current.sequence);
+                let previous=earlier.clone().find(|seq|selected().is_none_or(|s|*seq==s));
                 rsx!{
                     div {class:"product-stack",
                         if let Some(before)=previous {
                             label {{l.translated("Compare with an earlier revision","Confronta con una revisione precedente")}
                                 select {onchange:move |e|selected.set(e.value().parse().ok()),
-                                    for row in rows.iter().rev().skip(1) {
-                                        option {value:"{row.sequence}",selected:row.sequence==before.sequence,"v{row.sequence} · {status(l,row.status)}"}
+                                    for row in earlier {
+                                        option {value:"{row}",selected:row==before,"v{row}"}
                                     }
                                 }
                             }
                         }
                         div {class:"product-comparison",
-                            if let Some(before)=previous {Snapshot {key:"{before.sequence}",l,p:before.clone()}}
+                            for seq in previous {Earlier {key:"{seq}",l,id,seq}}
                             Snapshot {l,p:current.clone()}
                         }
                     }
                 }
             },
             Some(Err(e))=>rsx!{p {class:"notice","{message(l,Operation::Finished(Err(*e)))}"}},
+            None=>rsx!{p {role:"status","{l.catalog().loading}"}},
+        }
+    }
+}
+
+#[component]
+fn Earlier(l: Language, id: ProjectId, seq: i64) -> Element {
+    let source = use_resource(move || async move {
+        journal()
+            .await
+            .map_err(|_| Error::Storage)?
+            .product_at(id, seq)
+            .await
+    });
+    rsx! {
+        match source.read().as_ref(){
+            Some(Ok(p))=>rsx!{Snapshot {l,p:p.clone()}},
+            Some(Err(e))=>rsx!{p {role:"alert",class:"notice","{message(l,Operation::Finished(Err(*e)))}"}},
             None=>rsx!{p {role:"status","{l.catalog().loading}"}},
         }
     }
