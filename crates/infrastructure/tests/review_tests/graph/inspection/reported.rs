@@ -3,8 +3,6 @@
 use super::*;
 use axiom_engine::defects::{Error as DefectError, Outcome, Probe, Report as Bug, Source};
 
-const REGRESSION: &str = "git diff --no-index -- contract/version expected";
-
 async fn fixture(dir: &Path) -> (SqliteJournal, Probe, PathBuf) {
     let (planner, project, _) = setup(dir).await;
     let db = planner.journal;
@@ -14,12 +12,16 @@ async fn fixture(dir: &Path) -> (SqliteJournal, Probe, PathBuf) {
         unreachable!()
     };
     fs::create_dir(source.join("contract")).unwrap();
+    fs::write(source.join(CONTRACT), VERSION).unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-m", "known good contract"]);
+    let reference = git(&source, &["rev-parse", "HEAD"]);
+    let regression = format!("git diff --exit-code -R {reference} -- contract/version");
     fs::write(source.join(CONTRACT), "old").unwrap();
-    fs::write(source.join("expected"), VERSION).unwrap();
     git(&source, &["add", "."]);
     git(&source, &["commit", "-m", "buggy contract"]);
     fs::write(source.join(CONTRACT), "dirty source").unwrap();
-    registration.checks = vec![REGRESSION.into(), CONTRACT_CHECK.into()];
+    registration.checks = vec![regression.clone(), CONTRACT_CHECK.into()];
     let repository = db
         .change_catalog(2, Change::Update(project.id, repo.id, registration))
         .await
@@ -31,7 +33,7 @@ async fn fixture(dir: &Path) -> (SqliteJournal, Probe, PathBuf) {
     let probe = Probe {
         project: project.id,
         repository,
-        command: REGRESSION.into(),
+        command: regression,
         source: Source::Reported {
             report: Box::new(Bug {
                 scenario: "contract.version".into(),
@@ -139,7 +141,7 @@ async fn reported_regression_reaches_review_on_the_candidate_only() {
     assert_eq!(c.vector[&repo].as_str(), candidate(&original));
     assert_eq!(c.changes[&repo].base, row.base);
     assert!(c.changes[&repo].diff.contains("+filter-v1"));
-    for command in [REGRESSION, CONTRACT_CHECK] {
+    for command in [probe.command.as_str(), CONTRACT_CHECK] {
         assert!(c.checks.iter().any(|r| r.owner == verify.task.id
             && r.check.command == command
             && r.vector == c.vector

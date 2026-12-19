@@ -47,12 +47,7 @@ fn touches_check(write: &str, check: &str) -> bool {
     };
     let write = write.to_lowercase();
     let overlaps = |text: &str| {
-        let path = text
-            .rsplit('=')
-            .next()
-            .unwrap_or(text)
-            .replace('\\', "/")
-            .to_lowercase();
+        let path = text.replace('\\', "/").to_lowercase();
         let mut parts = vec![];
         for part in path.split('/') {
             match part {
@@ -71,10 +66,23 @@ fn touches_check(write: &str, check: &str) -> bool {
     }
     match (cmd.program.as_str(), cmd.args.first().map(String::as_str)) {
         ("git", Some("grep" | "show" | "ls-files")) => false,
-        ("git", Some("diff")) if cmd.args.iter().any(|s| s == "--no-index") => {
-            cmd.args.last().is_none_or(|s| overlaps(s))
+        // A commit-bound Git comparison reads its reference from the object
+        // store. A two-path comparison has no such distinction. Protect both.
+        ("git", Some("diff"))
+            if !cmd.args.iter().any(|s| s == "--no-index")
+                && cmd
+                    .args
+                    .windows(2)
+                    .any(|args| args[1] == "--" && CommitId::try_from(args[0].clone()).is_ok()) =>
+        {
+            false
         }
-        _ => cmd.args.iter().any(|s| overlaps(s)),
+        _ => cmd.args.iter().any(|s| {
+            overlaps(s)
+                || s.strip_prefix('-')
+                    .and_then(|option| option.split_once('='))
+                    .is_some_and(|(_, path)| overlaps(path))
+        }),
     }
 }
 
@@ -261,9 +269,14 @@ mod tests {
             assert!(touches_check("Tests/cart.py", command));
             assert!(!touches_check("src/cart.py", command));
         }
-        assert!(touches_check(
-            "expected",
-            "git diff --no-index -- contract/version expected"
-        ));
+        for command in [
+            "git diff --no-index -- expected contract/version",
+            "git diff --no-index -- contract/version expected",
+        ] {
+            assert!(touches_check("expected", command));
+            assert!(touches_check("contract/version", command));
+        }
+        assert!(touches_check("tests", "python3 tests/test=cart.py"));
+        assert!(touches_check("tests", "run --file=tests/test=cart.py"));
     }
 }

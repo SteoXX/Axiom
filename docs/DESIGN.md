@@ -63,3 +63,7 @@ In Agents expand **Model routing** to compare execution profiles, role eligibili
 ### Analytics
 
 The [English report](design/m8/analytics-en.png) and [Italian report](design/m8/analytics-it.png) show a synthetic Linux desktop session. One of the two runs has a test value of 95 measured seconds. The other has no recorded active time. The [expanded route](design/m8/decision-it.png) shows adapter readiness separately from the account entitlement and missing costs. Follow the [analytics walkthrough](TESTING.md#run-analytics) to reproduce the keyboard flow.
+
+## Functional defects
+
+The native Linux WebKitGTK captures use a synthetic checkout with T3 absent. The [Italian report form](design/m10/report-it.png) accepts observations before confirmation. The [English analysis view](design/m10/analysis.png) separates one confirmed defect from a request for evidence and a passing control. The [expanded record](design/m10/details-en.png) retains the original revision, steps, per-attempt receipts and earlier observations. A separate action opens the [fixed repair plan](design/m10/proposal-it.png). Its route is a product preference preview. Creating this plan consumes no AI turn.
