@@ -500,6 +500,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn multi_module_product_archive_preserves_every_tracked_component() {
+        let f = Fixture::new();
+        let base = f.init().await;
+        let head = f.candidate(|dir| {
+            for group in ["domain", "views", "checks"] {
+                let folder = dir.join(group);
+                local::create_dir(&folder).unwrap();
+                for index in 0..24 {
+                    local::write(folder.join(format!("module-{index}.js")),
+                        format!("// Città {index}\nexport function run(value) {{ return value + {index} }}\n")).unwrap();
+                }
+            }
+        }).await;
+        advance(&f.repo, &base, &head).await.unwrap();
+        let output = f.profile.join("Archivio città.zip");
+        package(&f.repo, &head, &output).await.unwrap();
+        let bytes = local::read(&output).unwrap();
+        for group in ["domain", "views", "checks"] {
+            for index in 0..24 {
+                let name = format!("{group}/module-{index}.js");
+                assert!(bytes.windows(name.len()).any(|w| w == name.as_bytes()));
+            }
+        }
+        local::write(&output, &bytes[..bytes.len() - 1]).unwrap();
+        assert_eq!(
+            inspect_package(&f.repo, &head, &output).await,
+            Err(Error::Stale)
+        );
+    }
+
+    #[tokio::test]
     async fn bootstrap_does_not_package_an_incomplete_journey() {
         let f = Fixture::new();
         let base = f.init().await;

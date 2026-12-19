@@ -323,7 +323,7 @@ pub(crate) fn Controls(
                     let revision=view.current.as_ref().map_or(0,|r|r.revision);
                     let reviewing=driver.read().reviewing.contains(&run);
                     rsx!{
-                        review::Panel { schedule:s, view, language, discovery, reviewer, worker:fix, disabled:disabled || !online }
+                        review::Panel { schedule:s, view, language, discovery, reviewer, worker:fix, disabled }
                         for key in [(run,sequence,revision)] {
                             publication::Panel {
                                 key:"{key:?}", run, sequence, finished, language,
@@ -422,7 +422,7 @@ pub(crate) fn ScheduleControls(
                         {{
                             let retry_check=s.clone();
                             rsx!{
-                                button {key:"{id}",disabled:disabled||!online,onclick:move |_|send.call(Command::Control(retry_check.clone(),Control::Retry(id.clone()))), "{l.retry} · {owner}" }
+                                button {key:"{id}",disabled,onclick:move |_|send.call(Command::Control(retry_check.clone(),Control::Retry(id.clone()))), "{l.retry} · {owner}" }
                             }
                         }}
                     }

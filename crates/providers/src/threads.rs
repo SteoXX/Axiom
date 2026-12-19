@@ -14,12 +14,18 @@ use std::path::PathBuf;
 pub struct LocalCli(PathBuf);
 
 impl T3 {
+    pub const VERSION: &str = "0.1.16";
+
+    pub fn can_start_service(report: &Discovery) -> bool {
+        report.version == Self::VERSION && report.server == Readiness::NotReady
+    }
+
     /// Bind the qualified launcher path to the same discovery snapshot as the UI.
     pub async fn local(&self) -> Result<(Discovery, Option<LocalCli>), DiscoveryError> {
         use Operation::*;
         let path = cli::locate().await?;
         let report = discover(&path).await?;
-        let enabled = report.version == "0.1.16"
+        let enabled = report.version == Self::VERSION
             && report.server == Readiness::Ready
             && [Start, List, Send, Show]
                 .into_iter()

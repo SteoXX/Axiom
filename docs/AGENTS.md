@@ -27,6 +27,8 @@ Project conventions may suggest tools and profiles. They cannot expand user perm
 
 ### Using project profiles
 
+Before assigning roles, check **Settings → Setup and diagnostics**. Local AI reachability and project worker eligibility are separate checks. Planning, implementation workers and independent reviews require the [dedicated Linux service](PROVIDERS.md#dedicated-linux-service). The displayed slots describe a local policy limit. They cannot establish account access, available quota or approval for any task. Windows and macOS retain offline project tools and inspection but cannot start these profiled agents. Linked environments remain a handoff to T3 Code.
+
 Open **Agents** in a selected, active project. Choose one of the twelve templates and **Duplicate**, or choose **New** for a custom developer profile. Edit its purpose, instructions and model pairs. Each model choice includes a reasoning level. Use one relative file prefix, skill ID or MCP server ID per line. Keep secrets out of these fields. **Save revision** updates the copy for future runs. **Reset to built-in** restores the original role definition as a new revision. Both preserve the original template and every recorded run.
 
 Assign the saved profile to planning, implementation and fixes, or independent review. The three cards show current assignments. **New request → Agents** previews the selected revisions and restrictions. The planner's explicit model must match a configured preference. **Runs** and **Pipeline** read the original [frozen profiles](adr/020-agent-profiles.md) even after a project edit. The separate local tools retain their original routes. An older run without a snapshot says so.

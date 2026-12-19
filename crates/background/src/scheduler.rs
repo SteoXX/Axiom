@@ -234,13 +234,17 @@ async fn scan(ctx: &Context) -> Result<(), Error> {
         return Ok(());
     }
     let cli = match recovery::local().await {
-        Ok(cli) => cli.worker(),
+        Ok(cli) => Some(cli.worker()),
         Err(error) => {
             recovery::offline_workers(ctx, error).await?;
-            return Err(Error::Offline);
+            None
         }
     };
-    coordinate(ctx, &cli).await
+    coordinate(ctx, cli.as_ref()).await?;
+    if cli.is_none() && ctx.db.has_worker_work().await? {
+        return Err(Error::Offline);
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -262,7 +266,7 @@ impl Batch {
     }
 }
 
-async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
+async fn coordinate(ctx: &Context, cli: Option<&WorkerCli>) -> Result<(), Error> {
     #[derive(Clone, Copy)]
     enum Mode {
         Start,
@@ -277,7 +281,7 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
     let driver = ctx.driver();
     let admissions = &driver.admissions;
     let queue = |batch: &mut Batch, launch: Launch, mode: Mode| {
-        let (db, cli, root) = (db.clone(), cli.clone(), root.clone());
+        let (db, cli, root) = (db.clone(), cli.cloned(), root.clone());
         let owner = (launch.generation.input.run, launch.lease.operation);
         let lock = driver.worker_lock(owner.1);
         let handle = batch.jobs.spawn(async move {
@@ -287,7 +291,18 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
                 Mode::Recover => Step::Recover,
                 Mode::Inspect => Step::Inspect,
             };
-            let result = worker::drive(&db, &launch, cli, step).await;
+            let result = match cli {
+                Some(cli) => worker::drive(&db, &launch, cli, step).await,
+                None => {
+                    worker::drive(
+                        &db,
+                        &launch,
+                        recovery::Offline(ProviderError::Unavailable),
+                        step,
+                    )
+                    .await
+                }
+            };
             recovery::worker_result(&db, &launch, result).await?;
             result.map_err(worker_error)
         });
@@ -297,10 +312,17 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
         if ctx.stopping() || ctx.paused().await {
             return Ok(Provider::default());
         }
-        let pool = cli.pool().await.unwrap_or_default();
+        let pool = match cli {
+            Some(cli) => cli.pool().await.ok(),
+            None => None,
+        };
         while !ctx.stopping() {
             let _guard = driver.granting.lock().await;
-            let Some(launch) = db.reserve(&pool).await? else {
+            let grant = match &pool {
+                Some(pool) => db.reserve(pool).await?,
+                None => db.reserve_delivery_check().await?,
+            };
+            let Some(launch) = grant else {
                 break;
             };
             driver
@@ -312,7 +334,7 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
             queue(batch, launch, Mode::Start);
             ctx.changed();
         }
-        Ok::<_, Error>(pool)
+        Ok::<_, Error>(pool.unwrap_or_default())
     };
     let mut delay = 3;
     while !ctx.stopping() {
@@ -323,7 +345,7 @@ async fn coordinate(ctx: &Context, cli: &WorkerCli) -> Result<(), Error> {
             Mode::Inspect
         };
         for launch in db.active().await? {
-            if launch.evidence_valid() {
+            if cli.is_some() && launch.evidence_valid() {
                 queue(&mut batch, launch, mode);
             }
         }

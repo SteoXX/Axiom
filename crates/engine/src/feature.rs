@@ -101,6 +101,7 @@ pub enum Error {
     Forge,
     NoChanges,
     InvalidCandidate,
+    ReviewTooLarge,
     TestUnavailable,
     Collision,
     Unowned,

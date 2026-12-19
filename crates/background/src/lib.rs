@@ -3,6 +3,7 @@ mod protocol;
 mod recovery;
 mod scheduler;
 mod server;
+pub mod setup;
 mod transport;
 pub mod workflows;
 

@@ -37,6 +37,7 @@ fn fault(l: Language, e: Error) -> &'static str {
         Error::Stale=>l.translated("Refresh and compare the registered checkout and commit. Preserve all local edits.","Aggiorna e confronta la copia registrata e il commit. Conserva tutte le modifiche locali."),
         Error::Denied=>l.translated("Check approval, project limits, settings and pending reviews in Pipeline.","Controlla approvazione, limiti del progetto, impostazioni e revisioni in attesa in Pipeline."),
         Error::Storage=>l.translated("Check Git, folder permissions and available space.","Controlla Git, i permessi della cartella e lo spazio disponibile."),
+        Error::ReviewTooLarge=>l.review_error(axiom_engine::feature::Error::ReviewTooLarge),
         Error::Unavailable=>l.translated("Check the T3 Code connection and project agent profiles.","Controlla la connessione a T3 Code e i profili degli agenti del progetto."),
         Error::Uncertain=>l.translated("Inspect the existing operation. Do not initialize the directory or repeat a check manually.","Verifica l’operazione esistente. Non inizializzare la cartella né ripetere una verifica manualmente."),
     }

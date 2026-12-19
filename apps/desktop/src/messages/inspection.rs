@@ -146,9 +146,13 @@ impl Language {
             Error::Storage => self.problem(Provider::Storage),
             Error::Busy => self.problem(Provider::Limit),
             Error::Provider(Provider::ProjectAmbiguous) => self.pipeline().profile,
+            Error::ReviewTooLarge => self.translated(
+                "Review could not start. Split the work into smaller changes. The complete input must fit 16 KiB, or 32 KiB for a new product.",
+                "Revisione non avviata. Dividi il lavoro in modifiche più piccole. Il limite totale è di 16 KiB, o 32 KiB per un nuovo prodotto."
+            ),
             Error::InvalidInput | Error::Provider(Provider::InvalidInput) => self.translated(
-                "Check the candidate, review evidence and 16 KiB input limit.",
-                "Controlla il candidato, le evidenze e il limite di 16 KiB per la revisione."
+                "Check the candidate and review evidence.",
+                "Controlla il candidato e le evidenze della revisione."
             ),
             Error::Provider(e) => self.problem(e),
             _ => self.translated(
@@ -182,6 +186,10 @@ fn review_controls_states_and_findings_are_localized() {
     };
     for (a, b) in labels(en).into_iter().zip(labels(it)) {
         assert!(!a.is_empty() && !b.is_empty() && a != b);
+    }
+    for language in [en, it] {
+        let warning = language.review_error(Error::ReviewTooLarge);
+        assert!(warning.contains("16 KiB") && warning.contains("32 KiB"));
     }
     use Stage::*;
     for stage in [

@@ -710,6 +710,7 @@ fn problem(language: Language, error: Error, pending_delivery: bool) -> &'static
         Error::Forge => language.delivery_messages().forge_error,
         Error::NoChanges => text.no_changes,
         Error::InvalidCandidate => text.invalid_candidate,
+        Error::ReviewTooLarge => language.review_error(error),
         Error::TestUnavailable => text.test_unavailable,
         Error::Collision => text.collision,
         Error::Unowned => text.unowned,

@@ -42,7 +42,7 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, request: Request, act
         return;
     }
     driver.write().review_failures.remove(&run);
-    let available = eligible(discovery);
+    let available = action == Action::Checks || eligible(discovery);
     spawn_for_tool(driver, async move {
         let result = if available {
             crate::lifecycle::effect(Command::Review(request, action)).await
@@ -74,7 +74,8 @@ pub(super) fn Panel(
     let run = schedule.run;
     let busy = driver.read().reviewing.contains(&run);
     let error = driver.read().review_failures.get(&run).copied();
-    let disabled = disabled || busy;
+    let checks_disabled = disabled || busy;
+    let disabled = checks_disabled || !crate::workspace::ready(discovery);
     let l = language.inspection();
     let current = view.current.as_ref();
     let done = schedule.status() == Status::Finished;
@@ -123,7 +124,7 @@ pub(super) fn Panel(
             if start {
                 if current.is_none() {
                     div {class:"plan-actions",
-                        button {id:"verify-delivery",disabled,onclick:move |_|send.call(Action::Checks),"{l.checks_only}"}
+                        button {id:"verify-delivery",disabled:checks_disabled,onclick:move |_|send.call(Action::Checks),"{l.checks_only}"}
                         small {"{l.checks_help}"}
                     }
                 }

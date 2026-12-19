@@ -338,7 +338,7 @@ pub fn Canvas(
                 if current == WorkspaceView::Settings {
                     rsx! { section {class:"workspace", h1 {"{language.view(current)}"} crate::lifecycle::Settings {language} } }
                 } else {
-                    rsx! { workspace::Empty { language, discovery, catalog, navigate } }
+                    rsx! { workspace::Empty { language, catalog, navigate } }
                 }
             }
         }

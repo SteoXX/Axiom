@@ -402,3 +402,21 @@ fn render(bytes: &[u8]) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn verbose_checks_drain_the_tail_and_mark_only_overflowing_output() {
+        for size in [CAPTURE, CAPTURE * 12] {
+            let input = vec![b'x'; size];
+            let mut pipe = input.as_slice();
+            let mut kept = Vec::new();
+            capture(&mut pipe, &mut kept).await.unwrap();
+            assert!(pipe.is_empty());
+            assert_eq!(kept.len(), size.min(CAPTURE + 1));
+            assert_eq!(render(&kept).ends_with("\n[…]\n"), size > CAPTURE);
+        }
+    }
+}

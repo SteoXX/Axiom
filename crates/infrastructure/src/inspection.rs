@@ -309,6 +309,9 @@ impl SqliteJournal {
                 prior_changes,
             },
         };
+        // Preserve the typed size rejection before the adapter maps it to
+        // invalid input. No review reservation or provider preflight is needed.
+        job.prompt()?;
         let requested_route = cli.review_route(&job);
         let expected = if let Some(decision) = &job.routing {
             Some(decision.profile()?)

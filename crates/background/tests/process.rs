@@ -35,6 +35,39 @@ impl Host {
 }
 
 #[tokio::test]
+async fn setup_without_git_or_t3_keeps_the_engine_available() {
+    use axiom_background::workflows::{Command as Workflow, Reply};
+    use axiom_engine::provider::DiscoveryError;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("Città di prova");
+    let mut host = Host(
+        Command::new(env!("CARGO_BIN_EXE_axiom-background"))
+            .arg("--axiom-engine")
+            .arg(&dir)
+            .env("AXIOM_T3_PATH", dir.join("absent"))
+            .env("PATH", &dir)
+            .env_remove("T3CODE_HOME")
+            .spawn()
+            .unwrap(),
+    );
+    let client = connect(&dir).await;
+    let Reply::Discovery(Err(DiscoveryError::InvalidPath), checks) =
+        client.workflow(Workflow::Discover).await.unwrap()
+    else {
+        panic!("unexpected local tool")
+    };
+    assert_eq!(checks.git, None);
+    assert_eq!(checks.worker_slots, None);
+    assert!(matches!(
+        client.workflow(Workflow::StartService).await,
+        Ok(Reply::Service(Err(_)))
+    ));
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
+}
+
+#[tokio::test]
 async fn racing_hosts_stale_clients_crash_and_explicit_quit() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("two windows è").join("p".repeat(90));

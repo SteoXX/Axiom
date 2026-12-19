@@ -20,6 +20,7 @@ mod product;
 mod projection;
 mod recovery;
 mod reported;
+mod setup;
 mod workspace;
 
 use std::env::{self, consts};

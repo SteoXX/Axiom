@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    upgrade|failed-upgrade|remove)
+        for process in /proc/[0-9]*/exe; do
+            if [ "$process" -ef "${DPKG_ROOT:-}/usr/bin/axiom-desktop" ]; then
+                echo "Choose Quit Axiom and wait for all windows and engines to exit before proceeding." >&2
+                exit 1
+            fi
+        done
+        ;;
+esac

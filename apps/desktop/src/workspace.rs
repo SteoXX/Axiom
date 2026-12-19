@@ -11,7 +11,7 @@ pub(crate) use selection::use_selection;
 use crate::{
     canvas::WorkspaceView,
     catalog,
-    discovery::{DiscoveryPanel, Report},
+    discovery::Report,
     history::{Page, ProjectPage},
     messages::Language,
     profile_path,
@@ -125,32 +125,31 @@ pub(crate) fn ready(discovery: Report) -> bool {
 #[component]
 pub(crate) fn Empty(
     language: Language,
-    discovery: Report,
     catalog: Signal<catalog::State>,
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
     let copy = language.workspace();
     rsx! {
         section { class: "workspace empty",
-            h1 { "{language.view(WorkspaceView::Overview)}" }
-            div { class: "empty-prompt",
-                if catalog.read().busy {
-                    p { role: "status", "{language.catalog().loading}" }
-                } else if let Some(error) = catalog.read().error {
-                    p { role: "alert", class: "notice", "{language.catalog_error(error)}" }
-                } else {
-                    h2 { "{copy.first}" }
+            div {class:"workspace-title setup-title",
+                div {
+                    h1 { "{copy.first}" }
                     p { "{copy.first_hint}" }
-                    if !catalog.read().data.unassigned.is_empty() {
-                        p { class: "notice", "{language.catalog().unassigned}" }
-                    }
                 }
-                button { class: "primary", disabled: catalog.read().busy, onclick: move |_| navigate.call(WorkspaceView::Projects),
+                button { id:"setup-project", class: "primary", disabled: catalog.read().busy, onclick: move |_| navigate.call(WorkspaceView::Projects),
+                    navigation::Icon {view:WorkspaceView::Request}
                     "{language.catalog().new_project}"
                 }
             }
+            if catalog.read().busy {
+                p { role: "status", "{language.catalog().loading}" }
+            } else if let Some(error) = catalog.read().error {
+                p { role: "alert", class: "notice", "{language.catalog_error(error)}" }
+            } else if !catalog.read().data.unassigned.is_empty() {
+                p { class: "notice", "{language.catalog().unassigned}" }
+            }
+            crate::setup::Checks { language }
         }
-        DiscoveryPanel { language, discovery, busy: false }
     }
 }
 

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 48 48">
+  <rect x="1" y="1" width="46" height="46" rx="11" fill="#191b1f"/>
+  <!-- The Canvas wordmark from workspace/navigation.rs -->
+  <path transform="translate(8 11)" fill="#a7c7ff" d="M0 25L14 0h5L5 25z M9 25l5-9h5l-5 9z M17 10l3-5 12 20h-6z"/>
+</svg>

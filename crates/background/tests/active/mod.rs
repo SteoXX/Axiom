@@ -47,6 +47,45 @@ esac
         "axiom-single-worker-v2\n1\nNo managed policy on this machine. Every setting belongs to the user. The running server (pid 1, started now) runs without a policy, as installed.\n").unwrap();
 }
 
+#[tokio::test]
+async fn setup_reports_only_a_live_worker_receipt_and_never_adopts_an_existing_server() {
+    use axiom_background::{
+        setup::Service,
+        workflows::{Command as Workflow, Reply},
+    };
+    use axiom_engine::provider::Readiness;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    cli(dir);
+    let mut host = Host::start(dir);
+    let client = connect(dir).await;
+    let Reply::Discovery(Ok((report, local)), checks) =
+        client.workflow(Workflow::Discover).await.unwrap()
+    else {
+        panic!("discovery failed")
+    };
+    assert!(local);
+    assert_eq!(report.server, Readiness::Ready);
+    assert_eq!(report.provider, Readiness::Unverified);
+    assert_eq!(checks.worker_slots, Some(1));
+    assert_ne!(checks.service, Service::Owned);
+    assert!(matches!(
+        client.workflow(Workflow::StartService).await,
+        Ok(Reply::Service(Err(_)))
+    ));
+    fs::write(dir.join("userdata/settings.json"), "{}").unwrap();
+    let Reply::Discovery(Ok((_, true)), checks) =
+        client.workflow(Workflow::Discover).await.unwrap()
+    else {
+        panic!("settings must not hide CLI discovery");
+    };
+    assert_eq!(checks.worker_slots, None);
+    assert!(!dir.join("unexpected").exists());
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    host.stopped().await;
+}
+
 struct Plan {
     writer: bool,
 }

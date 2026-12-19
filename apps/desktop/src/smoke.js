@@ -64,10 +64,46 @@ if (width <= 0 || height <= 0 || style.visibility !== "visible") {
     throw new Error(`Empty workspace heading lacks visible layout (${width}x${height})`);
 }
 
+async function verifyDiagnostics(language) {
+    await verifySetup(language);
+    const italian = language === "it";
+    const guide = await waitFor("#setup-guide > summary");
+    guide.focus();
+    if (document.activeElement !== guide || !guide.textContent.includes(italian ? "Collega" : "Connect")) {
+        throw new Error("Setup guide is not localized or focusable");
+    }
+    const gates = [...shell.querySelectorAll("#setup-gates dd")].map(node => node.textContent);
+    if (!shell.querySelector("#setup-platform")?.textContent.includes("Axiom ")
+        || !shell.querySelector("#setup-engine")?.textContent
+        || !shell.querySelector("#setup-git")?.textContent
+        || !shell.querySelector("#setup-provider")?.textContent.includes(italian ? "Non verificata" : "Unverified")
+        || gates.length !== 5 || gates.slice(0, 4).some(value => value !== (italian ? "Bloccato" : "Blocked"))
+        || !gates[4].includes("T3") || shell.querySelector("#setup-start")
+        || shell.querySelector("#setup").scrollWidth > shell.querySelector("#setup").clientWidth + 1) {
+        throw new Error("Offline diagnostics granted access, overflowed or lost local information");
+    }
+}
+await verifyDiagnostics(initialLanguage);
+const retry = await waitFor("#setup-recheck:enabled");
+retry.focus();
+if (document.activeElement !== retry) throw new Error("Cannot focus diagnostic retry");
+retry.click();
+await waitFor("#setup-recheck:disabled");
+await waitFor("#setup-recheck:enabled");
+await verifySetup(initialLanguage);
+await waitFor("#setup-project:enabled");
+
 const nextLanguage = initialLanguage === "en" ? "it" : "en";
 languageButton.click();
 await verifyMetadata(nextLanguage);
-await verifySetup(nextLanguage);
+await verifyDiagnostics(nextLanguage);
+(await waitFor("#settings:enabled")).click();
+const diagnostics = await waitFor("#setup-details > summary");
+diagnostics.focus();
+if (document.activeElement !== diagnostics) throw new Error("Cannot focus Settings diagnostics");
+diagnostics.click();
+await waitFor("#setup-details[open]");
+await verifyDiagnostics(nextLanguage);
 
 // Exercise the real implementation form after offline recovery. A complete
 // draft still cannot start a task when the CLI is missing.
@@ -222,6 +258,7 @@ if ((await waitFor("#history-status:enabled")).value !== "1") {
 (await waitFor('#pause-engine[aria-pressed="true"]:enabled')).click();
 await waitFor('#pause-engine[aria-pressed="false"]:enabled');
 await waitFor("#settings-ProjectAgents:enabled");
+await waitFor("#setup-details > summary");
 const agents = () => shell.querySelector("#settings-ProjectAgents");
 const defaults = {
     GlobalAgents: 5, ProjectAgents: 3, RepairCycles: 3, Attempts: 2, Depth: 2,

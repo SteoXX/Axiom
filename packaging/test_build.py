@@ -1,0 +1,90 @@
+"""Offline staging and failure checks. Never install to the host."""
+
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import build
+
+
+class PackagingTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="Axiom è ")
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+
+    def test_mac_layout(self):
+        app = self.work / "Axiom.app"
+        binary = self.work / "desktop"
+        binary.write_bytes(b"fixture")
+        build.app_bundle(binary, "0.2.0", app)
+        contents = app / "Contents"
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleVersion"], "0.2.0")
+        self.assertEqual(info["CFBundleLocalizations"], ["en", "it"])
+        self.assertEqual((contents / "MacOS" / info["CFBundleExecutable"]).read_bytes(), b"fixture")
+        self.assertTrue((contents / "Resources" / info["CFBundleIconFile"]).read_bytes().startswith(b"icns"))
+
+    def test_reject_intel_mac(self):
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            build.package(self.work / "unknown", "0.2.0", self.work, "macos/x86_64")
+
+    def test_reject_stale_default_binary_on_configured_target(self):
+        stale = self.work / "release/axiom-desktop"
+        build.copy(Path(__file__), stale)
+        message = json.dumps({"reason": "compiler-artifact", "executable": str(self.work / "other"),
+                              "target": {"name": "axiom-desktop", "kind": ["bin"]}})
+        with patch.object(build, "output", return_value=message):
+            with self.assertRaisesRegex(ValueError, "build.target"):
+                build.build_release(stale)
+
+    def test_reject_dirty_sources(self):
+        with patch.object(build, "output", return_value=" M Cargo.toml"):
+            with self.assertRaisesRegex(ValueError, "clean"):
+                build.revision()
+
+    @unittest.skipUnless(sys.platform == "linux", "Requires native dpkg tools")
+    def test_reject_missing_webkit(self):
+        with self.assertRaisesRegex(ValueError, "WebKitGTK"):
+            build.package(Path("/bin/true"), "0.2.0", self.work, "linux/x86_64")
+
+    @unittest.skipUnless(sys.platform == "linux", "Requires native dpkg tools")
+    def test_dpkg_respects_running_owner_on_both_upgrade_paths(self):
+        # A nonzero old prerm alone cannot refuse the update. dpkg retries
+        # with the incoming prerm and the special "failed-upgrade" action.
+        root = self.work / "isolated"
+        (root / "var/lib/dpkg").mkdir(parents=True)
+        args = ["dpkg", f"--root={root}", f"--log={root}/dpkg.log", "--force-not-root", "--force-script-chrootless"]
+        stage = self.work / "fixture"
+        build.copy(Path("/bin/dash"), stage / "usr/bin/axiom-desktop", 0o755)
+        build.copy(build.ASSETS / "prerm", stage / "DEBIAN/prerm", 0o755)
+        for version in ("1", "2"):
+            (stage / "DEBIAN/control").write_text(
+                f"Package: axiom-desktop\nVersion: {version}\nArchitecture: amd64\n"
+                "Maintainer: Test <test@example.invalid>\nDescription: Fixture\n"
+            )
+            build.run("dpkg-deb", "--root-owner-group", "--build", stage, self.work / f"{version}.deb")
+        build.run(*args, "--install", self.work / "1.deb")
+        binary = root / "usr/bin/axiom-desktop"
+        with subprocess.Popen([binary, "-c", "read token"], stdin=subprocess.PIPE) as process:
+            try:
+                for command in (["--install", self.work / "2.deb"], ["--remove", "axiom-desktop"]):
+                    result = subprocess.run([*args, *command], capture_output=True, timeout=10)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"Quit Axiom", result.stderr)
+                    self.assertTrue(os.path.samefile(binary, f"/proc/{process.pid}/exe"))
+            finally:
+                process.terminate()
+        build.run(*args, "--install", self.work / "2.deb")
+        build.run(*args, "--remove", "axiom-desktop")
+        self.assertFalse(binary.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

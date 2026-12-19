@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Axiom
+Comment=Plan and review software projects
+Comment[it]=Pianifica e rivedi progetti software
+Exec=/usr/bin/axiom-desktop
+Icon=axiom-desktop
+Terminal=false
+Categories=Development;

@@ -71,7 +71,7 @@ impl Job {
             16 * 1024
         };
         if value.len() > limit {
-            return Err(Error::InvalidInput);
+            return Err(Error::ReviewTooLarge);
         }
         Ok(value)
     }

@@ -64,6 +64,7 @@ pub enum Command {
     Build(ProjectId, i64, Box<axiom_engine::product::build::Action>),
     Product(ProjectId, i64, Box<axiom_engine::product::Action>),
     Discover,
+    StartService,
     Links,
     Eligibility,
     PlanningLink(Box<decisions::Context>),
@@ -130,7 +131,11 @@ type Clarification = Option<(clarification::Run, Option<String>)>;
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
     Product(Result<(), axiom_engine::product::Error>),
-    Discovery(Result<(Discovery, bool), DiscoveryError>),
+    Discovery(
+        Result<(Discovery, bool), DiscoveryError>,
+        crate::setup::Diagnostics,
+    ),
+    Service(Result<(), DiscoveryError>),
     Links(Result<Inventory, LinkError>),
     Eligibility(Result<scheduler::Provider, scheduler::Error>),
     PlanningLink(Option<String>),
@@ -174,7 +179,8 @@ impl Command {
         }
         matches!(
             self,
-            Self::Clarify(_, Clarify::Start(..) | Clarify::Answer(..))
+            Self::StartService
+                | Self::Clarify(_, Clarify::Start(..) | Clarify::Answer(..))
                 | Self::Implement(
                     _,
                     Implementation::Start(..)
@@ -213,11 +219,8 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
         Command::Product(project, sequence, action) => {
             Reply::Product(product::dispatch(ctx, project, sequence, *action).await)
         }
-        Command::Discover => Reply::Discovery(
-            T3.local()
-                .await
-                .map(|(discovery, cli)| (discovery, cli.is_some())),
-        ),
+        Command::Discover => ctx.discover().await,
+        Command::StartService => Reply::Service(ctx.start_service().await),
         Command::Links => Reply::Links(T3.links().await),
         Command::Eligibility => Reply::Eligibility(match crate::scheduler::worker().await {
             Ok(cli) => cli.pool().await,

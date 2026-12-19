@@ -29,6 +29,28 @@ The [adapter](../crates/providers/src/lib.rs) requires a recognizable `t3 v<semv
 
 **Supported** means the CLI advertises the required structured control. **Unsupported** means an operation is absent or outside this adapter. **Unverified** means the evidence is insufficient. The [engine contract](../crates/engine/src/provider.rs) rejects both unsupported and unverified operations before dispatch. Syntax support grants no session, provider or linked-machine authorization.
 
+### Installed desktop setup
+
+Open **Overview** with no selected project, or **Settings → Setup and diagnostics** at any time. Use Tab to move through the checks, Enter or Space to open **Connect T3 Code**, and **Check again** after a change. The language switch preserves the current view. An offline project can hold drafts and saved commands. Local repository checks also require Git. The local engine checks the numeric Git version, CLI version, service reachability and worker receipt independently. Its environment stays fixed while the engine runs. Closing the window alone keeps that environment. After changing PATH or an override, use **Settings → Quit Axiom**, wait for the engine to drain and reopen the desktop. Review any unfinished work before resuming starts. An incompatible owner must be stopped from its original application.
+
+The service check grants no authority to run a task. Confirm your subscription, available models and quota in T3 Code. Axiom cannot attest provider authentication, billing or remaining allowance from the public 0.1.16 CLI. A linked environment is a handoff to T3 only. This build cannot dispatch linked turns or substitute a local runner.
+
+### Dedicated Linux service
+
+For a **new, isolated workspace** only, choose a private, empty T3 home outside the usual T3 data and Axiom profile. Never switch profiles to retry outstanding work. The engine uses the same dedicated home for discovery, execution and recovery. Keep the same environment on each launch. Axiom deliberately does not rewrite a normal T3 profile or silently switch an existing workspace. The following example uses the installed Linux command and an unused directory.
+
+```sh
+T3CODE_HOME="$HOME/.axiom-t3" axiom-desktop
+```
+
+Install any prerequisites separately. Use trusted T3 Code 0.1.16, Python 3.10 or later at `/usr/bin/python3`, Bubblewrap with temporary overlay support, Codex CLI 0.178.0 with an existing ChatGPT login and no existing `/etc/codex`. Do not remove a machine policy. The desktop embeds the [same policy launcher](../scripts/serve_workers.py) and [migration bytes](../crates/providers/tests/fixtures/t3-worker-0.1.16.json) as the manual procedure. A checkout and Rust are unnecessary. Windows and macOS have no qualified worker launcher. A reachable ordinary server on any OS cannot qualify project agents.
+
+Choose **Connect T3 Code → Start dedicated T3 service** only when ready to authorize the localhost server. The action appears for an offline supported CLI with an explicit absolute home. Resume starts in Settings first if paused. The engine records the request, rechecks the CLI and refuses to adopt a running server. The launcher checks versions and existing login status without signing in. The process-specific policy disables delegation and MCP. It does not sandbox commands. The server may have full access to the machine. No agent turn is part of setup.
+
+**Check again** reads the live policy and compares the startup identity, worker capacity and profile defaults. A missing or changed receipt blocks profiled work. Inspect the original process before retrying an unconfirmed start. An engine-owned service survives window closes and is stopped when the engine drains. An independently started service remains externally managed. Reopen with the same profile and explicitly start the service when needed. Never assume a provider turn stopped with the local process.
+
+Offline coverage includes `cargo test --locked -p axiom-background --test process setup_` and on Linux `cargo test --locked -p axiom-providers --lib cli::service`. These use isolated fixtures. A live server, account, model catalog and platform support require separate qualification.
+
 ### Evidence for [#4](https://github.com/SteoXX/Axiom/issues/4)
 
 The live checks below used Ubuntu x64 with npm `t3@0.1.16` and an isolated profile. Versioned [synthetic transcripts](../crates/providers/tests/fixtures/t3-0.1.16.json) also exercise unexpected fields, incomplete responses, missing controls and unknown diagnostics. Native CI checks the launcher fixture and offline shell on all three platforms. Live T3 on Windows and macOS remains untested.

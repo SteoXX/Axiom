@@ -382,7 +382,7 @@ fn bounded_prompt_only_exposes_review_context() {
         .unwrap()
         .diff = "x".repeat(16 * 1024);
     job.packet.candidate.plan.impacts.clear();
-    assert_eq!(job.prompt(), Err(Error::InvalidInput));
+    assert_eq!(job.prompt(), Err(Error::ReviewTooLarge));
     job.packet
         .candidate
         .plan
@@ -406,7 +406,7 @@ fn bounded_prompt_only_exposes_review_context() {
         .unwrap()
         .diff
         .push('x');
-    assert_eq!(job.prompt(), Err(Error::InvalidInput));
+    assert_eq!(job.prompt(), Err(Error::ReviewTooLarge));
 }
 
 #[test]
@@ -847,4 +847,59 @@ fn the_same_changed_line_can_fix_one_view_and_still_block_another() {
     insufficient.findings[0].evidence = "+fixed".into();
     insufficient.resolutions = resolution(&grouped, "+fixed").resolutions;
     assert_eq!(grouped.assess(insufficient), Err(Error::InvalidInput));
+}
+
+#[test]
+fn multi_file_reviews_keep_complete_utf8_patches_or_refuse_the_whole_packet() {
+    use std::fmt::Write;
+
+    let mut packet = packet();
+    let owner = packet.candidate.checks[0].owner.clone();
+    let change = packet.candidate.changes.values_mut().next().unwrap();
+    change.owners.clear();
+    change.diff.clear();
+    let mut job = Job {
+        agent: None,
+        routing: None,
+        id: OperationId::new(),
+        project: packet.candidate.input.project,
+        packet,
+    };
+    for i in 1..=24 {
+        let path = format!("src/filter_{i}.js");
+        let change = job.packet.candidate.changes.values_mut().next().unwrap();
+        change.owners.insert(path.clone(), owner.clone());
+        writeln!(
+            change.diff,
+            "diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,32 @@"
+        )
+        .unwrap();
+        for row in 1..=32 {
+            writeln!(
+                change.diff,
+                "+export const city_{i}_{row} = (item) => item.city === \"Città {row}\";"
+            )
+            .unwrap();
+        }
+        if i == 4 || i == 10 {
+            if i == 10 {
+                assert_eq!(job.prompt(), Err(Error::ReviewTooLarge));
+                job.packet
+                    .candidate
+                    .plan
+                    .impacts
+                    .insert(planning::review::Impact::NewProduct);
+            }
+            job.packet.candidate.validate().unwrap();
+            let text = job.prompt().unwrap();
+            let (_, encoded) = text.split_once("\nPacket:\n").unwrap();
+            let data: serde_json::Value = serde_json::from_str(encoded).unwrap();
+            assert_eq!(
+                data["candidate"]["changes"],
+                json!(job.packet.candidate.changes)
+            );
+        }
+    }
+    job.packet.candidate.validate().unwrap();
+    assert_eq!(job.prompt(), Err(Error::ReviewTooLarge));
 }
