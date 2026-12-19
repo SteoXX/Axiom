@@ -1,5 +1,6 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
 mod analytics;
+pub mod bootstrap;
 mod candidate;
 pub mod catalog;
 mod coordination;
