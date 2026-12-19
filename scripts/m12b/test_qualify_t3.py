@@ -1,5 +1,4 @@
 """Offline gate tests. No installed Codex, T3, service, network or credentials."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -17,8 +16,8 @@ class Gate(historical.Gate):
     limit = 6
 
     def invoke(self, args):
-        if args == ["init"] and "AXIOM_M12B_HOME" not in self.env:
-            for key in ("CODEX_API_KEY", "OPENAI_API_KEY"):
+        if args == ["init"] and not (self.root / "codex").exists():
+            for key in ("CODEX_API_KEY", "OPENAI_API_KEY", "ACCOUNT"):
                 self.env.pop(key, None)
             codex = self.root / "codex"
             codex.write_text("""#!/bin/sh
