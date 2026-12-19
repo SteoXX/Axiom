@@ -172,6 +172,7 @@ impl ReviewThreads for ShippingReview {
         Ok((
             binding,
             ReviewResult::Completed(Report {
+                coverage: coverage(job),
                 vector: c.vector.clone(),
                 criteria,
                 findings: vec![],

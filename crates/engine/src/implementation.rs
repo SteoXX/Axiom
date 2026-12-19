@@ -15,6 +15,12 @@ pub struct Request {
 }
 
 impl Request {
+    pub(crate) fn fits(&self) -> bool {
+        valid_input(&self.brief)
+            && valid_input(&self.criteria)
+            && self.brief.len() + self.criteria.len() <= 7500
+    }
+
     /// Retain the exact text so an interrupted turn can prove it received
     /// these instructions and this acceptance snapshot.
     pub fn prompt(&self) -> String {
@@ -199,12 +205,17 @@ async fn inspect_candidate(
 ) -> Result<Run, Error> {
     if let Some(task) = &run.implementation {
         match task.stage {
-            Stage::Committing if run.completed() => {
-                if let Ok(candidate) = git.inspect(&run).await {
+            Stage::Committing if run.completed() => match git.inspect(&run).await {
+                Ok(candidate) => {
                     run.implementation.as_mut().unwrap().candidate = Some(candidate);
                     advance(journal, &mut run, Stage::Committed).await?;
                 }
-            }
+                Err(error @ (Error::PatchTooLarge | Error::UnsupportedPatch)) => {
+                    advance(journal, &mut run, Stage::Failed).await?;
+                    return Err(error);
+                }
+                Err(_) => {}
+            },
             Stage::Passed | Stage::Committed | Stage::Failed if task.candidate.is_some() => {
                 if !candidate_is_current(git, &run).await {
                     advance(journal, &mut run, Stage::Stale).await?;
@@ -225,7 +236,7 @@ impl<J: Journal, G: Worktrees + CandidateOps, P: FeatureThreads> Feature<J, G, P
         root: &Path,
         request: Request,
     ) -> Result<Run, Error> {
-        if !valid_input(&request.brief) || !valid_input(&request.criteria) {
+        if !request.fits() {
             return Err(Error::InvalidInput);
         }
         TestCommand::parse(&request.command)?;

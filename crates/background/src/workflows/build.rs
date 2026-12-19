@@ -425,6 +425,8 @@ async fn review_current(ctx: &Context, p: &Product) -> Result<(), Error> {
         .await
         .map_err(|error| match error {
             axiom_engine::feature::Error::ReviewTooLarge => Error::ReviewTooLarge,
+            axiom_engine::feature::Error::UnsupportedPatch => Error::UnsupportedPatch,
+            axiom_engine::feature::Error::PatchTooLarge => Error::PatchTooLarge,
             _ => Error::Uncertain,
         })
 }

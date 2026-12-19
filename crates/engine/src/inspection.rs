@@ -1,6 +1,7 @@
 //! An independent reviewer supplies evidence. The engine owns identity,
 //! severity policy, assignment, and the decision to request a repair.
 mod assess;
+mod context;
 mod prompt;
 #[cfg(test)]
 mod tests;
@@ -17,9 +18,7 @@ use crate::{
 };
 pub use assess::decide_finding;
 
-/// A product increment can replace a complete small application in one diff.
-/// Keep both sides of that diff and every check in the independent review.
-pub const MAX_PRODUCT_REVIEW: usize = 32 * 1024;
+pub use context::{Context, Coverage, File, MAX_REVIEW_INPUT};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,6 +63,9 @@ pub struct Packet {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Job {
+    /// Absent only for the original single-packet protocol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Context>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Box<crate::profiles::Pin>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,6 +111,8 @@ pub trait ReviewThreads {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
     pub vector: Vector,
     pub criteria: Vec<Decision>,
     pub findings: Vec<Observation>,

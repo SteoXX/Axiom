@@ -101,6 +101,7 @@ fn packet() -> Packet {
 
 fn report(p: &Packet) -> Report {
     Report {
+        coverage: None,
         vector: p.candidate.vector.clone(),
         criteria: vec![Decision {
             criterion: 1,
@@ -339,6 +340,7 @@ fn bounded_prompt_only_exposes_review_context() {
     packet.prior = packet.assess(report(&packet)).unwrap();
     advance(&mut packet);
     let mut job = Job {
+        context: None,
         agent: None,
         routing: None,
         id: OperationId::new(),
@@ -388,7 +390,7 @@ fn bounded_prompt_only_exposes_review_context() {
         .plan
         .impacts
         .insert(planning::review::Impact::NewProduct);
-    let remaining = MAX_PRODUCT_REVIEW - job.prompt().unwrap().len();
+    let remaining = (32 * 1024) - job.prompt().unwrap().len();
     job.packet
         .candidate
         .changes
@@ -397,7 +399,7 @@ fn bounded_prompt_only_exposes_review_context() {
         .unwrap()
         .diff
         .push_str(&"x".repeat(remaining));
-    assert_eq!(job.prompt().unwrap().len(), MAX_PRODUCT_REVIEW);
+    assert_eq!(job.prompt().unwrap().len(), (32 * 1024));
     job.packet
         .candidate
         .changes
@@ -493,6 +495,7 @@ fn resolution(p: &Packet, citation: &str) -> Report {
 fn grouped_instructions_preserve_earlier_launch_receipts() {
     let packet = grouped(Severity::High, Severity::High);
     let mut job = Job {
+        context: None,
         agent: None,
         routing: None,
         id: OperationId::new(),
@@ -859,13 +862,14 @@ fn multi_file_reviews_keep_complete_utf8_patches_or_refuse_the_whole_packet() {
     change.owners.clear();
     change.diff.clear();
     let mut job = Job {
+        context: None,
         agent: None,
         routing: None,
         id: OperationId::new(),
         project: packet.candidate.input.project,
         packet,
     };
-    for i in 1..=24 {
+    for i in 1..=50 {
         let path = format!("src/filter_{i}.js");
         let change = job.packet.candidate.changes.values_mut().next().unwrap();
         change.owners.insert(path.clone(), owner.clone());
@@ -881,25 +885,170 @@ fn multi_file_reviews_keep_complete_utf8_patches_or_refuse_the_whole_packet() {
             )
             .unwrap();
         }
-        if i == 4 || i == 10 {
-            if i == 10 {
-                assert_eq!(job.prompt(), Err(Error::ReviewTooLarge));
-                job.packet
-                    .candidate
-                    .plan
-                    .impacts
-                    .insert(planning::review::Impact::NewProduct);
-            }
-            job.packet.candidate.validate().unwrap();
-            let text = job.prompt().unwrap();
-            let (_, encoded) = text.split_once("\nPacket:\n").unwrap();
-            let data: serde_json::Value = serde_json::from_str(encoded).unwrap();
-            assert_eq!(
-                data["candidate"]["changes"],
-                json!(job.packet.candidate.changes)
-            );
+        if !matches!(i, 4 | 10 | 24 | 50) {
+            continue;
         }
+        job.context = None;
+        if i >= 10 {
+            assert_eq!(job.prompt(), Err(Error::ReviewTooLarge));
+        }
+        if i == 24 {
+            job.packet
+                .candidate
+                .plan
+                .impacts
+                .insert(planning::review::Impact::NewProduct);
+            assert_eq!(job.prompt(), Err(Error::ReviewTooLarge));
+            job.packet.candidate.plan.impacts.clear();
+        }
+        job.prepare().unwrap();
+        let text = job.prompt().unwrap();
+        let context = job.context.as_ref().unwrap();
+        eprintln!(
+            "{i} files, {} patch, {} input, {} echo",
+            context.patch_bytes, context.input_bytes, context.echo_bytes
+        );
+        let (_, encoded) = text.split_once("\nPacket:\n").unwrap();
+        let data: serde_json::Value = serde_json::from_str(encoded).unwrap();
+        assert_eq!(
+            data["candidate"]["changes"],
+            json!(job.packet.candidate.changes)
+        );
+        assert_eq!(data["files"], json!(context.files));
+        assert_eq!(context.files.len(), i);
+        assert_eq!(context.turns, 1);
+        assert_eq!(context.cost_micros, None);
+        let mut files = context.files.clone();
+        files.sort_by_key(|file| file.start);
+        let mut cursor = 0;
+        for file in files {
+            assert_eq!(file.start, cursor);
+            let section =
+                &job.packet.candidate.changes[&file.repository].diff[file.start..file.end];
+            assert!(section.starts_with(&format!("diff --git a/{} b/{}", file.path, file.path)));
+            assert_eq!(file.hunks, 1);
+            cursor = file.end;
+        }
+        assert_eq!(cursor, context.patch_bytes);
+        let restored: Job = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
+        assert_eq!(restored.prompt().unwrap(), text);
     }
-    job.packet.candidate.validate().unwrap();
-    assert_eq!(job.prompt(), Err(Error::ReviewTooLarge));
+}
+
+fn indexed() -> Job {
+    let packet = packet();
+    let mut job = Job {
+        context: None,
+        agent: None,
+        routing: None,
+        id: OperationId::new(),
+        project: packet.candidate.input.project,
+        packet,
+    };
+    job.prepare().unwrap();
+    job
+}
+
+#[test]
+fn missing_reordered_repeated_or_foreign_coverage_cannot_clear_review() {
+    let mut job = indexed();
+    let mut r = report(&job.packet);
+    r.findings.clear();
+    assert_eq!(job.assess(r.clone()), Err(Error::InvalidInput));
+    let coverage = |files| {
+        Some(Coverage {
+            files,
+            integration: "Checked merge ordering against both consumers".into(),
+        })
+    };
+    for ids in [vec![1], vec![2, 1], vec![1, 1], vec![1, 2, 3], vec![]] {
+        r.coverage = coverage(ids);
+        assert_eq!(job.assess(r.clone()), Err(Error::InvalidInput));
+    }
+    r.coverage = coverage(vec![1, 2]);
+    assert!(job.assess(r.clone()).unwrap().is_empty());
+    let mut foreign = r.clone();
+    foreign.vector.clear();
+    assert!(job.assess(foreign).is_err());
+    r.coverage.as_mut().unwrap().integration.clear();
+    assert!(job.assess(r).is_err());
+    job.context.as_mut().unwrap().files.pop();
+    assert_eq!(job.prompt(), Err(Error::Stale));
+}
+
+#[test]
+fn binary_submodule_duplicated_and_unmapped_sections_fail_closed() {
+    for marker in [
+        "Binary files a/src/other and b/src/other differ",
+        "GIT binary patch",
+        "new file mode 160000",
+        "+bad\0text",
+    ] {
+        let mut job = indexed();
+        job.packet
+            .candidate
+            .changes
+            .values_mut()
+            .next()
+            .unwrap()
+            .diff
+            .push_str(&format!("\n{marker}\n"));
+        assert_eq!(job.prepare(), Err(Error::UnsupportedPatch));
+    }
+    for path in ["src/other", "src/missing"] {
+        let mut job = indexed();
+        job.packet
+            .candidate
+            .changes
+            .values_mut()
+            .next()
+            .unwrap()
+            .diff
+            .push_str(&format!("\ndiff --git a/{path} b/{path}\n+extra\n"));
+        assert_eq!(job.prepare(), Err(Error::InvalidCandidate));
+    }
+}
+
+#[test]
+fn measured_bytes_include_escaping_and_respect_the_selected_context() {
+    use crate::{
+        profiles::{Catalog, Slot},
+        routing::Policy,
+    };
+    let mut job = indexed();
+    // Escaping this text twice comes close to the entire echo allocation.
+    job.packet
+        .candidate
+        .changes
+        .values_mut()
+        .next()
+        .unwrap()
+        .diff
+        .push_str(&"\\".repeat(60 * 1024));
+    job.prepare().unwrap();
+    let c = job.context.as_ref().unwrap();
+    eprintln!("escaping: {} input, {} echo", c.input_bytes, c.echo_bytes);
+    assert!(c.input_bytes < MAX_REVIEW_INPUT && c.echo_bytes > 240 * 1024);
+    assert!(c.echo_bytes <= 256 * 1024);
+    let pin = &Catalog::default().pins().agents[&Slot::Reviewer];
+    let mut decision = Policy::default().preview(Slot::Reviewer, pin, None);
+    let chosen = decision
+        .alternatives
+        .iter_mut()
+        .find(|a| Some(a.model) == decision.chosen)
+        .unwrap();
+    chosen.candidate.context_tokens = Some(c.input_bytes as u64);
+    job.routing = Some(Box::new(decision));
+    assert_eq!(job.prepare(), Err(Error::ReviewTooLarge));
+    job.routing = None;
+    job.packet
+        .candidate
+        .changes
+        .values_mut()
+        .next()
+        .unwrap()
+        .diff
+        .push_str(&"\\".repeat(5000));
+    assert_eq!(job.prepare(), Err(Error::ReviewTooLarge));
+    assert!(job.context.is_none());
 }

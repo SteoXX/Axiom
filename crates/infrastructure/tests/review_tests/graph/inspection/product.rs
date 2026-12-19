@@ -175,7 +175,9 @@ async fn product_reopens_after_fast_forward_and_queues_only_the_next_increment()
     assert_ne!(second.execution().unwrap().active, Some(receipt.run));
     assert_eq!(db.generations(p.project).await.unwrap().len(), 2);
     let next = reserve(&db, "backend").await;
-    let backend = Threads::new(Some(BACKEND), Some(candidate(&original)));
+    let mut backend = Threads::new(Some(BACKEND), Some(candidate(&original)));
+    let content = format!("{VERSION}\n{}", "generated product data è\n".repeat(2800));
+    backend.value = &content;
     let trees = axiom_infrastructure::worktree_root(&profile).await.unwrap();
     assert_eq!(
         drive(&db, &next, &backend, Step::Start(&trees)).await,
@@ -190,12 +192,24 @@ async fn product_reopens_after_fast_forward_and_queues_only_the_next_increment()
     );
     let final_intent = reviewed(&db, &second, BACKEND_CHECK, candidate(&change)).await;
     let checkpoint = final_intent.execution().unwrap().pending.as_ref().unwrap();
+    let review = db.review(checkpoint.run).await.unwrap().unwrap();
+    let ctx = review.job.context.as_ref().unwrap();
+    assert!(ctx.input_bytes > 64 * 1024);
+    assert_eq!(ctx.files.len(), 1);
+    eprintln!(
+        "single product file: {} patch, {} input, {} echo",
+        ctx.patch_bytes, ctx.input_bytes, ctx.echo_bytes
+    );
     assert_eq!(checkpoint.increments, ["backend"]);
     assert!(checkpoint.checks.iter().any(|c| c == CONTRACT_CHECK));
     let b = final_intent.execution().unwrap();
     bootstrap::advance(&b.directory, b.base.as_ref().unwrap(), &checkpoint.head)
         .await
         .unwrap();
+    assert_eq!(
+        fs::read_to_string(b.directory.join(BACKEND)).unwrap(),
+        content
+    );
     let sealed = acknowledge(&db, &final_intent).await;
     assert!(sealed.next().is_none());
     assert!(sealed.ready_to_package());

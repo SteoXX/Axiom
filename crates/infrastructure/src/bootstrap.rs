@@ -331,7 +331,17 @@ async fn archive(directory: &Path, head: &CommitId, output: &Path) -> Result<Vec
     verify(directory, head).await?;
     let paths = safe_tree(directory, head).await?;
     check_exports(directory, &paths).await?;
-    let bytes = command(directory, &["archive", "--format=zip", head.as_str()]).await?;
+    let (_, bytes) = git::run_git(
+        directory,
+        &["archive", "--format=zip", head.as_str()],
+        git::Mode::Archive,
+    )
+    .await
+    .map_err(|e| match e {
+        axiom_engine::feature::Error::Uncertain => Error::Uncertain,
+        axiom_engine::feature::Error::ArchiveTooLarge => Error::ArchiveTooLarge,
+        _ => Error::Unavailable,
+    })?;
     if !bytes.starts_with(b"PK\x03\x04") || !bytes.ends_with(head.as_str().as_bytes()) {
         return Err(Error::Invalid);
     }
@@ -517,6 +527,7 @@ mod tests {
         let output = f.profile.join("Archivio città.zip");
         package(&f.repo, &head, &output).await.unwrap();
         let bytes = local::read(&output).unwrap();
+        eprintln!("72-module ZIP: {} bytes", bytes.len());
         for group in ["domain", "views", "checks"] {
             for index in 0..24 {
                 let name = format!("{group}/module-{index}.js");
@@ -528,6 +539,31 @@ mod tests {
             inspect_package(&f.repo, &head, &output).await,
             Err(Error::Stale)
         );
+    }
+
+    #[tokio::test]
+    async fn archive_limit_never_writes_a_partial_zip() {
+        let f = Fixture::new();
+        let base = f.init().await;
+        // Reproducible, poorly compressible data exercises the real Git pipe
+        // independently of the per-increment patch budget.
+        let mut bytes = Vec::with_capacity(17 * 1024 * 1024);
+        let mut state = 17u32;
+        for _ in 0..17 * 1024 * 256 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            bytes.extend_from_slice(&state.to_le_bytes());
+        }
+        let head = f
+            .candidate(|dir| local::write(dir.join("data"), &bytes).unwrap())
+            .await;
+        advance(&f.repo, &base, &head).await.unwrap();
+        let output = f.profile.join("archive.zip");
+        assert_eq!(
+            package(&f.repo, &head, &output).await,
+            Err(Error::ArchiveTooLarge)
+        );
+        assert!(!output.exists());
+        verify(&f.repo, &head).await.unwrap();
     }
 
     #[tokio::test]

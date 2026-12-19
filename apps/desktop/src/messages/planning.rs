@@ -194,6 +194,10 @@ impl Language {
                     "Check the registered checkout and commands.",
                     "Controlla la copia locale registrata e i comandi.",
                 ),
+                Invalid::WorkerContext(_) => tr(
+                    "The worker brief is too large. Shorten the objective, paths or instructions, or split the task. Approval is blocked.",
+                    "Le istruzioni per il worker sono troppo lunghe. Riduci obiettivo, percorsi o istruzioni oppure suddividi l’attività. Approvazione bloccata.",
+                ),
                 Invalid::Check(_) | Invalid::UncoveredCriterion(_) => tr(
                     "Every task and criterion needs an allowed check.",
                     "Ogni attività e criterio richiede una verifica autorizzata.",

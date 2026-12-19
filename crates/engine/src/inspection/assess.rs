@@ -57,6 +57,23 @@ impl Candidate {
             {
                 return Err(Error::InvalidCandidate);
             }
+            if change.diff.contains('\0')
+                || change.diff.lines().any(|line| {
+                    line.starts_with("Binary files ")
+                        || line == "GIT binary patch"
+                        || line.starts_with("Submodule ")
+                        || matches!(
+                            line,
+                            "old mode 160000"
+                                | "new mode 160000"
+                                | "new file mode 160000"
+                                | "deleted file mode 160000"
+                        )
+                        || line.starts_with("index ") && line.ends_with(" 160000")
+                })
+            {
+                return Err(Error::UnsupportedPatch);
+            }
             let headers = change
                 .diff
                 .lines()

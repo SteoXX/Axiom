@@ -234,6 +234,8 @@ pub(super) async fn isolated_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, E
 
 pub(super) enum Mode {
     Normal,
+    Patch,
+    Archive,
     Isolated,
     MergeTree,
     SymbolicRef,
@@ -255,7 +257,11 @@ pub(super) async fn run_git(
                 .env(format!("GIT_{role}_DATE"), format!("@{timestamp} +0000"));
         }
     }
-    if !matches!(mode, Mode::Normal) {
+    if matches!(mode, Mode::Patch) {
+        // Binary-diff diagnostics are evidence, not localized display text.
+        command.env("LC_ALL", "C");
+    }
+    if !matches!(mode, Mode::Normal | Mode::Patch) {
         // No URL rewriting, custom templates or global filters in a check copy.
         command
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -288,15 +294,19 @@ pub(super) async fn run_git(
     let mut child = OwnedChild::spawn(command).map_err(|_| Error::Git)?;
     let stdout = child.0.stdout().take().ok_or(Error::Git)?;
     let result = timeout(Duration::from_secs(60), async {
-        const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
+        let (limit, overflow) = match mode {
+            Mode::Patch => (1024 * 1024, Error::PatchTooLarge),
+            Mode::Archive => (16 * 1024 * 1024, Error::ArchiveTooLarge),
+            _ => (16 * 1024 * 1024, Error::Git),
+        };
         let mut bytes = Vec::new();
         stdout
-            .take(MAX_OUTPUT + 1)
+            .take(limit + 1)
             .read_to_end(&mut bytes)
             .await
             .map_err(|_| Error::Git)?;
-        if bytes.len() as u64 > MAX_OUTPUT {
-            return Err(Error::Git);
+        if bytes.len() as u64 > limit {
+            return Err(overflow);
         }
         let code = child.0.wait().await.map_err(|_| Error::Git)?.code();
         match code {

@@ -132,7 +132,10 @@ impl Review {
 
     pub fn clear(&self) -> bool {
         matches!(self.stage, Stage::Reviewed | Stage::Exhausted)
-            && self.report.is_some()
+            && self
+                .report
+                .as_ref()
+                .is_some_and(|report| self.job.covers(report))
             && !self.findings.iter().any(Finding::blocking)
     }
 
@@ -153,6 +156,23 @@ impl Review {
             && !self.disputed()
             && self.findings.iter().any(|f| self.eligible(f))
     }
+}
+
+async fn check_review_budget(db: &mut sqlx::SqliteConnection, job: &Job) -> Result<(), Error> {
+    let Some(pin) = &job.agent else {
+        return Ok(());
+    };
+    let spent: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT operation) FROM review_events WHERE run_id=?")
+            .bind(job.packet.candidate.run.to_string())
+            .fetch_one(db)
+            .await
+            .map_err(storage)?;
+    let needed = job.context.as_ref().ok_or(Error::InvalidInput)?.turns;
+    if spent + i64::from(needed) > i64::from(pin.profile.definition.budget) {
+        return Err(Error::Provider(axiom_engine::clarification::Error::Limit));
+    }
+    Ok(())
 }
 
 fn storage<T>(_: T) -> Error {
@@ -282,7 +302,6 @@ impl SqliteJournal {
             tx.commit().await.map_err(storage)?;
             return Ok(None);
         }
-        candidate.validate()?;
         let (prior, prior_changes, stopped, optional_limits) = previous
             .map(|p| {
                 let (prior, changes) = if p.stage == Stage::Unsent {
@@ -294,6 +313,7 @@ impl SqliteJournal {
             })
             .unwrap_or_default();
         let mut job = Job {
+            context: None,
             routing: g
                 .routing(axiom_engine::profiles::Slot::Reviewer, false)?
                 .map(Box::new),
@@ -311,7 +331,10 @@ impl SqliteJournal {
         };
         // Preserve the typed size rejection before the adapter maps it to
         // invalid input. No review reservation or provider preflight is needed.
-        job.prompt()?;
+        job.prepare()?;
+        // Fail locally on an exhausted run. Repeat under the write lock to
+        // close the race with a concurrent reservation during discovery.
+        check_review_budget(&mut *self.pool.acquire().await.map_err(storage)?, &job).await?;
         let requested_route = cli.review_route(&job);
         let expected = if let Some(decision) = &job.routing {
             Some(decision.profile()?)
@@ -346,18 +369,7 @@ impl SqliteJournal {
         {
             return Err(Error::Stale);
         }
-        if let Some(pin) = &job.agent {
-            let spent: i64 = sqlx::query_scalar(
-                "SELECT count(DISTINCT operation) FROM review_events WHERE run_id=?",
-            )
-            .bind(run.to_string())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?;
-            if spent >= i64::from(pin.profile.definition.budget) {
-                return Err(Error::Provider(axiom_engine::clarification::Error::Limit));
-            }
-        }
+        check_review_budget(&mut tx, &job).await?;
         if let Some(decision) = job.routing.take() {
             let checked =
                 crate::routing::admitted(*decision, &current, &provider, 1).map_err(storage)?;
@@ -473,7 +485,7 @@ impl SqliteJournal {
             ReviewResult::Running => review.stage = Stage::Running,
             ReviewResult::Failed => review.stage = Stage::Failed,
             ReviewResult::Completed(report) => {
-                let assessed = review.job.packet.assess(report.clone());
+                let assessed = review.job.assess(report.clone());
                 // Never promote a previously failed review to a clean
                 // result or infer a new charge from another observation.
                 if recovering

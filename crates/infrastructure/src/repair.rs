@@ -15,6 +15,7 @@ fn failure(error: ScheduleError) -> Error {
     match error {
         ScheduleError::Storage => Error::Storage,
         ScheduleError::Stale | ScheduleError::Unapproved => Error::Stale,
+        ScheduleError::RepairTooLarge => Error::RepairTooLarge,
         ScheduleError::Limit => Error::Provider(axiom_engine::clarification::Error::Limit),
         _ => Error::InvalidInput,
     }

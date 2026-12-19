@@ -120,6 +120,7 @@ pub enum Error {
     Unapproved,
     Invalid,
     Confirmation,
+    RepairTooLarge,
     Limit,
 }
 
@@ -578,6 +579,7 @@ impl Schedule {
             return Err(Error::Unapproved);
         }
         plan.validate(&g.input).map_err(|_| Error::Invalid)?;
+        crate::execution::check_worker_inputs(g).map_err(|_| Error::Invalid)?;
         let policy = Policy {
             settings: &workspace.settings,
             permitted: true,

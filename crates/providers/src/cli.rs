@@ -34,7 +34,7 @@ impl<'a> Input<'a> {
         match self {
             Self::Standard(s) if s.len() <= MAX_INPUT => Ok(s),
             Self::Review(s) if s.len() <= MAX_REVIEW_INPUT => Ok(s),
-            Self::Inspection(s) if s.len() <= axiom_engine::inspection::MAX_PRODUCT_REVIEW => Ok(s),
+            Self::Inspection(s) if s.len() <= axiom_engine::inspection::MAX_REVIEW_INPUT => Ok(s),
             _ => Err(DiscoveryError::InvalidOutput),
         }
     }
@@ -538,7 +538,7 @@ mod tests {
         assert!(Input::Standard(&text).bounded().is_err());
         assert_eq!(Input::Review(&text).bounded().unwrap(), text);
         assert!(Input::Review(&(text + "x")).bounded().is_err());
-        let largest = "è".repeat(axiom_engine::inspection::MAX_PRODUCT_REVIEW / 2);
+        let largest = "è".repeat(axiom_engine::inspection::MAX_REVIEW_INPUT / 2);
         assert!(Input::Inspection(&largest).bounded().is_ok());
         assert!(Input::Inspection(&(largest + "x")).bounded().is_err());
     }

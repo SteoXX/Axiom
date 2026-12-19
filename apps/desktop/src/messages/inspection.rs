@@ -24,6 +24,10 @@ pub(crate) struct ReviewLabels {
     pub attempts: &'static str,
     pub cycles: &'static str,
     pub evidence: &'static str,
+    pub files: &'static str,
+    pub coverage: &'static str,
+    pub integrated: &'static str,
+    pub input: &'static str,
     pub findings: &'static str,
     pub owner: &'static str,
     pub impact: &'static str,
@@ -51,8 +55,8 @@ impl Language {
             inspect: tr("Check original review", "Controlla revisione originale"),
             repair: tr("Repair and recheck", "Correggi e verifica"),
             instructions: tr(
-                "Send the diff and checks to a new T3 Codex session. Repair also authorizes the original workers to make scoped fixes, rerun checks and repeat review within these limits.",
-                "Invia le modifiche e le verifiche a una nuova sessione T3 Codex. La correzione autorizza anche i worker originali a intervenire nel proprio ambito, rieseguire le verifiche e ripetere la revisione entro questi limiti.",
+                "One T3 Codex turn reviews the complete diff and checks together. Cost is unknown. Repair also authorizes the original workers to make scoped fixes, rerun checks and repeat review within these limits.",
+                "Un turno T3 Codex esamina insieme tutte le modifiche e le verifiche. Costo sconosciuto. La correzione autorizza anche i worker originali a intervenire nel proprio ambito, rieseguire le verifiche e ripetere la revisione entro questi limiti.",
             ),
             batch: tr(
                 "Authorize one batch of fixes, checks and a new independent review.",
@@ -69,6 +73,10 @@ impl Language {
             attempts: tr("Attempts per problem", "Tentativi per problema"),
             cycles: tr("Repair cycles", "Cicli di correzione"),
             evidence: tr("Review evidence", "Evidenze della revisione"),
+            files: tr("Files", "File"),
+            coverage: tr("Review scope", "Ambito della revisione"),
+            integrated: tr("Integration assessment", "Valutazione dell’integrazione"),
+            input: tr("Input", "Dati inviati"),
             findings: tr("Findings", "Problemi rilevati"),
             owner: tr("Owner", "Responsabile"),
             impact: tr("Impact", "Impatto"),
@@ -101,8 +109,8 @@ impl Language {
                 "Revisione non inviata. Puoi avviarla di nuovo.",
             ),
             Failed => self.translated(
-                "Review failed. Check the original session in T3.",
-                "Revisione non riuscita. Controlla la sessione originale in T3.",
+                "Review failed or coverage is incomplete. Check the original session in T3.",
+                "Revisione non riuscita o copertura incompleta. Controlla la sessione originale in T3.",
             ),
             Stale => self.translated(
                 "Candidate changed. Review evidence is out of date.",
@@ -147,8 +155,24 @@ impl Language {
             Error::Busy => self.problem(Provider::Limit),
             Error::Provider(Provider::ProjectAmbiguous) => self.pipeline().profile,
             Error::ReviewTooLarge => self.translated(
-                "Review could not start. Split the work into smaller changes. The complete input must fit 16 KiB, or 32 KiB for a new product.",
-                "Revisione non avviata. Dividi il lavoro in modifiche più piccole. Il limite totale è di 16 KiB, o 32 KiB per un nuovo prodotto."
+                "Review could not start. Split the work into smaller changes. The full input must fit 128 KiB and the selected model’s context.",
+                "Revisione non avviata. Dividi il lavoro in modifiche più piccole. Il contenuto completo deve rientrare in 128 KiB e nel contesto del modello selezionato."
+            ),
+            Error::UnsupportedPatch => self.translated(
+                "Review stopped. Binary changes, submodules and non-UTF-8 patches require manual inspection.",
+                "Revisione interrotta. Modifiche binarie, sottomoduli e patch non UTF-8 richiedono un controllo manuale."
+            ),
+            Error::PatchTooLarge => self.translated(
+                "The Git patch exceeds 1 MiB. Keep the original branch and split the work.",
+                "La patch Git supera 1 MiB. Conserva il ramo originale e suddividi il lavoro."
+            ),
+            Error::ArchiveTooLarge => self.translated(
+                "The ZIP exceeds 16 MiB. No archive was written. Keep the product checkout and package it manually.",
+                "Il file ZIP supera 16 MiB. Nessun archivio creato. Conserva la copia del prodotto e crea il pacchetto manualmente."
+            ),
+            Error::RepairTooLarge => self.translated(
+                "The complete repair brief exceeds the worker limit. No repair was queued. Inspect the findings manually.",
+                "Le istruzioni complete superano il limite del worker. Nessuna correzione in coda. Controlla manualmente i problemi."
             ),
             Error::InvalidInput | Error::Provider(Provider::InvalidInput) => self.translated(
                 "Check the candidate and review evidence.",
@@ -189,7 +213,7 @@ fn review_controls_states_and_findings_are_localized() {
     }
     for language in [en, it] {
         let warning = language.review_error(Error::ReviewTooLarge);
-        assert!(warning.contains("16 KiB") && warning.contains("32 KiB"));
+        assert!(warning.contains("128 KiB"));
     }
     use Stage::*;
     for stage in [

@@ -14,6 +14,7 @@ pub enum Invalid {
     Capability(RepositoryId),
     EmptyField,
     TaskCount,
+    WorkerContext(TaskId),
     DuplicateTask(TaskId),
     Dependency(TaskId),
     Cycle,

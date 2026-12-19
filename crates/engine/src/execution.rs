@@ -68,6 +68,31 @@ pub fn local_writer(g: &Generation) -> Option<(&Task, &Registration)> {
 }
 
 pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
+    let guidance = g
+        .agent(crate::profiles::Slot::Worker)?
+        .map_or_else(String::new, |p| p.guidance());
+    compose(g, task, &guidance)
+}
+
+/// Sizing does not need or grant provider access. In particular a missing
+/// route must not be reported as a size error while editing an offline plan.
+pub(crate) fn check_worker_inputs(g: &Generation) -> Result<(), crate::planning::Invalid> {
+    let Some(plan) = g.plan() else { return Ok(()) };
+    let guidance = g
+        .workspace
+        .as_ref()
+        .and_then(|w| w.settings.profiles.as_ref())
+        .and_then(|p| p.agents.get(&crate::profiles::Slot::Worker))
+        .map_or_else(String::new, |p| p.guidance());
+    for task in &plan.tasks {
+        if writer(task).is_some() && compose(g, task, &guidance).is_err() {
+            return Err(crate::planning::Invalid::WorkerContext(task.id.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn compose(g: &Generation, task: &Task, guidance: &str) -> Result<Request, Error> {
     let scope = writer(task).ok_or(Error::InvalidInput)?;
     let repo = g
         .input
@@ -75,9 +100,6 @@ pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
         .iter()
         .find(|r| r.id == scope.repository)
         .ok_or(Error::InvalidInput)?;
-    let guidance = g
-        .agent(crate::profiles::Slot::Worker)?
-        .map_or_else(String::new, |p| p.guidance());
     let brief = format!(
         "{guidance}Request context: {}\nTask {}: {}\n{}\nExpected output: {}\nConventions: {}\nRead only within: {}\nWrite only within: {}\nLeave all changes in the checkout. Axiom runs the checks independently.",
         if g.plan().is_some_and(|p| p.tasks.len() == 1) {
@@ -105,13 +127,7 @@ pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
         })
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
-    if !crate::clarification::valid_input(&brief)
-        || !crate::clarification::valid_input(&criteria)
-        || brief.len() + criteria.len() > 7500
-    {
-        return Err(Error::InvalidInput);
-    }
-    Ok(Request {
+    let request = Request {
         brief,
         criteria,
         command: task
@@ -120,7 +136,26 @@ pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
             .ok_or(Error::InvalidInput)?
             .command
             .clone(),
-    })
+    };
+    // The full private path and exact commit are known only after the
+    // dependency copies exist. Include every known scope now and validate
+    // again with the real paths before creating or registering a writer.
+    let mut scoped = request.clone();
+    for read in task
+        .scopes
+        .iter()
+        .filter(|s| s.repository != scope.repository)
+    {
+        prerequisite(&mut scoped, read, "", "");
+    }
+    scoped.fits().then_some(request).ok_or(Error::InvalidInput)
+}
+
+fn prerequisite(request: &mut Request, read: &Scope, revision: &str, path: &str) {
+    request.brief.push_str(&format!(
+        "\nRead-only prerequisite {} at Git revision {} in {}. Read only {}. Never modify that copy.",
+        read.repository, revision, path, read.read.join(", ")
+    ));
 }
 
 fn check_route(launch: &Launch, threads: &impl FeatureThreads) -> Result<(), Error> {
@@ -179,10 +214,12 @@ pub async fn start_pinned<J: Journal, G: Worktrees + CandidateOps, P: FeatureThr
             .get(&read.repository)
             .ok_or(Error::Destination)?;
         let path = copy.check_path();
-        request.brief.push_str(&format!(
-            "\nRead-only prerequisite {} at Git revision {} in {}. Read only {}. Never modify that copy.",
-            read.repository, copy.base, path.to_str().ok_or(Error::InvalidInput)?, read.read.join(", ")
-        ));
+        prerequisite(
+            &mut request,
+            read,
+            &copy.base,
+            path.to_str().ok_or(Error::InvalidInput)?,
+        );
     }
     worker.implement(0, repo.path()?, root, request).await
 }

@@ -141,6 +141,9 @@ fn message(l: Language, operation: Operation) -> &'static str {
         Operation::Finished(Err(error)) => match error {
             Error::Stale => l.translated("This revision changed. Refresh and review the latest version.","Revisione modificata. Aggiorna e controlla l’ultima versione."),
             Error::ReviewTooLarge => l.review_error(axiom_engine::feature::Error::ReviewTooLarge),
+            Error::UnsupportedPatch => l.review_error(axiom_engine::feature::Error::UnsupportedPatch),
+            Error::PatchTooLarge => l.review_error(axiom_engine::feature::Error::PatchTooLarge),
+            Error::ArchiveTooLarge => l.review_error(axiom_engine::feature::Error::ArchiveTooLarge),
             Error::Unavailable => l.translated("Check T3 Code, the planning model and project access.","Verifica T3 Code, il modello di pianificazione e l’accesso al progetto."),
             Error::Storage => l.translated("Could not read the journal. Check the profile and refresh.","Impossibile leggere il registro. Verifica il profilo e aggiorna."),
             Error::Denied => l.translated("Check the engine status, project permissions and required decisions.","Verifica lo stato del motore, i permessi del progetto e le decisioni richieste."),
