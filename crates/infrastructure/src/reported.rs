@@ -40,11 +40,8 @@ impl SqliteJournal {
         if !report.valid() || !failure_line.is_empty() {
             return Err(Error::Invalid);
         }
-        let catalog = self.catalog().await.map_err(storage)?;
-        let project = catalog.project(probe.project).ok_or(Error::Stale)?;
-        if project.archived || !project.repositories.contains(&probe.repository) {
-            return Err(Error::Stale);
-        }
+        crate::defects::registered(&mut *self.pool.acquire().await.map_err(storage)?, &probe)
+            .await?;
         let pin = parallel::pin(&probe.repository)
             .await
             .map_err(|_| Error::Unavailable)?;
@@ -54,25 +51,8 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        let saved: Option<String> =
-            sqlx::query_scalar("SELECT repositories FROM projects WHERE id=? AND archived=0")
-                .bind(probe.project.to_string())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(storage)?;
-        if !serde_json::from_str::<Vec<axiom_engine::catalog::Repository>>(
-            &saved.ok_or(Error::Stale)?,
-        )
-        .map_err(storage)?
-        .contains(&probe.repository)
-            || coordination::paused(&mut tx).await.map_err(storage)?
-        {
-            return Err(Error::Denied);
-        }
-        sqlx::query("INSERT INTO functional_probes(operation,project_id,repository_id,base,probe) VALUES(?,?,?,?,?)")
-            .bind(operation.to_string()).bind(probe.project.to_string()).bind(probe.repository.id.to_string())
-            .bind(pin.base.to_string()).bind(serde_json::to_string(&probe).map_err(storage)?)
-            .execute(&mut *tx).await.map_err(storage)?;
+        crate::defects::registered(&mut tx, &probe).await?;
+        crate::defects::record_probe(&mut tx, operation, &pin, &probe).await?;
         sqlx::query("INSERT INTO functional_results(operation,outcome,report) VALUES(?,?,?)")
             .bind(operation.to_string())
             .bind(serde_json::to_string(&Outcome::NeedsEvidence).map_err(storage)?)
@@ -100,12 +80,7 @@ impl SqliteJournal {
         operation: OperationId,
         write: String,
     ) -> Result<RunId, Error> {
-        let row = self
-            .observations(project)
-            .await?
-            .into_iter()
-            .find(|row| row.operation == operation)
-            .ok_or(Error::Stale)?;
+        let row = self.observation(project, operation).await?;
         if !matches!(row.probe.source, Source::Reported { .. })
             || row.probe.classify_report(&row.receipts) != (Outcome::Confirmed, row.report.clone())
         {

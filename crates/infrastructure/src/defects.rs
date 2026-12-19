@@ -22,6 +22,18 @@ fn storage<T>(_: T) -> Error {
 }
 
 async fn permitted(db: &mut SqliteConnection, probe: &Probe) -> Result<(), Error> {
+    if !probe
+        .repository
+        .registration
+        .checks
+        .contains(&probe.command)
+    {
+        return Err(Error::Denied);
+    }
+    registered(db, probe).await
+}
+
+pub(super) async fn registered(db: &mut SqliteConnection, probe: &Probe) -> Result<(), Error> {
     let saved: Option<String> =
         sqlx::query_scalar("SELECT repositories FROM projects WHERE id=? AND archived=0")
             .bind(probe.project.to_string())
@@ -30,16 +42,23 @@ async fn permitted(db: &mut SqliteConnection, probe: &Probe) -> Result<(), Error
             .map_err(storage)?;
     let repos: Vec<Repository> =
         serde_json::from_str(&saved.ok_or(Error::Stale)?).map_err(storage)?;
-    if !repos.contains(&probe.repository)
-        || !probe
-            .repository
-            .registration
-            .checks
-            .contains(&probe.command)
-        || coordination::paused(db).await.map_err(storage)?
-    {
+    if !repos.contains(&probe.repository) || coordination::paused(db).await.map_err(storage)? {
         return Err(Error::Denied);
     }
+    Ok(())
+}
+
+pub(super) async fn record_probe(
+    db: &mut SqliteConnection,
+    operation: OperationId,
+    pin: &Pin,
+    probe: &Probe,
+) -> Result<(), Error> {
+    sqlx::query("INSERT INTO functional_probes(operation,project_id,repository_id,base,probe) VALUES(?,?,?,?,?)")
+                    .bind(operation.to_string()).bind(probe.project.to_string())
+                    .bind(probe.repository.id.to_string()).bind(pin.base.to_string())
+                    .bind(serde_json::to_string(&probe).map_err(storage)?)
+                    .execute(&mut *db).await.map_err(storage)?;
     Ok(())
 }
 
@@ -147,11 +166,7 @@ impl SqliteJournal {
                 .map_err(storage)?;
             permitted(&mut tx, &probe).await?;
             if attempt == 1 {
-                sqlx::query("INSERT INTO functional_probes(operation,project_id,repository_id,base,probe) VALUES(?,?,?,?,?)")
-                    .bind(operation.to_string()).bind(probe.project.to_string())
-                    .bind(probe.repository.id.to_string()).bind(pin.base.to_string())
-                    .bind(serde_json::to_string(&probe).map_err(storage)?)
-                    .execute(&mut *tx).await.map_err(storage)?;
+                record_probe(&mut tx, operation, &pin, &probe).await?;
             }
             sqlx::query("INSERT INTO functional_checks(operation,attempt,owner,checkout,output) VALUES(?,?,?,?,?)")
                 .bind(operation.to_string())
