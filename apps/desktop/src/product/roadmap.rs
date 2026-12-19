@@ -255,7 +255,7 @@ pub(super) fn Decision(l: Language, p: Product, editor: Editor, disabled: bool) 
                     p {class:"notice",{l.translated("Assign these fields to increments","Assegna questi campi agli incrementi")} " · "
                         {missing.iter().map(|f|label(l,*f)).collect::<Vec<_>>().join(", ")}}
                 }
-                button {id:"approve-roadmap",class:"primary",disabled:disabled||open||!missing.is_empty(),onclick:move |_|editor.submit(id,seq,Action::Approve),
+                button {id:"approve-roadmap",class:"primary",disabled:disabled||open||!missing.is_empty()||(p.brief.visual && p.reference().is_none()),onclick:move |_|editor.submit(id,seq,Action::Approve),
                     {l.translated("Approve roadmap","Approva piano")}}
                 details {class:"product-fold",summary {{l.translated("Request changes","Richiedi modifiche")}}
                     label {{l.translated("Reason","Motivo")}
@@ -328,6 +328,11 @@ fn Snapshot(l: Language, p: Product) -> Element {
             }
             for (q,a) in &p.answers {div {strong {"{q}"} p {"{a}"}}}
             if !p.rejection.is_empty(){p {class:"notice","{p.rejection}"}}
+            if let Some(design)=&p.design {
+                details {class:"product-fold",summary {"{Page::Design.title(l)} · v{design.revision}"}
+                    design::Archive {l,design:design.clone()}
+                }
+            }
             Overview {l,p}
         }
     }

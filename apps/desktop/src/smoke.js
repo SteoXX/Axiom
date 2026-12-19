@@ -141,6 +141,7 @@ for (const language of [nextLanguage, initialLanguage]) {
         throw new Error("Offline product draft or locale lost");
     }
 }
+(await waitFor("#product-visual:enabled")).click();
 (await waitFor("#save-brief:enabled")).click();
 await until(() => shell.querySelector(".product-state")?.textContent.includes("v1"),
     () => "Brief was not recorded offline");
@@ -149,6 +150,43 @@ await until(() => shell.querySelector(".product-state")?.textContent.includes("v
 if ((await waitFor("#product-idea:enabled")).value !== idea.value) {
     throw new Error("Saved brief was not restored");
 }
+// A manually written roadmap and a visual decision require no agent turn.
+// Keep the command inert. This probe grants no build or repository access.
+dioxus.send("design");
+(await waitFor("[data-product-page=Roadmap]:enabled")).click();
+(await waitFor("#manual-roadmap:enabled")).click();
+await waitFor("#save-roadmap:disabled");
+const planFields = shell.querySelectorAll(".product-grid > :first-child textarea");
+const planValues = [idea.value, "Offline", "Static site", "Portable", "Server", "No sync",
+    "Local data", "Cloud", "Open entry", "Entry is readable", "Missing data", "Open index.html", "",
+    "map", "M1", "Show accessible parks", "Read a park entry", "A park is visible", "", ".", "test"];
+if (planFields.length !== planValues.length) throw new Error("Missing roadmap fields");
+planFields.forEach((field, i) => {
+    field.value = planValues[i];
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+(await waitFor("#save-roadmap:enabled")).click();
+await waitFor("#approve-roadmap:disabled");
+(await waitFor("#open-design:enabled")).click();
+(await waitFor("#explore-design:enabled")).click();
+for (const name of ["workspace", "board", "focus"]) {
+    if (!(await waitFor(".concept.mock-" + name)).textContent.includes("Show accessible parks")) {
+        throw new Error("Concept is missing the product journey");
+    }
+}
+(await waitFor(".concept-card .enlarge:enabled")).click();
+(await waitFor(".enlarged .enlarge:enabled")).click();
+await waitFor(".concept-card:nth-child(3)");
+await enter(".concept-card textarea", "Keep keyboard navigation");
+(await waitFor(".concept-card .annotate:enabled")).click();
+await until(() => shell.querySelector(".product-state")?.textContent.includes("v4"),
+    () => "Could not annotate the concept");
+(await waitFor(".concept-card .vary:enabled")).click();
+(await waitFor(".concept-card:nth-child(4) .choose:enabled")).click();
+await waitFor(".product-side .concept");
+(await waitFor("#approve-roadmap:enabled")).click();
+await until(() => shell.querySelector(".product-state")?.textContent.includes("v7"),
+    () => "Could not approve the visual roadmap");
 (await waitFor("#projects:enabled")).click();
 (await waitFor("#project-history:enabled")).click();
 const statusFilter = await waitFor("#history-status:enabled");

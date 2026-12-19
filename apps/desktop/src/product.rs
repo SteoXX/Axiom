@@ -1,5 +1,6 @@
 //! Per-project drafts live in Canvas. Commands always refer to the displayed
 //! journal revision. Reopening a project or a decision never resubmits work.
+mod design;
 mod questions;
 mod roadmap;
 
@@ -102,7 +103,7 @@ fn message(l: Language, operation: Operation) -> &'static str {
             Error::Storage => l.translated("Could not read the journal. Check the profile and refresh.","Impossibile leggere il registro. Verifica il profilo e aggiorna."),
             Error::Denied => l.translated("Check the engine status, project permissions and required decisions.","Verifica lo stato del motore, i permessi del progetto e le decisioni richieste."),
             Error::Uncertain => l.translated("Outcome unknown. Inspect the saved operation before continuing.","Esito incerto. Verifica l’operazione salvata prima di continuare."),
-            Error::Invalid => l.translated("Check required fields, dependencies and commands. An invalid planning response also stops generation.","Controlla i campi obbligatori, le dipendenze e i comandi. Anche una risposta non valida interrompe la generazione."),
+            Error::Invalid => l.translated("Check required fields, dependencies, commands and any supplied image. An invalid planning response also stops generation.","Controlla campi obbligatori, dipendenze, comandi ed eventuali immagini. Anche una risposta non valida interrompe la generazione."),
         }
     }
 }
@@ -143,6 +144,7 @@ fn label(l: Language, field: Field) -> &'static str {
 enum Page {
     Brief,
     Roadmap,
+    Design,
     History,
 }
 
@@ -151,6 +153,7 @@ impl Page {
         match self {
             Self::Brief => l.translated("Brief", "Requisiti"),
             Self::Roadmap => l.translated("Roadmap", "Piano di sviluppo"),
+            Self::Design => l.translated("Design", "Design"),
             Self::History => l.translated("Decision history", "Cronologia decisioni"),
         }
     }
@@ -179,7 +182,7 @@ pub(crate) fn Studio(
     let op = (editor.operation)();
     rsx! {
         section {class:"workspace product",
-            style {{include_str!("product/style.css")}}
+            style {{include_str!("product/style.css")} {include_str!("product/design.css")}}
             div {class:"workspace-title",
                 div {
                     h1 {{l.view(crate::canvas::WorkspaceView::Product)}}
@@ -211,7 +214,12 @@ fn Revision(l: Language, p: Product, editor: Editor, online: bool, archived: boo
     let seq = p.sequence;
     let id = p.project;
     let mut page = use_signal(|| {
-        if p.proposal.is_some()
+        if p.design
+            .as_ref()
+            .is_some_and(|d| d.revision == seq && d.accepted.is_none())
+        {
+            Page::Design
+        } else if p.proposal.is_some()
             && matches!(
                 p.status,
                 Status::Proposed | Status::Approved | Status::Rejected
@@ -234,16 +242,19 @@ fn Revision(l: Language, p: Product, editor: Editor, online: bool, archived: boo
             .is_some_and(|b| b != &p.brief);
     rsx! {
         div {class:"product-tabs",
-            for tab in [Page::Brief,Page::Roadmap,Page::History] {
-                button {aria_pressed:page()==tab, disabled:tab==Page::Roadmap && seq==0,
+            for tab in [Page::Brief,Page::Roadmap,Page::Design,Page::History].into_iter().filter(|tab|*tab!=Page::Design || p.brief.visual) {
+                button {"data-product-page":"{tab:?}",aria_pressed:page()==tab, disabled:(tab==Page::Roadmap && seq==0)||(tab==Page::Design && !matches!(p.status,Status::Proposed|Status::Approved)),
                     onclick:move |_|page.set(tab), "{tab.title(l)}"
                     if (tab==Page::Brief && changing)||(tab==Page::Roadmap && editing) {" *"}
                 }
             }
             span {class:"product-state", "v{seq} · {status(l,p.status)}"}
         }
+        if p.status==Status::Draft && seq>1 {PlanningOutcome {l,id,seq}}
         if page()==Page::History {
             roadmap::History {l,current:p.clone()}
+        } else if page()==Page::Design {
+            design::Compare {l,p:p.clone(),editor,disabled:busy||editing||changing}
         } else {
             if p.status==Status::Questions {
                 questions::Group {l,p:p.clone(),editor,busy:busy||changing}
@@ -280,6 +291,17 @@ fn Revision(l: Language, p: Product, editor: Editor, online: bool, archived: boo
                         }
                     } else if !archived && p.status!=Status::Questions {
                         if page()==Page::Roadmap && p.proposal.is_some() && !editing {
+                            if p.brief.visual && matches!(p.status,Status::Proposed|Status::Approved) {
+                                div {class:"product-card product-stack",
+                                    if p.reference().is_some(){
+                                        design::Chosen {l,p:p.clone()}
+                                    } else {
+                                        strong {{l.translated("Choose a design before approval","Scegli un design prima dell’approvazione")}}
+                                    }
+                                    button {id:"open-design", onclick:move |_|page.set(Page::Design),
+                                        {l.translated("Compare designs","Confronta design")}}
+                                }
+                            }
                             roadmap::Decision {l,p:p.clone(),editor,disabled:busy||changing}
                         }
                         Planner {l,p:p.clone(),online,editor,disabled:busy||changing||editing}
@@ -332,7 +354,7 @@ fn BriefForm(l: Language, p: Product, editor: Editor, disabled: bool) -> Element
                 oninput:{let initial=saved.clone(); move |e:FormEvent|editor.edit(seq,|d|{d.brief.get_or_insert_with(||initial.clone()).fields.insert(Idea,e.value());})}
             }
             label {class:"product-check",
-                input {r#type:"checkbox",disabled,checked:visual,onchange:move |e|editor.edit(seq,|d|d.brief.get_or_insert_with(||saved.clone()).visual=e.checked())}
+                input {id:"product-visual",r#type:"checkbox",disabled,checked:visual,onchange:move |e|editor.edit(seq,|d|d.brief.get_or_insert_with(||saved.clone()).visual=e.checked())}
                 {l.translated("Include a user interface and compare designs","Includi un’interfaccia e confronta i design")}
             }
             for (name,fields) in groups {
@@ -400,6 +422,27 @@ fn Planner(l: Language, p: Product, editor: Editor, online: bool, disabled: bool
                 onclick:move |_|{authorized.set(false);editor.submit(id,seq,Action::Generate(model()));},
                 if p.proposal.is_some() {{l.translated("Regenerate roadmap","Rigenera piano")}}
                 else {{l.translated("Generate roadmap","Genera piano")}}
+            }
+        }
+    }
+}
+
+#[component]
+fn PlanningOutcome(l: Language, id: ProjectId, seq: i64) -> Element {
+    // Older proposals may still be visible. Never imply that a failed
+    // generation produced them.
+    let failed = use_resource(move || async move {
+        let history = journal().await.ok()?.product_history(id).await.ok()?;
+        history
+            .iter()
+            .find(|row| row.sequence == seq - 1 && row.status == Status::Planning)?
+            .planning
+    });
+    rsx! {
+        if let Some(Some(run))=failed.read().as_ref(){
+            p {role:"alert",class:"notice",
+                {l.translated("The planning turn failed or returned an invalid proposal. Check the original run before authorizing a new turn.","Il turno di pianificazione non è riuscito o ha restituito una proposta non valida. Controlla l’esecuzione originale prima di autorizzare un nuovo turno.")}
+                " · {run}"
             }
         }
     }
