@@ -63,3 +63,9 @@ The maintainer authorized a single repair and an independent follow-up review. T
 4. In Completed, toggle the first of two tasks with Space. Inspect the active element after the row disappears. Repeat with the last row, then repeat both steps in Active. Focus fell back to the document body in all four cases. Reload, storage, palette and mobile width checks passed.
 
 The product remains paused before checkpoint two. The next steps require an authorized second repair, a clean independent review, a verified Axiom ZIP and a fresh journey against that ZIP. The default limit is two consecutive attempts per problem. Native macOS and Windows journeys were not run locally.
+
+## Native inspection check
+
+At `3b2983b5e7add0485570704b0f927c245987e91b`, open **New software → Pipeline → Changes & delivery** in WebKitGTK. Use an isolated copy of the saved profile at review revision 9 for each language. Keep new starts paused. Use Shift+Tab and Tab to return focus to [Check original review](design/m11/review-key-en.png) or [Controlla revisione originale](design/m11/review-key-it.png). Press Enter. Both checks read the same original T3 thread and recovered a confirmed blocker at revision 10. Repair was available but required a separate action. The original seven ledger reservations were unchanged.
+
+Run `cargo test --locked -p axiom-infrastructure --test planning inspecting_a_failed_repair_review` offline to exercise the journal with scripted replies, including advisory notes, repeated citations and rejection of a clean replacement answer.
