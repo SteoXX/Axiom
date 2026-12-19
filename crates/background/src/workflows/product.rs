@@ -82,32 +82,9 @@ async fn launch(
     cli: LocalCli,
 ) -> Result<(Local, Generation), Error> {
     let db = &ctx.db;
-    let catalog = db.catalog().await.map_err(|_| Error::Storage)?;
-    let project = catalog
-        .project(draft.project)
-        .filter(|p| !p.archived)
-        .ok_or(Error::Stale)?;
-    let t3 = if let Some(id) = project.local_t3 {
-        id
-    } else {
-        let path = ctx.profile.join(format!("brief-{run}"));
-        tokio::fs::create_dir(&path)
-            .await
-            .map_err(|_| Error::Storage)?;
-        let id = cli
-            .register_brief(&path, run)
-            .await
-            .map_err(|_| Error::Uncertain)?;
-        db.change_catalog(
-            catalog.revision,
-            Change::Edit(project.id, project.name.clone(), Some(id)),
-        )
-        .await
-        .map_err(|_| Error::Stale)?;
-        id
-    };
+    let t3 = binding(ctx, draft.project, run, &cli).await?;
     let settings = db
-        .settings(project.id)
+        .settings(draft.project)
         .await
         .map_err(|_| Error::Storage)?
         .effective()
@@ -163,4 +140,39 @@ pub(super) async fn finish(ctx: &Context, g: &Generation) -> Result<(), Error> {
         .await?;
     ctx.changed();
     Ok(())
+}
+
+// The caller must persist a product intent before registering a directory.
+pub(super) async fn binding(
+    ctx: &Context,
+    project_id: ProjectId,
+    run: RunId,
+    cli: &LocalCli,
+) -> Result<ProjectId, Error> {
+    let db = &ctx.db;
+    let catalog = db.catalog().await.map_err(|_| Error::Storage)?;
+    let project = catalog
+        .project(project_id)
+        .filter(|p| !p.archived)
+        .ok_or(Error::Stale)?;
+    let t3 = if let Some(id) = project.local_t3 {
+        id
+    } else {
+        let path = ctx.profile.join(format!("brief-{run}"));
+        tokio::fs::create_dir(&path)
+            .await
+            .map_err(|_| Error::Storage)?;
+        let id = cli
+            .register_brief(&path, run)
+            .await
+            .map_err(|_| Error::Uncertain)?;
+        db.change_catalog(
+            catalog.revision,
+            Change::Edit(project.id, project.name.clone(), Some(id)),
+        )
+        .await
+        .map_err(|_| Error::Stale)?;
+        id
+    };
+    Ok(t3)
 }
