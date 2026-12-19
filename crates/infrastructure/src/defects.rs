@@ -287,61 +287,292 @@ impl SqliteJournal {
         }
     }
 
-    /// Retain incomplete observations without conferring a new launch.
+    /// Full observations for offline inspection. The desktop uses the bounded
+    /// projection below. Never authorize a repair from a display projection.
     pub async fn observations(&self, project: ProjectId) -> Result<Vec<Observation>, Error> {
-        let rows = sqlx::query(
-            "SELECT p.operation,p.probe,p.base,r.outcome,r.report,r.defect_id,l.run_id,
-              (SELECT json_object('attempt',attempt,'owner',owner,'checkout',checkout,'output',output)
-                 FROM functional_checks c WHERE c.operation=p.operation AND c.receipt IS NULL AND c.closed=0
-                 ORDER BY attempt DESC LIMIT 1) AS pending,
+        self.read_observations(project, None).await
+    }
+
+    pub async fn observation(
+        &self,
+        project: ProjectId,
+        operation: OperationId,
+    ) -> Result<Observation, Error> {
+        self.read_observations(project, Some(operation))
+            .await?
+            .pop()
+            .ok_or(Error::Stale)
+    }
+
+    async fn read_observations(
+        &self,
+        project: ProjectId,
+        operation: Option<OperationId>,
+    ) -> Result<Vec<Observation>, Error> {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT ");
+        query
+            .push(FIELDS)
+            .push(
+                ",
               (SELECT json_group_array(json(receipt) ORDER BY attempt) FROM functional_checks c
                WHERE c.operation=p.operation AND receipt IS NOT NULL) AS receipts
              FROM functional_probes p LEFT JOIN functional_results r USING(operation)
              LEFT JOIN functional_repairs l ON r.defect_id=l.defect_id
-             WHERE p.project_id=? ORDER BY p.rowid DESC",
+             WHERE p.project_id=",
+            )
+            .push_bind(project.to_string());
+        if let Some(operation) = operation {
+            query
+                .push(" AND p.operation=")
+                .push_bind(operation.to_string());
+        }
+        let rows = query
+            .push(" ORDER BY p.rowid DESC")
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage)?;
+        tokio::task::spawn_blocking(move || rows.iter().map(decode).collect())
+            .await
+            .map_err(storage)?
+    }
+
+    /// Page one row per confirmed defect and one per independent observation.
+    /// A drill-down is bounded too, and anchored to the displayed head.
+    pub async fn observation_page(
+        &self,
+        project: ProjectId,
+        page: usize,
+        earlier: Option<(DefectId, OperationId)>,
+    ) -> Result<ObservationPage, Error> {
+        const LIMIT: usize = 12;
+        let offset = i64::try_from(page.checked_mul(LIMIT).ok_or(Error::Invalid)?)
+            .map_err(|_| Error::Invalid)?;
+        let mut sql = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "WITH grouped AS (
+               SELECT MAX(p.rowid) AS latest, COUNT(*) AS members, r.defect_id
+               FROM functional_probes p LEFT JOIN functional_results r USING(operation)
+               WHERE p.project_id=?1 AND (?2 IS NULL OR (r.defect_id=?2 AND p.rowid < (
+                   SELECT h.rowid FROM functional_probes h JOIN functional_results f USING(operation)
+                   WHERE h.operation=?3 AND h.project_id=?1 AND f.defect_id=?2)))
+               GROUP BY CASE WHEN ?2 IS NULL THEN coalesce(r.defect_id,p.rowid) ELSE p.rowid END
+             ), selected AS (
+               SELECT latest,members,COUNT(*) OVER() AS groups_total,
+                 SUM(members) OVER() AS total, COUNT(defect_id) OVER() AS confirmed
+               FROM grouped ORDER BY latest DESC LIMIT ?4 OFFSET ?5
+             )
+             SELECT ");
+        sql.push(FIELDS).push(",s.members,s.groups_total,s.total,s.confirmed,
+               (SELECT json_group_array(json_set(receipt,'$.output','') ORDER BY attempt)
+                FROM functional_checks c WHERE c.operation=p.operation AND receipt IS NOT NULL) AS receipts
+             FROM selected s JOIN functional_probes p ON p.rowid=s.latest
+             LEFT JOIN functional_results r USING(operation)
+             LEFT JOIN functional_repairs l ON r.defect_id=l.defect_id
+             ORDER BY s.latest DESC"
+        );
+        let rows = sql
+            .build()
+            .bind(project.to_string())
+            .bind(earlier.map(|(id, _)| id.to_string()))
+            .bind(earlier.map(|(_, id)| id.to_string()))
+            .bind(LIMIT as i64)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage)?;
+        tokio::task::spawn_blocking(move || {
+            let Some(first) = rows.first() else {
+                return Ok(ObservationPage::default());
+            };
+            let count = |row: &sqlx::sqlite::SqliteRow, field: &str| {
+                usize::try_from(row.try_get::<i64, _>(field).map_err(storage)?).map_err(storage)
+            };
+            Ok(ObservationPage {
+                pages: count(first, "groups_total")?.div_ceil(LIMIT),
+                total: count(first, "total")?,
+                confirmed: count(first, "confirmed")?,
+                entries: rows
+                    .iter()
+                    .map(|row| Ok((decode(row)?, count(row, "members")?)))
+                    .collect::<Result<_, Error>>()?,
+            })
+        })
+        .await
+        .map_err(storage)?
+    }
+
+    pub async fn check_output(
+        &self,
+        project: ProjectId,
+        operation: OperationId,
+        attempt: u8,
+    ) -> Result<String, Error> {
+        sqlx::query_scalar(
+            "SELECT json_extract(c.receipt,'$.output') FROM functional_checks c
+            JOIN functional_probes p USING(operation)
+            WHERE p.project_id=? AND c.operation=? AND c.attempt=? AND c.receipt IS NOT NULL",
         )
         .bind(project.to_string())
-        .fetch_all(&self.pool)
+        .bind(operation.to_string())
+        .bind(i64::from(attempt))
+        .fetch_optional(&self.pool)
         .await
-        .map_err(storage)?;
-        rows.into_iter()
-            .map(|row| {
-                let field = |key: &str| row.try_get::<Option<String>, _>(key).map_err(storage);
-                let required = |key: &str| field(key)?.ok_or(Error::Storage);
-                let probe: Probe = serde_json::from_str(&required("probe")?).map_err(storage)?;
-                let report = field("report")?
-                    .map(|s| serde_json::from_str(&s))
-                    .transpose()
-                    .map_err(storage)?
-                    .or_else(|| match &probe.source {
-                        Source::Reported { report, .. } => Some(*report.clone()),
-                        Source::Journey => None,
-                    });
-                Ok(Observation {
-                    pending: field("pending")?
-                        .map(|s| serde_json::from_str(&s))
-                        .transpose()
-                        .map_err(storage)?,
-                    operation: OperationId::parse(&required("operation")?).map_err(storage)?,
-                    probe,
-                    base: required("base")?.try_into().map_err(storage)?,
-                    receipts: serde_json::from_str(&required("receipts")?).map_err(storage)?,
-                    outcome: field("outcome")?
-                        .map(|s| serde_json::from_str(&s))
-                        .transpose()
-                        .map_err(storage)?
-                        .unwrap_or(Outcome::Inconclusive),
-                    report,
-                    defect: field("defect_id")?
-                        .map(|id| DefectId::parse(&id))
-                        .transpose()
-                        .map_err(storage)?,
-                    repair: field("run_id")?
-                        .map(|id| RunId::parse(&id))
-                        .transpose()
-                        .map_err(storage)?,
-                })
-            })
-            .collect()
+        .map_err(storage)?
+        .ok_or(Error::Stale)
+    }
+}
+
+/// Display only. Receipt outputs are intentionally absent in this projection.
+#[derive(Default)]
+pub struct ObservationPage {
+    pub entries: Vec<(Observation, usize)>,
+    pub total: usize,
+    pub confirmed: usize,
+    pub pages: usize,
+}
+
+const FIELDS: &str = "p.operation,p.probe,p.base,r.outcome,r.report,r.defect_id,l.run_id,
+    (SELECT json_object('attempt',attempt,'owner',owner,'checkout',checkout,'output',output)
+     FROM functional_checks c WHERE c.operation=p.operation AND c.receipt IS NULL AND c.closed=0
+     ORDER BY attempt DESC LIMIT 1) AS pending";
+
+fn decode(row: &sqlx::sqlite::SqliteRow) -> Result<Observation, Error> {
+    let field = |key: &str| row.try_get::<Option<String>, _>(key).map_err(storage);
+    let required = |key: &str| field(key)?.ok_or(Error::Storage);
+    let probe: Probe = serde_json::from_str(&required("probe")?).map_err(storage)?;
+    let report = field("report")?
+        .map(|s| serde_json::from_str(&s))
+        .transpose()
+        .map_err(storage)?
+        .or_else(|| match &probe.source {
+            Source::Reported { report, .. } => Some(*report.clone()),
+            Source::Journey => None,
+        });
+    Ok(Observation {
+        pending: field("pending")?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(storage)?,
+        operation: OperationId::parse(&required("operation")?).map_err(storage)?,
+        probe,
+        base: required("base")?.try_into().map_err(storage)?,
+        receipts: serde_json::from_str(&required("receipts")?).map_err(storage)?,
+        outcome: field("outcome")?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(storage)?
+            .unwrap_or(Outcome::Inconclusive),
+        report,
+        defect: field("defect_id")?
+            .map(|id| DefectId::parse(&id))
+            .transpose()
+            .map_err(storage)?,
+        repair: field("run_id")?
+            .map(|id| RunId::parse(&id))
+            .transpose()
+            .map_err(storage)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_engine::{
+        catalog::{Registration, Target},
+        ids::RepositoryId,
+    };
+    #[tokio::test]
+    async fn pages_bound_duplicates_and_withhold_receipt_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(dir.path()).await.unwrap();
+        let project = ProjectId::parse("00000000-0000-4000-8000-000000000001").unwrap();
+        let other = ProjectId::parse("00000000-0000-4000-8000-000000000002").unwrap();
+        let repo = RepositoryId::new();
+        let probe = Probe {
+            project,
+            repository: Repository {
+                id: repo,
+                registration: Registration {
+                    target: Target::Local(dir.path().into()),
+                    base: "main".into(),
+                    checks: vec!["cart".into()],
+                },
+            },
+            command: "cart".into(),
+            source: Source::Journey,
+        };
+        let defect = DefectId::new();
+        sqlx::query("INSERT INTO functional_defects VALUES(?,?,?,'cart')")
+            .bind(defect.to_string())
+            .bind(project.to_string())
+            .bind(repo.to_string())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut operations = Vec::new();
+        for n in 0..28 {
+            let operation = OperationId::new();
+            operations.push(operation);
+            sqlx::query("INSERT INTO functional_probes(operation,project_id,repository_id,base,probe) VALUES(?,?,?,?,?)")
+                .bind(operation.to_string()).bind(project.to_string()).bind(repo.to_string())
+                .bind("b".repeat(40)).bind(serde_json::to_string(&probe).unwrap())
+                .execute(&db.pool).await.unwrap();
+            if n >= 14 {
+                sqlx::query(
+                    "INSERT INTO functional_results(operation,outcome,defect_id) VALUES(?,?,?)",
+                )
+                .bind(operation.to_string())
+                .bind(serde_json::to_string(&Outcome::Confirmed).unwrap())
+                .bind(defect.to_string())
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            }
+        }
+        let latest = *operations.last().unwrap();
+        let receipt = Receipt {
+            exit: Some(1),
+            output: "private".repeat(4000),
+            duration_ms: 19,
+            changed: false,
+        };
+        sqlx::query("INSERT INTO functional_checks(operation,attempt,receipt) VALUES(?,1,?)")
+            .bind(latest.to_string())
+            .bind(serde_json::to_string(&receipt).unwrap())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let page = db.observation_page(project, 0, None).await.unwrap();
+        assert_eq!((page.total, page.confirmed, page.pages), (28, 1, 2));
+        assert_eq!(page.entries.len(), 12);
+        let (head, members) = &page.entries[0];
+        assert_eq!((head.operation, *members), (latest, 14));
+        assert_eq!(head.receipts[0].duration_ms, 19);
+        assert!(head.receipts[0].output.is_empty());
+        assert_eq!(
+            db.observation_page(project, 1, None)
+                .await
+                .unwrap()
+                .entries
+                .len(),
+            3
+        );
+        let older = db
+            .observation_page(project, 1, Some((defect, latest)))
+            .await
+            .unwrap();
+        assert_eq!(older.total, 13);
+        assert_eq!(older.entries.len(), 1);
+        assert_eq!(older.entries[0].0.operation, operations[14]);
+        assert_eq!(db.observation(other, latest).await, Err(Error::Stale));
+        assert_eq!(db.check_output(other, latest, 1).await, Err(Error::Stale));
+        assert_eq!(
+            db.check_output(project, latest, 1).await.unwrap(),
+            receipt.output
+        );
+        assert_eq!(
+            db.observation(project, latest).await.unwrap().receipts,
+            [receipt]
+        );
     }
 }
