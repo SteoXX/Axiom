@@ -140,6 +140,7 @@ Use temporary Git repositories, a controllable clock, scoped synthetic provider 
 - M2 records one authorized feature in a real test repository with a check that proves its behavior and one PR.
 - M7 exercises multi-project work, a real recovery and one correction. Verify that no local substitute runs on a T3 outage.
 - M9 runs the same adapter contract against every direct integration. A missing account is untested.
+- For M12A follow the [native installation checklist](INSTALL.md#reproduce-the-checks) and [operating limits](OPERATIONS.md). Run the manual [packaging workflow](../.github/workflows/packaging.yml) on an exact revision. Keep test profiles separate and use zero live turns. Record installation, launch, local discovery, service policy, each agent role and linked execution separately. Restore a verified snapshot on a disposable profile and compare old receipts after restart.
 - M12 covers Ubuntu x64, Windows 11 x64 and macOS arm64 with native builds, launch, clean installation, upgrade and removal. macOS Intel is optional pending evidence. Record OS, architecture, toolchain, package, signing status, checksums and screenshots.
 
 Use artifacts without personal data, raw conversations or credentials. Record failed trials as well as successes. See the [benchmark protocol](BENCHMARKS.md).

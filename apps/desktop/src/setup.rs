@@ -79,6 +79,7 @@ pub(crate) fn Checks(language: Language) -> Element {
     );
     let local = found.is_some_and(|(_, local)| *local);
     let server = found.map_or(Readiness::Unverified, |(d, _)| d.server);
+    let provider = found.map_or(Readiness::Unverified, |(d, _)| d.provider);
     let disconnected = engine.is_none();
     let blocked = tr("Blocked", "Bloccato");
     let eligible = tr("Policy verified", "Criteri verificati");
@@ -128,7 +129,7 @@ pub(crate) fn Checks(language: Language) -> Element {
                             }
                         }
                         dt { {tr("Service","Servizio")} } dd {id:"setup-service","{language.server(server)}"}
-                        dt { {msg.provider} } dd {id:"setup-provider","{language.readiness(Readiness::Unverified)}"}
+                        dt { {msg.provider} } dd {id:"setup-provider","{language.readiness(provider)}"}
                     }
                     if let Some(Err(error)) = current {
                         p { id:"t3-setup",

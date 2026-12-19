@@ -145,7 +145,7 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 
 | Issue | Deliverable | Depends on |
 | --- | --- | --- |
-| [#39](https://github.com/SteoXX/Axiom/issues/39) | Package native builds and validate clean installations | [#32](https://github.com/SteoXX/Axiom/issues/32), [#35](https://github.com/SteoXX/Axiom/issues/35), [#38](https://github.com/SteoXX/Axiom/issues/38) |
+| [#39](https://github.com/SteoXX/Axiom/issues/39) | Package native builds and validate clean installations ([#32 suspended for T3 only](adr/025-native.md)) | [#35](https://github.com/SteoXX/Axiom/issues/35), [#38](https://github.com/SteoXX/Axiom/issues/38) |
 | [#40](https://github.com/SteoXX/Axiom/issues/40) | Run the paired benchmark and publish reproducible results | [#32](https://github.com/SteoXX/Axiom/issues/32), [#35](https://github.com/SteoXX/Axiom/issues/35), [#38](https://github.com/SteoXX/Axiom/issues/38), [#28](https://github.com/SteoXX/Axiom/issues/28) |
 | [#41](https://github.com/SteoXX/Axiom/issues/41) | Make the v1.0 release decision from evidence | [#39](https://github.com/SteoXX/Axiom/issues/39), [#40](https://github.com/SteoXX/Axiom/issues/40) |
 

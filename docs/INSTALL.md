@@ -37,7 +37,7 @@ To update, quit all windows and engines before replacing the entire installed ap
 
 ## First launch and optional tools
 
-Without T3 Code, expect setup guidance in Overview and Settings. Drafting, inspection and local tools remain available. Install Git for local repository operations. AI turns require T3 Code. A linked target requires its T3 connection. There is no direct provider fallback. The optional dedicated Linux worker service additionally requires Python 3, Bubblewrap with temporary overlay support, T3 0.1.16, Codex CLI 0.178.0 with an existing ChatGPT login and a private, separate absolute `T3CODE_HOME`. The installer does not configure these tools or start a service.
+Without T3 Code, expect setup guidance in Overview and Settings. Drafting, inspection and local tools remain available. Install Git for local repository operations. AI turns require T3 Code. A linked target requires its T3 connection. There is no direct provider fallback. The optional dedicated Linux worker service additionally requires Python 3.10+, Bubblewrap with temporary overlay support, T3 0.1.16, Codex CLI 0.178.0 with an existing ChatGPT login and a private, separate absolute `T3CODE_HOME`. The installer does not configure these tools or start a service.
 
 ## Protect state before updating or removing
 

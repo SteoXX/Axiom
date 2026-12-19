@@ -6,7 +6,9 @@
 
 With a registered local T3 Code project and an authorized Codex account, [generate a plan](docs/WORKFLOWS.md#review-a-local-plan), resolve questions in Inbox, edit task dependencies and review the exact revision. Plan approval and execution consent are separate. Start a supported schedule from Plan review or use the [local implementation workflow](docs/WORKFLOWS.md#one-local-implementation). Review the exact candidate before authorizing publication. The [M3 and M4 qualification report](docs/qualification-m3-m4.md) includes native screenshots, a real plan and the limits of the checks.
 
-[Install the native prerequisites](docs/TESTING.md#prerequisites), then run these commands from the repository root.
+For an internal build without Cargo, see [native installation](docs/INSTALL.md) and [operating limits and recovery](docs/OPERATIONS.md).
+
+For development, [install the native prerequisites](docs/TESTING.md#prerequisites), then run these commands from the repository root.
 
 ```sh
 cargo build --workspace --locked

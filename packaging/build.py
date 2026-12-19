@@ -152,7 +152,23 @@ def main():
     system = platform.platform()
     if hasattr(platform, "freedesktop_os_release") and target == "linux/x86_64":
         system = platform.freedesktop_os_release()["PRETTY_NAME"] + " " + system
+    runtime = {
+        "windows/x86_64": "Windows 11 x64, Visual C++ x64 runtime, WebView2 Evergreen",
+        "macos/aarch64": "macOS 15+ on Apple silicon, system WebKit",
+    }.get(target)
+    if target == "linux/x86_64":
+        runtime = output("dpkg-deb", "-f", artifact, "Depends")
     manifest = {
+        "prerequisites": {
+            "runtime": runtime,
+            "repositories": "Git and project-specific check tools",
+            "ai": "T3 Code 0.1.16 and an authorized provider",
+            "profiled_starts": (
+                "Dedicated T3CODE_HOME, Python 3.10+, Bubblewrap with temporary overlay, "
+                "no system Codex policy, Codex CLI 0.178.0 with an existing ChatGPT login"
+                if target == "linux/x86_64" else "Unsupported worker isolation"
+            ),
+        },
         "commit": commit, "version": version, "target": host, "signing": signing,
         "os": system, "toolchain": toolchain, "artifact": artifact.name,
         "sha256": sha256(artifact), "cargo_binary_sha256": sha256(binary),
