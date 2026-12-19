@@ -51,7 +51,7 @@ pub(super) fn Inspector(
             }
             if let Some(view)=execution.as_ref() && let Some(s)=&view.schedule && let Some(t)=s.tasks.iter().find(|t|t.id==task.id) {
                 div {class:"worker-record",
-                    strong {"{crate::pipeline::label(language,t.state)}"}
+                    strong {"{view.eligibility.label(language,t.state)}"}
                     if axiom_engine::execution::writer(&task).is_some() {
                         p {"{language.workspace().local} · T3 Code · Codex"}
                         if let Some(record)=view.worker.as_ref() && t.operation.is_some() && t.operation==view.operation {
