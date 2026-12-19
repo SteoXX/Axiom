@@ -240,3 +240,30 @@ async fn product_failed_worker_check_never_advances_the_bootstrap_commit() {
         .unwrap();
     assert!(!build.directory.join(CONTRACT).exists());
 }
+
+#[tokio::test]
+async fn product_pause_and_scheduler_control_commit_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (db, p) = ready_product(&root).await;
+    let working = db.enqueue_increment(&p, true).await.unwrap();
+    let run = working.execution().unwrap().active.unwrap();
+    let schedule = db.schedule(run, &provider()).await.unwrap().unwrap();
+    let mut stale = schedule.clone();
+    stale.sequence += 1;
+    assert_eq!(
+        db.pause_product(&working, Some(&stale)).await,
+        Err(ProductError::Stale)
+    );
+    assert_eq!(db.product(p.project).await.unwrap(), working);
+    db.pause_product(&working, Some(&schedule)).await.unwrap();
+    let paused = db.product(p.project).await.unwrap();
+    assert_eq!(paused.execution().unwrap().phase, BuildPhase::Paused);
+    assert!(!paused.execution().unwrap().automatic);
+    assert_eq!(paused.execution().unwrap().active, Some(run));
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(
+        db.pause_product(&working, Some(&schedule)).await,
+        Err(ProductError::Stale)
+    );
+}

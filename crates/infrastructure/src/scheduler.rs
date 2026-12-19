@@ -636,6 +636,59 @@ impl SqliteJournal {
         Ok(None)
     }
 
+    /// Revoke the controller grant and stop new assignments atomically.
+    /// A concurrent grant or observation makes the displayed schedule stale.
+    pub async fn pause_product(
+        &self,
+        product: &axiom_engine::product::Product,
+        expected: Option<&Schedule>,
+    ) -> Result<(), axiom_engine::product::Error> {
+        use axiom_engine::{
+            history::Status,
+            product::{Error, build::Phase},
+            scheduler::State,
+        };
+        let build = product.execution()?;
+        if !matches!(
+            build.phase,
+            Phase::Ready | Phase::Working | Phase::Reviewing
+        ) || build.active != expected.map(|s| s.run)
+        {
+            return Err(Error::Denied);
+        }
+        let next = product.transition(|b| {
+            b.phase = Phase::Paused;
+            b.automatic = false;
+        })?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
+        crate::product::append(&mut tx, &next).await?;
+        if let Some(expected) = expected {
+            let mut s = checked_snapshot(&mut tx, expected)
+                .await
+                .map_err(|_| Error::Stale)?;
+            if s.state == State::Running && s.status() != Status::Finished {
+                let budget = history::capacity(&mut tx, s.run)
+                    .await
+                    .map_err(|_| Error::Storage)?;
+                s.control(Control::Pause, budget)
+                    .map_err(|_| Error::Denied)?;
+                append(
+                    &mut tx,
+                    &s,
+                    RequestId::new(),
+                    Event::Control(Control::Pause),
+                )
+                .await
+                .map_err(|_| Error::Storage)?;
+            }
+        }
+        tx.commit().await.map_err(|_| Error::Storage)
+    }
+
     pub async fn control(
         &self,
         request: RequestId,

@@ -138,27 +138,12 @@ pub(super) async fn dispatch(
 }
 
 async fn pause(ctx: &Context, current: &Product) -> Result<(), Error> {
-    let b = current.execution()?;
-    if !matches!(b.phase, Phase::Ready | Phase::Working | Phase::Reviewing) {
-        return Err(Error::Denied);
-    }
-    if let Some(run) = b.active {
-        let s = schedule(ctx, run).await?;
-        if s.state == State::Running && s.status() != Status::Finished {
-            ctx.db
-                .control(RequestId::new(), &s, Control::Pause)
-                .await
-                .map_err(|_| Error::Stale)?;
-        }
-    }
-    save(
-        ctx,
-        current.transition(|b| {
-            b.phase = Phase::Paused;
-            b.automatic = false;
-        })?,
-    )
-    .await?;
+    let active = match current.execution()?.active {
+        Some(id) => Some(schedule(ctx, id).await?),
+        None => None,
+    };
+    ctx.db.pause_product(current, active.as_ref()).await?;
+    ctx.changed();
     Ok(())
 }
 
@@ -237,16 +222,45 @@ async fn inspect(ctx: &Context, p: &Product) -> Result<(), Error> {
             initialize(ctx, p, false).await?;
         }
         Phase::Checkpointing => {
-            acknowledge(ctx, p, false).await?;
+            // At the old clean base no delivery took effect. Require a new
+            // explicit grant and revalidate the original review before moving it.
+            if verify_base(b).await.is_ok() {
+                save(
+                    ctx,
+                    p.transition(|b| {
+                        b.pending = None;
+                        b.phase = Phase::Paused;
+                        b.automatic = false;
+                        b.fault = None;
+                    })?,
+                )
+                .await?;
+            } else {
+                acknowledge(ctx, p, false).await?;
+            }
         }
         Phase::Packaging | Phase::Complete => {
             verify_base(b).await?;
-            bootstrap::inspect_package(
-                &b.directory,
-                b.base.as_ref().ok_or(Error::Stale)?,
-                b.package.as_ref().ok_or(Error::Stale)?,
-            )
-            .await?;
+            let path = b.package.as_ref().ok_or(Error::Stale)?;
+            if b.phase == Phase::Packaging
+                && matches!(tokio::fs::symlink_metadata(path).await, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                // No output exists. Leave the old intent in history. A new
+                // explicit grant may allocate a fresh path for the same head.
+                save(
+                    ctx,
+                    p.transition(|b| {
+                        b.phase = Phase::Paused;
+                        b.automatic = false;
+                        b.package = None;
+                        b.fault = None;
+                    })?,
+                )
+                .await?;
+                return Ok(());
+            }
+            bootstrap::inspect_package(&b.directory, b.base.as_ref().ok_or(Error::Stale)?, path)
+                .await?;
             if b.phase == Phase::Packaging {
                 complete(ctx, p).await?;
             }
@@ -275,6 +289,10 @@ async fn inspect(ctx: &Context, p: &Product) -> Result<(), Error> {
                     .await
                     .map_err(|_| Error::Uncertain)?;
                 }
+            }
+            // Only a controller without a live owner can reach Inspect.
+            if matches!(b.phase, Phase::Working | Phase::Ready | Phase::Reviewing) {
+                pause(ctx, p).await?;
             }
         }
     }
@@ -307,8 +325,10 @@ async fn follow(ctx: &Context, p: &mut Product, initial: bool) -> Result<(), Err
             Phase::Working => {
                 let run = b.active.ok_or(Error::Stale)?;
                 let s = schedule(ctx, run).await?;
-                if s.state == State::Paused {
-                    if !confirmed || s.status() == Status::Finished {
+                if s.status() == Status::Finished {
+                    *p = save(ctx, p.transition(|b| b.phase = Phase::Reviewing)?).await?;
+                } else if s.state == State::Paused {
+                    if !confirmed {
                         return Err(Error::Denied);
                     }
                     ctx.db
@@ -316,8 +336,6 @@ async fn follow(ctx: &Context, p: &mut Product, initial: bool) -> Result<(), Err
                         .await
                         .map_err(|_| Error::Stale)?;
                     ctx.wake_workers();
-                } else if s.status() == Status::Finished {
-                    *p = save(ctx, p.transition(|b| b.phase = Phase::Reviewing)?).await?;
                 } else if s.status() == Status::Failed || s.state == State::Cancelled {
                     return Err(Error::Denied);
                 } else {
