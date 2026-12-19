@@ -122,6 +122,7 @@ pub(crate) fn PlanGraph(
     language: Language,
     tasks: Vec<Task>,
     schedule: Option<axiom_engine::scheduler::Schedule>,
+    #[props(default)] eligibility: crate::pipeline::Eligibility,
     selected: Option<TaskId>,
     #[props(default)] waiting: Vec<TaskId>,
     viewport: Option<Signal<Viewport>>,
@@ -227,7 +228,7 @@ pub(crate) fn PlanGraph(
                                     Some(axiom_engine::scheduler::TaskState::Failed)=>"failed",
                                     _=>"",
                                 };
-                                let status=if is_waiting { language.inbox().waiting } else if let Some(value)=state {crate::pipeline::label(language,value)} else {language.graph_role(task.role)};
+                                let status=if is_waiting { language.inbox().waiting } else if let Some(value)=state {eligibility.label(language,value)} else {language.graph_role(task.role)};
                                 let role = language.graph_role(task.role);
                                 let description = if state.is_some() || is_waiting {
                                     format!("{status} · {role}")

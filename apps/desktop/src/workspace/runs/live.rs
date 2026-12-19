@@ -16,7 +16,7 @@ pub(super) fn Summary(run: RunId, task: TaskId, language: Language, discovery: R
             Some(Ok(view))=>rsx!{
                 if let Some(schedule)=&view.schedule {
                     if let Some(t)=schedule.tasks.iter().find(|t|t.id==task){
-                        strong {{pipeline::label(language,t.state)}}
+                        strong {{view.eligibility.label(language,t.state)}}
                     }
                 } else { small {"{language.workspace().proposed}"} }
             },
@@ -82,7 +82,7 @@ pub(super) fn Pipeline(
                 button {id:"refresh-project",onclick:move |_|refresh.call(()),"{language.workspace().refresh}"}
             }
         }
-        if !ready(discovery){p {class:"workspace-offline",role:"status","{language.workspace().offline}"}}
+        if matches!(*discovery.state().read(),UseResourceState::Ready) && !ready(discovery){p {class:"workspace-offline",role:"status","{language.workspace().offline}"}}
         if let Some(entry)=selected {
             {{
                 let run=entry.run;
@@ -164,6 +164,7 @@ fn Execution(
     let source = execution.read();
     let snapshot = source.as_ref().and_then(|r| r.as_ref().ok());
     let schedule = snapshot.and_then(|s| s.schedule.as_ref());
+    let eligibility = snapshot.map(|s| s.eligibility).unwrap_or_default();
     let operation = schedule
         .and_then(|s| s.tasks.iter().find(|t| t.id == id))
         .and_then(|t| t.current_operation())
@@ -237,7 +238,7 @@ fn Execution(
                     }
                     for selected in [id.clone()] {Changes {key:"{run}-{selected}-{operation:?}",language,details,operation}}
                 }else{
-                    PlanGraph {language,viewport,tasks:nodes.to_vec(),schedule:schedule.cloned(),selected:id.clone(),waiting:owner.into_iter().chain(stops.iter().flatten().cloned()).collect::<Vec<_>>(),
+                    PlanGraph {language,viewport,tasks:nodes.to_vec(),schedule:schedule.cloned(),eligibility,selected:id.clone(),waiting:owner.into_iter().chain(stops.iter().flatten().cloned()).collect::<Vec<_>>(),
                         onselect:move|task|{focus.write().select_task(run,task);}}
                 }
                 div {class:"live-footer",
@@ -252,7 +253,7 @@ fn Execution(
                     h2 {"{task.title}"}
                     if visible.is_some()||blocked {strong {class:"notice","{language.inbox().waiting}"}}
                     else if let Some(t)=schedule.and_then(|s|s.tasks.iter().find(|t|t.id==id)){
-                        strong {{pipeline::label(language,t.state)}}
+                        strong {{eligibility.label(language,t.state)}}
                     }else if matches!(source.as_ref(),Some(Ok(_))) {strong {"{language.live().proposed}"}}
                     p {"{task.objective}"}
                 }

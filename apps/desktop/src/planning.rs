@@ -496,6 +496,7 @@ fn Content(
     let data = execution.read();
     let snapshot = data.as_ref().and_then(|r| r.as_ref().ok());
     let schedule = snapshot.and_then(|s| s.schedule.as_ref());
+    let eligibility = snapshot.map(|s| s.eligibility).unwrap_or_default();
     let blocked = blocked || schedule.is_some();
     rsx! {
         if stale {p {id:"plan-stale",role:"alert",class:"notice","{l.outdated}"}}
@@ -574,7 +575,7 @@ fn Content(
                         for impact in &p.impacts {small {"{language.impact(*impact)}"}}
                     }
                     fieldset {class:"plan-canvas",disabled:editing()||busy,
-                        PlanGraph {language,schedule:schedule.cloned(),tasks:p.tasks.clone(),selected:Some(task.id.clone()),onselect:move|id|select_task(focus,editing,run,id)}
+                        PlanGraph {language,schedule:schedule.cloned(),eligibility,tasks:p.tasks.clone(),selected:Some(task.id.clone()),onselect:move|id|select_task(focus,editing,run,id)}
                     }
                     p {"{p.rationale}"}
                     if schedule.is_none(){small {"{l.no_execution}"}}

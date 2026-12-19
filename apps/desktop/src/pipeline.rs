@@ -13,7 +13,9 @@ use axiom_engine::{
     feature::{Error as WorkerError, Run},
     ids::{OperationId, RunId},
     planning::{Generation, TaskId},
-    scheduler::{Control, Error, Observation, Requirements, Schedule, State, TaskState},
+    scheduler::{
+        Blocked, Control, Error, Observation, Provider, Requirements, Schedule, State, TaskState,
+    },
 };
 use axiom_infrastructure::SqliteJournal;
 use dioxus::prelude::*;
@@ -87,23 +89,60 @@ pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Sign
 pub(crate) struct Snapshot {
     pub schedule: Option<Schedule>,
     pub(crate) review: Option<review::View>,
-    eligibility: Option<Result<(), Error>>,
+    pub(crate) eligibility: Eligibility,
     pub operation: Option<axiom_engine::scheduler::OperationId>,
     pub worker: Option<Run>,
     pub integration: Option<axiom_infrastructure::integration::Record>,
 }
 
-fn eligibility_message(
-    language: Language,
-    state: Option<Result<(), Error>>,
-) -> Option<&'static str> {
-    match state {
-        None => Some(language.translated(
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Eligibility {
+    #[default]
+    Checking,
+    Unavailable(Error),
+    Ready,
+}
+
+impl Eligibility {
+    fn project(
+        discovery: UseResourceState,
+        workers: UseResourceState,
+        pool: Option<Result<Provider, Error>>,
+    ) -> (Self, Provider) {
+        if discovery != UseResourceState::Ready || workers != UseResourceState::Ready {
+            return (Self::Checking, Provider::default());
+        }
+        match pool {
+            Some(Ok(provider)) => (Self::Ready, provider),
+            Some(Err(error)) => (Self::Unavailable(error), Provider::default()),
+            None => (Self::Checking, Provider::default()),
+        }
+    }
+
+    fn checking(language: Language) -> &'static str {
+        language.translated(
             "Checking T3 worker availability…",
             "Verifica della disponibilità dei worker T3…",
-        )),
-        Some(Err(error)) => Some(language.schedule_error(error)),
-        Some(Ok(())) => None,
+        )
+    }
+
+    fn message(self, language: Language) -> Option<&'static str> {
+        match self {
+            Self::Checking => Some(Self::checking(language)),
+            Self::Unavailable(error) => Some(language.schedule_error(error)),
+            Self::Ready => None,
+        }
+    }
+
+    // Only the provider diagnosis is provisional. Keep durable blockers,
+    // completed tasks and reconciliation controls visible during discovery.
+    pub(crate) fn label(self, language: Language, state: TaskState) -> &'static str {
+        if self == Self::Checking && matches!(state, TaskState::Queued(Some(Blocked::Unavailable)))
+        {
+            Self::checking(language)
+        } else {
+            crate::messages::pipeline::label(language, state)
+        }
     }
 }
 
@@ -144,19 +183,13 @@ pub(crate) fn use_snapshot(
         let (run, id) = selection();
         // A pending engine response carries neither an offline diagnosis
         // nor permission to offer a launch from a previous pool.
-        let pool = if discovery.read().is_none()
-            || matches!(*pool.state().read(), UseResourceState::Pending)
-        {
-            None
-        } else {
-            pool.read().clone()
-        };
+        let (eligibility, pool) = Eligibility::project(
+            *discovery.state().read(),
+            *pool.state().read(),
+            pool.read().clone(),
+        );
         async move {
             let db = open().await?;
-            let eligibility = pool
-                .as_ref()
-                .map(|r| r.as_ref().map(|_| ()).map_err(|e| *e));
-            let pool = pool.and_then(Result::ok).unwrap_or_default();
             let mut schedule = db.schedule(run, &pool).await?;
             if let Some(s) = &schedule
                 && let Some(instance) = instance
@@ -296,8 +329,6 @@ fn dispatch(mut driver: Signal<Driver>, command: Command) {
     });
 }
 
-pub(crate) use crate::messages::pipeline::label;
-
 #[component]
 pub(crate) fn Controls(
     g: Generation,
@@ -347,7 +378,7 @@ pub(crate) fn Controls(
                     let revision=view.current.as_ref().map_or(0,|r|r.revision);
                     let reviewing=driver.read().reviewing.contains(&run);
                     rsx!{
-                        review::Panel { schedule:s, view, language, discovery, reviewer, worker:fix, disabled }
+                        review::Panel { schedule:s, eligibility:snapshot.eligibility, view, language, discovery, reviewer, worker:fix, disabled }
                         for key in [(run,sequence,revision)] {
                             publication::Panel {
                                 key:"{key:?}", run, sequence, finished, language,
@@ -360,7 +391,7 @@ pub(crate) fn Controls(
             }
         }else if !execution::supported(&g){
             small{ {l.adapter} }
-        }else if let Some(message)=eligibility_message(language,snapshot.eligibility){
+        }else if let Some(message)=snapshot.eligibility.message(language){
             p{role:"status",class:"notice", "{message}" }
         }else{
             div{class:"plan-actions pipeline-bar",
@@ -429,7 +460,7 @@ pub(crate) fn ScheduleControls(
             rsx!{
                 div{class:"plan-actions pipeline-bar",
                     strong {role:"status", {l.execution} " · " {s.tasks.iter().filter(|t|t.state==TaskState::Succeeded).count().to_string()} " / {s.tasks.len()}"}
-                    if (pending||active) && let Some(message)=eligibility_message(language,snapshot.eligibility) {span {role:"status", "{message}"}}
+                    if (pending||active) && let Some(message)=snapshot.eligibility.message(language) {span {role:"status", "{message}"}}
                     if s.state==State::Cancelled && active {
                         span{ {l.cancel_requested} }
                     } else if paused {span{ {l.paused} }}
@@ -466,16 +497,39 @@ mod tests {
 
     #[test]
     fn pending_worker_discovery_neither_claims_a_failure_nor_enables_consent() {
+        use UseResourceState::{Pending, Ready};
+        let blocked = TaskState::Queued(Some(Blocked::Unavailable));
         for language in [Language::English, Language::Italian] {
-            let checking = eligibility_message(language, None).unwrap();
-            let offline = language.schedule_error(Error::Offline);
-            assert!(!checking.is_empty());
-            assert_ne!(checking, offline);
+            for (discovery, workers) in [(Pending, Ready), (Ready, Pending), (Pending, Pending)] {
+                for previous in [
+                    None,
+                    Some(Ok(Provider::local(1))),
+                    Some(Err(Error::Offline)),
+                ] {
+                    let (status, pool) = Eligibility::project(discovery, workers, previous);
+                    assert_eq!(pool.capacity, 0);
+                    let checking = status.message(language).unwrap();
+                    assert_ne!(checking, language.schedule_error(Error::Offline));
+                    assert_eq!(status.label(language, blocked), checking);
+                    assert_ne!(status.label(language, TaskState::Succeeded), checking);
+                    assert_ne!(
+                        status.label(language, TaskState::Queued(Some(Blocked::Dependency))),
+                        checking
+                    );
+                }
+            }
+            let (offline, _) = Eligibility::project(Ready, Ready, Some(Err(Error::Offline)));
             assert_eq!(
-                eligibility_message(language, Some(Err(Error::Offline))),
-                Some(offline)
+                offline.message(language),
+                Some(language.schedule_error(Error::Offline))
             );
-            assert_eq!(eligibility_message(language, Some(Ok(()))), None);
+            assert_eq!(
+                offline.label(language, blocked),
+                crate::messages::pipeline::label(language, blocked)
+            );
+            let (ready, pool) = Eligibility::project(Ready, Ready, Some(Ok(Provider::local(1))));
+            assert_eq!(ready.message(language), None);
+            assert_eq!(pool.capacity, 1);
         }
     }
 

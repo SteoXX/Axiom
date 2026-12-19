@@ -63,6 +63,7 @@ fn dispatch(mut driver: Signal<Driver>, discovery: Report, request: Request, act
 #[component]
 pub(super) fn Panel(
     schedule: Schedule,
+    eligibility: super::Eligibility,
     view: View,
     reviewer: &'static str,
     worker: &'static str,
@@ -115,7 +116,7 @@ pub(super) fn Panel(
             if let Some(error)=error { p {role:"alert",class:"notice","{language.review_error(error)}"} }
             for task in schedule.tasks.iter().filter(|t|schedule.derived.contains_key(&t.id)){
                 if let Some(owner)=schedule.derived.get(&task.id) {
-                    small { "{task.id} · {l.owner} {owner} · {super::label(language,task.state)}" }
+                    small { "{task.id} · {l.owner} {owner} · {eligibility.label(language,task.state)}" }
                 }
             }
             if start || current.is_some_and(|r| fresh && r.repairable()) {
