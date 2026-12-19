@@ -137,3 +137,28 @@ async fn product_resume_never_undoes_a_fresher_pipeline_pause_or_catalog_change(
         State::Running
     );
 }
+
+#[tokio::test]
+async fn product_unperformed_checkpoint_restores_evidence_inspection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (db, p) = product::ready_product(&root).await;
+    let working = db.enqueue_increment(&p, true).await.unwrap();
+    let run = working.execution().unwrap().active.unwrap();
+    writer(&root.join("profile"), &db, VERSION, true).await;
+    let reviewing = working.transition(|b| b.phase = Phase::Reviewing).unwrap();
+    db.save_product(&reviewing).await.unwrap();
+    let reviewer = Reviewer::reporting("clean");
+    db.start_review(run, &reviewer).await.unwrap().unwrap();
+    assert!(db.inspect_review(run, &reviewer).await.unwrap().clear());
+    let pending = db.reserve_checkpoint(&reviewing).await.unwrap();
+    assert!(db.recovery_evidence().await.unwrap().is_empty());
+    let paused = pending
+        .transition(|b| {
+            b.pending = None;
+            b.phase = Phase::Paused;
+        })
+        .unwrap();
+    db.save_product(&paused).await.unwrap();
+    assert_eq!(db.recovery_evidence().await.unwrap()[0].0, run);
+}

@@ -864,8 +864,18 @@ impl SqliteJournal {
             .map_err(storage)?;
         // A sealed local delivery has deliberately advanced the source ref.
         // Its evidence is historical and cannot be requeued as a failed task.
-        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM products WHERE json_extract(state,'$.build.pending.run')=?)")
-            .bind(run.to_string()).fetch_one(&mut *tx).await.map_err(storage)?{return Err(Error::Stale)}
+        if sqlx::query_scalar::<_, bool>(concat!(
+            "WITH deliveries AS (",
+            include_str!("product_deliveries.sql"),
+            ") SELECT EXISTS(SELECT 1 FROM deliveries WHERE run_id=?)"
+        ))
+        .bind(run.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?
+        {
+            return Err(Error::Stale);
+        }
         let (mut schedule, _) = load(&mut tx, run).await?.ok_or(Error::Stale)?;
         let request = RequestId::new();
         schedule.invalidate_worker(operation)?;
