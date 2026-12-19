@@ -1,7 +1,10 @@
 //! A deterministic plan from a confirmed report. Nothing here starts a turn.
 use super::*;
 use crate::{
-    defects::{Error as DefectError, Observation, Outcome, Probe, Receipt, Report, Source},
+    defects::{
+        Assertion, Error as DefectError, Observation, Outcome, Probe, Receipt, Report, Source,
+        output_value,
+    },
     implementation::TestCommand,
     profiles::Slot,
     settings::Flag,
@@ -18,13 +21,60 @@ impl Probe {
         else {
             return (Outcome::Inconclusive, None);
         };
-        let outcome =
-            if !results.is_empty() && results.iter().all(|r| r.matches_failure(failure_line)) {
-                Outcome::Confirmed
-            } else {
-                Outcome::NeedsEvidence
-            };
+        let outcome = if !results.is_empty()
+            && results.iter().all(|r| {
+                if failure_line.is_empty() {
+                    r.complete()
+                        && r.exit == Some(0)
+                        && output_value(&r.output) == output_value(&report.observed)
+                } else {
+                    r.matches_failure(failure_line)
+                }
+            }) {
+            Outcome::Confirmed
+        } else {
+            Outcome::NeedsEvidence
+        };
         (outcome, Some(*report.clone()))
+    }
+}
+
+// Protect the registered executable and explicit script/config inputs. Git
+// read commands can name the product under test, e.g. git show HEAD:src/value.
+fn touches_check(write: &str, check: &str) -> bool {
+    let Ok(cmd) = TestCommand::parse(check) else {
+        return true;
+    };
+    let write = write.to_lowercase();
+    let overlaps = |text: &str| {
+        let path = text
+            .rsplit('=')
+            .next()
+            .unwrap_or(text)
+            .replace('\\', "/")
+            .to_lowercase();
+        let mut parts = vec![];
+        for part in path.split('/') {
+            match part {
+                "" | "." => (),
+                ".." => {
+                    parts.pop();
+                }
+                _ => parts.push(part),
+            }
+        }
+        let path = parts.join("/");
+        contains(&write, &path) || contains(&path, &write)
+    };
+    if overlaps(&cmd.program) {
+        return true;
+    }
+    match (cmd.program.as_str(), cmd.args.first().map(String::as_str)) {
+        ("git", Some("grep" | "show" | "ls-files")) => false,
+        ("git", Some("diff")) if cmd.args.iter().any(|s| s == "--no-index") => {
+            cmd.args.last().is_none_or(|s| overlaps(s))
+        }
+        _ => cmd.args.iter().any(|s| overlaps(s)),
     }
 }
 
@@ -59,7 +109,14 @@ impl Generation {
         {
             return Err(DefectError::Denied);
         }
-        if write == "." || !area(&write) {
+        if write == "."
+            || !area(&write)
+            || repo
+                .registration
+                .checks
+                .iter()
+                .any(|cmd| touches_check(&write, cmd))
+        {
             return Err(DefectError::Invalid);
         }
         let scope = Scope {
@@ -156,6 +213,18 @@ impl Generation {
             .and_then(|w| w.plan.as_mut())
             .ok_or(DefectError::Invalid)?;
         plan.repair = Some(observation.operation);
+        plan.assertions.insert(
+            probe.command.clone(),
+            match &probe.source {
+                Source::Reported { failure_line, .. } if failure_line.is_empty() => {
+                    Assertion::Output(report.expected.clone())
+                }
+                Source::Reported { failure_line, .. } => {
+                    Assertion::FailureLine(failure_line.clone())
+                }
+                Source::Journey => Assertion::Journey,
+            },
+        );
         plan.disposition = Disposition::Awaiting;
         plan.endorsements.clear();
         plan.validate(&generation.input)

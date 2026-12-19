@@ -22,7 +22,75 @@ impl SqliteJournal {
         if !matches!(probe.source, Source::Reported { .. }) {
             return Err(Error::Invalid);
         }
+        if probe.command.is_empty() {
+            return self.save_unverified(probe).await;
+        }
         self.probe(profile, probe, Probe::classify_report).await
+    }
+
+    /// Saving an unverified report has no check intent and grants no execution.
+    async fn save_unverified(&self, probe: Probe) -> Result<Observation, Error> {
+        let Source::Reported {
+            report,
+            failure_line,
+        } = &probe.source
+        else {
+            return Err(Error::Invalid);
+        };
+        if !report.valid() || !failure_line.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let catalog = self.catalog().await.map_err(storage)?;
+        let project = catalog.project(probe.project).ok_or(Error::Stale)?;
+        if project.archived || !project.repositories.contains(&probe.repository) {
+            return Err(Error::Stale);
+        }
+        let pin = parallel::pin(&probe.repository)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let operation = OperationId::new();
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)?;
+        let saved: Option<String> =
+            sqlx::query_scalar("SELECT repositories FROM projects WHERE id=? AND archived=0")
+                .bind(probe.project.to_string())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage)?;
+        if !serde_json::from_str::<Vec<axiom_engine::catalog::Repository>>(
+            &saved.ok_or(Error::Stale)?,
+        )
+        .map_err(storage)?
+        .contains(&probe.repository)
+            || coordination::paused(&mut tx).await.map_err(storage)?
+        {
+            return Err(Error::Denied);
+        }
+        sqlx::query("INSERT INTO functional_probes(operation,project_id,repository_id,base,probe) VALUES(?,?,?,?,?)")
+            .bind(operation.to_string()).bind(probe.project.to_string()).bind(probe.repository.id.to_string())
+            .bind(pin.base.to_string()).bind(serde_json::to_string(&probe).map_err(storage)?)
+            .execute(&mut *tx).await.map_err(storage)?;
+        sqlx::query("INSERT INTO functional_results(operation,outcome,report) VALUES(?,?,?)")
+            .bind(operation.to_string())
+            .bind(serde_json::to_string(&Outcome::NeedsEvidence).map_err(storage)?)
+            .bind(serde_json::to_string(report).map_err(storage)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(Observation {
+            operation,
+            report: Some(*report.clone()),
+            probe,
+            base: pin.base,
+            receipts: vec![],
+            outcome: Outcome::NeedsEvidence,
+            defect: None,
+            repair: None,
+        })
     }
 
     pub async fn repair_report(

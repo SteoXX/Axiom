@@ -59,6 +59,8 @@ pub struct Plan {
     /// A fixed repair has no planner turn. Its checks and scope cannot be edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair: Option<crate::ids::OperationId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assertions: BTreeMap<String, crate::defects::Assertion>,
     pub rationale: String,
     pub tasks: Vec<Task>,
     pub impacts: BTreeSet<Impact>,
@@ -257,6 +259,7 @@ impl Generation {
         }
         let mut plan = Plan {
             repair: None,
+            assertions: BTreeMap::new(),
             rationale,
             tasks,
             impacts,

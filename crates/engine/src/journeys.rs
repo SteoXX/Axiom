@@ -11,15 +11,15 @@ fn markers(receipt: &Receipt) -> impl Iterator<Item = &str> {
         .filter(|s| s.trim_start().starts_with(MARKER))
 }
 
-fn complete(receipt: &Receipt) -> bool {
-    !receipt.changed
-        && !receipt.output.contains("\n[…]\n")
-        && !receipt.output.contains(['\0', '\u{fffd}'])
+pub(crate) fn has_marker(output: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.trim_start().starts_with(MARKER))
 }
 
 /// The exact line is the regression signature, including synthetic evidence.
 pub fn failure(receipt: &Receipt) -> Option<(&str, Report)> {
-    if receipt.exit != Some(1) || !complete(receipt) {
+    if receipt.exit != Some(1) || !receipt.complete() {
         return None;
     }
     let mut lines = markers(receipt);
@@ -37,7 +37,7 @@ pub fn classify(probe: &Probe, receipts: &[Receipt]) -> (Outcome, Option<Report>
         return (Outcome::Inconclusive, None);
     }
     match receipts {
-        [one] if one.exit == Some(0) && complete(one) && markers(one).next().is_none() => {
+        [one] if one.exit == Some(0) && one.complete() && !has_marker(&one.output) => {
             (Outcome::Passed, None)
         }
         [one] | [one, _] => {

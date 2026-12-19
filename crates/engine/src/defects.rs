@@ -77,12 +77,46 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    pub fn complete(&self) -> bool {
+        !self.changed && complete_output(&self.output)
+    }
+
     pub fn matches_failure(&self, line: &str) -> bool {
         self.exit == Some(1)
-            && !self.changed
+            && self.complete()
             && !line.trim().is_empty()
-            && !self.output.contains("\n[…]\n")
             && self.output.lines().any(|value| value == line)
+    }
+}
+
+pub(crate) fn complete_output(value: &str) -> bool {
+    !value.contains("\n[…]\n") && !value.contains(['\0', '\u{fffd}'])
+}
+
+/// The comparison is part of the immutable plan, outside the writer checkout.
+/// Accommodate a single platform line terminator, never trim the actual value.
+pub(crate) fn output_value(value: &str) -> &str {
+    value
+        .strip_suffix("\r\n")
+        .or_else(|| value.strip_suffix('\n'))
+        .unwrap_or(value)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Assertion {
+    Output(String),
+    FailureLine(String),
+    Journey,
+}
+
+impl Assertion {
+    pub fn accepts(&self, output: &str) -> bool {
+        complete_output(output)
+            && match self {
+                Self::Output(expected) => output_value(output) == output_value(expected),
+                Self::FailureLine(line) => !output.lines().any(|value| value == line),
+                Self::Journey => !crate::journeys::has_marker(output),
+            }
     }
 }
 
@@ -129,6 +163,10 @@ mod tests {
         };
         assert!(result.matches_failure("expected 9, got 10"));
         assert!(!result.matches_failure("got 10"));
+        let corrupt = String::from_utf8_lossy(&[0xfe]).to_string();
+        result.output = String::from_utf8_lossy(&[0xff]).to_string();
+        assert!(!result.matches_failure(&corrupt));
+        result.output = "expected 9, got 10\n".into();
         result.changed = true;
         assert!(!result.matches_failure("expected 9, got 10"));
         result.changed = false;

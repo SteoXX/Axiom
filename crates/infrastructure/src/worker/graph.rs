@@ -178,12 +178,20 @@ async fn prepare(
             return Ok(());
         }
         let done = suite.evidence.len() == suite.commands.len();
+        // A generated assertion is evaluated on the integrated candidate.
+        // Preserve the real exit and output even on a semantic failure.
+        let assertion = suite
+            .evidence
+            .len()
+            .checked_sub(1)
+            .and_then(|i| suite.commands.get(i))
+            .and_then(|check| launch.generation.plan()?.assertions.get(&check.command));
         let phase = if result.is_err()
-            || suite
-                .evidence
-                .last()
-                .is_none_or(|e| e.exit != Some(0) || e.checkout_changed)
-        {
+            || suite.evidence.last().is_none_or(|e| {
+                e.exit != Some(0)
+                    || e.checkout_changed
+                    || assertion.is_some_and(|a| !a.accepts(&e.output))
+            }) {
             Phase::Failed
         } else if done && suite.passed() {
             Phase::Passed
