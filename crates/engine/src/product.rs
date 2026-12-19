@@ -1,5 +1,6 @@
 //! Versioned product decisions, independent of any repository. Only an explicit
 //! approval authorizes the current roadmap. It never grants a worker launch.
+pub mod build;
 mod design;
 mod roadmap;
 use crate::{
@@ -95,6 +96,8 @@ pub struct Product {
     pub approved: BTreeSet<String>,
     pub rejection: String,
     pub design: Option<Design>,
+    #[serde(default)]
+    pub build: Option<Box<build::Build>>,
 }
 
 impl Product {
@@ -111,6 +114,7 @@ impl Product {
             approved: BTreeSet::new(),
             rejection: String::new(),
             design: None,
+            build: None,
         }
     }
 
@@ -121,6 +125,9 @@ impl Product {
     }
 
     pub fn apply(&self, action: Action) -> Result<Self, Error> {
+        if self.build.as_ref().is_some_and(|b| !b.editable()) {
+            return Err(Error::Denied);
+        }
         if self.planning.is_some() {
             return Err(Error::Uncertain);
         }
@@ -189,6 +196,9 @@ impl Product {
     }
 
     pub fn begin(&self, run: RunId) -> Result<Self, Error> {
+        if self.build.as_ref().is_some_and(|b| !b.editable()) {
+            return Err(Error::Denied);
+        }
         if self.planning.is_some() {
             return Err(Error::Uncertain);
         }
@@ -246,6 +256,9 @@ impl Product {
         }) {
             self.design = None;
         }
+        if let Some(b) = &mut self.build {
+            b.invalidate(&affected);
+        }
         self.approved.retain(|id| !affected.contains(id));
     }
 
@@ -253,11 +266,9 @@ impl Product {
         if self.status != Status::Approved {
             return None;
         }
-        self.proposal
-            .as_ref()?
-            .increments
-            .iter()
-            .find(|i| self.approved.contains(&i.id))
+        self.proposal.as_ref()?.increments.iter().find(|i| {
+            self.approved.contains(&i.id) && self.build.as_ref().is_none_or(|b| !b.done(&i.id))
+        })
     }
 
     pub fn impact(&self, brief: &Brief) -> BTreeSet<String> {

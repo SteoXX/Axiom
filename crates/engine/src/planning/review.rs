@@ -1,5 +1,6 @@
 //! Desktop planning binds operator choices to catalog registrations and frozen
 //! policy. Nothing in this module issues a worker or verification command.
+mod increment;
 mod reported;
 use super::*;
 use crate::{
