@@ -12,6 +12,36 @@ use tokio::{fs, io::AsyncReadExt, process::Command, time::timeout};
 
 pub struct Git;
 
+impl Git {
+    /// Use the same explicit executable search and child ownership as repository checks.
+    pub async fn version(profile: &Path) -> Option<String> {
+        let output = timeout(
+            Duration::from_secs(5),
+            isolated_git(profile, &["--version"]),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        git_version(&output)
+    }
+}
+
+// Report only the numeric release, excluding vendor suffixes and any diagnostics.
+fn git_version(output: &[u8]) -> Option<String> {
+    let line = std::str::from_utf8(output)
+        .ok()?
+        .trim_end()
+        .strip_prefix("git version ")?;
+    let mut parts = line.split(' ').next()?.split('.');
+    let component = |value: &str| value.parse::<u16>().ok();
+    Some(format!(
+        "{}.{}.{}",
+        component(parts.next()?)?,
+        component(parts.next()?)?,
+        component(parts.next()?)?
+    ))
+}
+
 fn text(path: &Path) -> Result<&str, Error> {
     path.to_str().ok_or(Error::InvalidInput)
 }
@@ -498,6 +528,24 @@ impl Worktrees for Git {
 mod tests {
     use super::*;
     use tokio::time::{advance, pause, resume, sleep};
+
+    #[test]
+    fn version_excludes_untrusted_diagnostics() {
+        for line in [
+            "git version 2.45.0.windows.1",
+            "git version 2.45.0 (Apple Git-152)",
+            "git version 2.45.0\n",
+        ] {
+            assert_eq!(git_version(line.as_bytes()).as_deref(), Some("2.45.0"));
+        }
+        for line in [
+            "2.45.0",
+            "git version 2.token.1",
+            "git version 2.45.0\nprivate",
+        ] {
+            assert_eq!(git_version(line.as_bytes()), None);
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn check_shutdown_needs_both_kill_and_exit_confirmation() {

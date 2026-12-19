@@ -189,6 +189,11 @@ fn label(language: Language, current: Option<&Status>, pending: bool) -> &'stati
     }
 }
 
+pub(crate) fn summary(language: Language) -> &'static str {
+    let state = consume_context::<Connection>();
+    label(language, state.snapshot.read().as_ref(), (state.pending)())
+}
+
 #[component]
 pub(crate) fn Indicator(language: Language) -> Element {
     let state = use_context::<Connection>();
@@ -198,6 +203,9 @@ pub(crate) fn Indicator(language: Language) -> Element {
     let title = copy.hint;
     let text = label(language, current.as_ref(), pending);
     rsx! {
+        if (state.failure)() == Some(Error::Version) {
+            span { role:"alert", class:"notice", "{copy.version}" }
+        }
         if current.is_none() && !pending {
             button {id:"restart-engine",onclick:move |_|control(state,Action::Connect), "{text} · {copy.reconnect}"}
         }else{
@@ -219,6 +227,10 @@ pub(crate) fn Settings(language: Language) -> Element {
         section {class:"workspace-block engine-settings",aria_label:copy.desktop,
             h2 { {copy.title} }
             strong {role:"status",{label(language,current.as_ref(),pending)}}
+            details { id:"setup-details",
+                summary { {crate::setup::title(language)} }
+                crate::setup::Checks { language }
+            }
             p { {copy.close_help} }
             p { {copy.pause_help} }
             if let Some(s)=current.as_ref(){

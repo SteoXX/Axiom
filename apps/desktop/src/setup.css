@@ -1,0 +1,23 @@
+.setup-title > div { max-width: 62ch; flex: 1 1 22rem; }
+.setup-title button { flex: none; max-width: 100%; }
+#setup { display: grid; gap: 1rem; margin-top: 1rem; overflow-wrap: anywhere; min-width: 0; }
+#setup .setup-head, #setup h3 { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+#setup h2, #setup h3 { margin: 0; font-size: 1.05rem; font-weight: 600; }
+#setup h2 { font-size: 1.2rem; }
+#setup h3 small { font-size: .79rem; font-weight: 400; }
+#setup button, #setup summary { font-size: .88rem; }
+#setup .setup-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,21rem),1fr)); }
+#setup .workspace-block { padding: clamp(1rem, 2vw, 1.4rem); min-width: 0; }
+#setup code { display: block; margin-top: .5rem; color: var(--accent); }
+#setup dl { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: .5rem; font-size: .89rem; margin: .85rem 0; }
+#setup dt { font: inherit; color: var(--muted); }
+#setup dd { text-align: end; }
+#setup p { font-size: .88rem; margin: .65rem 0 0; max-width: none; color: var(--muted); }
+#setup .notice { color: #ffc66d; }
+#setup details { margin-top: .9rem; border-top: 1px solid var(--line); padding-top: .85rem; }
+#setup-start { margin-top: .85rem; }
+@media (min-width: 1050px) {
+  #setup #setup-gates { grid-template-columns: repeat(5, minmax(0,1fr)); gap: .35rem 1rem; }
+  #setup-gates dt { grid-row: 1; }
+  #setup #setup-gates dd { grid-row: 2; text-align: start; }
+}

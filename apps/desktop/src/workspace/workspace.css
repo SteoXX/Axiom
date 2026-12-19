@@ -121,9 +121,6 @@ main {
 .workspace-title .implementation-actions { gap: 0.7rem; }
 .workspace-title + .workspace-offline { margin: -1rem 0 1.5rem; color: #ffc66d; }
 .empty { flex: 1; }
-.empty-prompt { margin: clamp(2rem, 10vh, 7rem) auto; max-width: 30rem; text-align: center; }
-.empty-prompt h2 { font-size: 1.75rem; }
-.empty-prompt button { margin-top: 1.5rem; }
 .badge {
   display: inline-block;
   padding: 0.1rem 0.34rem;

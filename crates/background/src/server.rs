@@ -32,6 +32,7 @@ struct State {
     controls: tokio::sync::Mutex<()>,
     tails: TaskTracker,
     driver: Driver,
+    supervisor: crate::setup::Supervisor,
 }
 
 #[derive(Clone)]
@@ -86,6 +87,10 @@ impl Context {
         self.state.busy.fetch_add(1, SeqCst);
         self.changed();
         Activity(self.state.clone())
+    }
+
+    pub(crate) fn supervisor(&self) -> &crate::setup::Supervisor {
+        &self.state.supervisor
     }
 
     pub(crate) fn driver(&self) -> &Driver {
@@ -282,6 +287,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
             controls: tokio::sync::Mutex::new(()),
             tails: TaskTracker::new(),
             driver: Driver::default(),
+            supervisor: Default::default(),
         }),
     };
     let coordinator = tokio::spawn(scheduler::run(ctx.clone()));
@@ -307,6 +313,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
     ctx.state.tails.close();
     ctx.state.tails.wait().await;
     let joined = coordinator.await;
+    ctx.supervisor().stop().await;
     ctx.db.close().await;
     joined.map_err(|_| Error::Storage)?;
     result

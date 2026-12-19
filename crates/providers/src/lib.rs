@@ -214,3 +214,6 @@ mod tests;
 
 mod threads;
 pub use threads::{LocalCli, WorkerCli};
+
+#[cfg(target_os = "linux")]
+pub use cli::service::WorkerService;

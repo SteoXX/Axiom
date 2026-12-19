@@ -10,18 +10,25 @@ pub type Report = Resource<Result<(Discovery, bool), DiscoveryError>>;
 pub fn use_report() -> Report {
     let status = crate::lifecycle::status();
     let instance = use_memo(move || status.read().as_ref().map(|s| s.instance));
-    use_resource(move || {
+    let mut diagnostics = use_signal(|| None);
+    let report = use_resource(move || {
         let connected = instance().is_some();
         async move {
+            diagnostics.set(None);
             if !connected {
                 return Err(DiscoveryError::Launch);
             }
             match crate::lifecycle::submit(Command::Discover).await {
-                Ok(Reply::Discovery(result)) => result,
+                Ok(Reply::Discovery(result, checks)) => {
+                    diagnostics.set(Some(checks));
+                    result
+                }
                 _ => Err(DiscoveryError::Launch),
             }
         }
-    })
+    });
+    crate::setup::provide(report, diagnostics);
+    report
 }
 
 #[component]

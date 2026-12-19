@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+pub(crate) mod service;
+
 use super::{Probe, Reply};
 use axiom_engine::provider::DiscoveryError;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
