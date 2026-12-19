@@ -163,7 +163,7 @@ impl LocalCli {
     }
 
     async fn check_defaults(&self) -> Result<(), Error> {
-        let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
+        let home = cli::config::home().ok_or(Error::ProjectAmbiguous)?;
         let Ok(Reply::Success(policy)) = cli::execute(&self.0, &["policy", "show"], None).await
         else {
             return Err(Error::Unavailable);
@@ -345,7 +345,7 @@ impl WorkerCli {
             capacity: u16::MAX,
             ..Provider::default()
         };
-        let Some(home) = std::env::var_os("T3CODE_HOME") else {
+        let Some(home) = cli::config::home() else {
             return ordinary;
         };
         let saved = match read_receipt(std::path::Path::new(&home)).await {
@@ -372,7 +372,7 @@ impl WorkerCli {
         if !cfg!(target_os = "linux") {
             return Err(Error::Unavailable);
         }
-        let home = std::env::var_os("T3CODE_HOME").ok_or(Error::ProjectAmbiguous)?;
+        let home = cli::config::home().ok_or(Error::ProjectAmbiguous)?;
         let home = std::path::Path::new(&home);
         let Ok(Reply::Success(policy)) = cli::execute(&self.cli.0, &["policy", "show"], None).await
         else {

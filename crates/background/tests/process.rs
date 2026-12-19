@@ -60,7 +60,12 @@ async fn setup_without_git_or_t3_keeps_the_engine_available() {
     assert_eq!(checks.git, None);
     assert_eq!(checks.worker_slots, None);
     assert!(matches!(
-        client.workflow(Workflow::StartService).await,
+        client
+            .workflow(Workflow::Service(
+                checks.revision,
+                axiom_background::setup::Action::Start
+            ))
+            .await,
         Ok(Reply::Service(Err(_)))
     ));
     client.quit(&client.status().await.unwrap()).await.unwrap();

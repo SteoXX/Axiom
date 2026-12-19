@@ -1,3 +1,4 @@
+pub(crate) mod config;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 
@@ -51,8 +52,9 @@ pub struct T3;
 
 pub(super) async fn locate() -> Result<PathBuf, DiscoveryError> {
     tokio::task::spawn_blocking(|| {
+        let paths = config::WorkerPaths::effective()?;
         resolve(
-            env::var_os("AXIOM_T3_PATH").as_deref(),
+            (!paths.t3.as_os_str().is_empty()).then_some(paths.t3.as_os_str()),
             env::var_os("PATH").as_deref(),
             env::home_dir(),
         )
@@ -180,7 +182,6 @@ fn spawn(mut command: CommandWrap) -> Result<ProbeChild, InvocationError> {
         })
 }
 
-#[cfg(target_os = "linux")]
 async fn initialized_home(home: &Path) -> bool {
     use tokio::fs::symlink_metadata;
     if !home.is_absolute() || !symlink_metadata(home).await.is_ok_and(|m| m.is_dir()) {
@@ -208,10 +209,9 @@ async fn initialized_home(home: &Path) -> bool {
 }
 
 impl Probe for PathBuf {
-    #[cfg(target_os = "linux")]
     async fn fresh_home(&self) -> bool {
-        let Some(home) = env::var_os("T3CODE_HOME") else {
-            return false;
+        let Some(home) = config::home() else {
+            return config::unconfigured();
         };
         !initialized_home(Path::new(&home)).await
     }
@@ -270,6 +270,9 @@ async fn execute_bounded(
         .filter(|dir| dir.is_absolute())
         .ok_or(InvocationError::NotStarted(DiscoveryError::InvalidPath))?;
     let mut command = Command::new(path);
+    if let Some(home) = config::home() {
+        command.env("T3CODE_HOME", home);
+    }
     command
         .args(args)
         .current_dir(dir)
@@ -280,6 +283,8 @@ async fn execute_bounded(
         })
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CODEX_API_KEY")
         .env("NO_COLOR", "1")
         .env("DO_NOT_TRACK", "1");
     let mut command = CommandWrap::from(command);

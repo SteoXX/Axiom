@@ -1,0 +1,322 @@
+//! Installed engine protocol with a synthetic CLI. No provider or network.
+#![cfg(target_os = "linux")]
+mod common;
+
+use axiom_background::{
+    Client,
+    setup::{Action, Diagnostics, Service, ServiceFailure as Failure, WorkerPaths},
+    workflows::{Command, Reply},
+};
+use axiom_engine::{ids::RequestId, provider::DiscoveryError};
+use common::{Host, connect};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::Command as Process,
+};
+
+fn script(path: &Path, content: &str) {
+    fs::write(path, format!("#!/bin/sh\nset -eu\n{content}")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn tools(root: &Path) -> WorkerPaths {
+    let t3 = root.join("test t3");
+    let codex = root.join("codex");
+    let home = root.join("Profilo dedicato è");
+    script(
+        &t3,
+        r#"
+case "$*" in
+ --version) echo 't3 v0.1.16';;
+ --help) printf 'SUBCOMMANDS\n  thread\n';;
+ 'thread --help') printf 'SUBCOMMANDS\n  start\n  list\n  send\n  show\n';;
+ 'thread '*" --help") printf 't3 thread %s [flags]\nFLAGS\n  --json\n  --project\n' "$2";;
+ 'thread list --project 00000000-0000-0000-0000-000000000000 --json')
+    if test -f "$T3CODE_HOME/live"; then echo '[]'; else
+        echo 'No running T3 Code server uses test. Start T3 Code, then retry.' >&2; exit 1
+    fi;;
+ 'policy show')
+    if test -f "$T3CODE_HOME/live"; then
+        echo "No managed policy on this machine. Every setting belongs to the user. The running server (pid $(cat "$T3CODE_HOME/live"), started today) runs without a policy, as installed."
+    else echo 'No T3 Code server is running'; fi;;
+ 'serve --host 127.0.0.1')
+    mkdir -p "$T3CODE_HOME/userdata"
+    trap 'rm "$T3CODE_HOME/live"; exit 0' TERM
+    echo "$$" > "$T3CODE_HOME/live"
+    echo x >> "$T3CODE_HOME/count"
+    while :; do sleep .05; done;;
+ *) echo "unexpected" >> "$HOME/unexpected"; exit 2;;
+esac"#,
+    );
+    script(
+        &root.join("codex.js"),
+        r#"
+case "$*" in
+ --version) echo 'codex-cli 0.178.0';;
+ 'login status')
+    test -z "${OPENAI_API_KEY:-}" && test -z "${CODEX_API_KEY:-}" || exit 1
+    test -f "$HOME/sign-in" || exit 1
+    if (echo altered > "$HOME/.codex/auth.json") 2>/dev/null; then exit 1; fi
+    echo 'Logged in using ChatGPT' >&2;;
+ *) echo "unexpected" >> "$HOME/unexpected"; exit 2;;
+esac"#,
+    );
+    symlink("codex.js", &codex).unwrap();
+    WorkerPaths { home, t3, codex }
+}
+
+fn host(profile: &Path) -> Process {
+    let mut cmd = Process::new(env!("CARGO_BIN_EXE_axiom-background"));
+    cmd.arg("--axiom-engine")
+        .arg(profile)
+        .env_clear()
+        .env("OPENAI_API_KEY", "fixture")
+        .env("CODEX_API_KEY", "fixture")
+        .env("HOME", profile.parent().unwrap())
+        .env("PATH", "/usr/bin:/bin");
+    cmd
+}
+
+async fn inspect(client: &Client) -> Diagnostics {
+    let Reply::Discovery(_, checks) = client.workflow(Command::Discover).await.unwrap() else {
+        panic!("missing discovery")
+    };
+    checks
+}
+
+async fn run(client: &Client, revision: RequestId, action: Action) -> Result<(), Failure> {
+    let Reply::Service(result) = client
+        .workflow(Command::Service(revision, action))
+        .await
+        .unwrap()
+    else {
+        panic!("missing receipt")
+    };
+    result
+}
+
+async fn quit(client: Client, mut owner: Host) {
+    client.quit(&client.status().await.unwrap()).await.unwrap();
+    client.wait_for_shutdown().await.unwrap();
+    assert!(owner.0.wait().unwrap().success());
+}
+
+struct Setup {
+    root: tempfile::TempDir,
+    profile: PathBuf,
+    owner: Host,
+    client: Client,
+    paths: WorkerPaths,
+}
+
+async fn fixture() -> Setup {
+    let root = tempfile::tempdir().unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let profile = root.path().join("Axiom");
+    let paths = tools(root.path());
+    let owner = Host(host(&profile).spawn().unwrap());
+    let client = connect(&profile).await;
+    Setup {
+        root,
+        profile,
+        owner,
+        client,
+        paths,
+    }
+}
+
+#[tokio::test]
+async fn first_save_is_private_single_use_and_reopens_without_overrides() {
+    let Setup {
+        root,
+        profile,
+        owner,
+        client,
+        paths,
+    } = fixture().await;
+    let checks = inspect(&client).await;
+    assert_eq!(checks.service, Service::NeedProfile);
+    assert_eq!(
+        checks.configuration.paths.home,
+        root.path().join("Axiom-workers")
+    );
+    assert!(!checks.configuration.paths.home.exists());
+    assert!(!paths.home.exists());
+    let other = connect(&profile).await;
+    let action = Action::Save(paths.clone());
+    let (a, b) = tokio::join!(
+        run(&client, checks.revision, action.clone()),
+        run(&other, checks.revision, action)
+    );
+    assert!(matches!(
+        (a, b),
+        (Ok(()), Err(Failure::Stale | Failure::Busy))
+            | (Err(Failure::Stale | Failure::Busy), Ok(()))
+    ));
+    let file = profile.join("worker-v1.json");
+    let saved = fs::read(&file).unwrap();
+    for (path, mode) in [(&file, 0o600), (&paths.home, 0o700)] {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+    }
+    assert_eq!(
+        run(&client, checks.revision, Action::Start).await,
+        Err(Failure::Stale)
+    );
+    assert_eq!(
+        run(
+            &client,
+            inspect(&client).await.revision,
+            Action::Save(paths.clone())
+        )
+        .await,
+        Err(Failure::Configuration)
+    );
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    quit(client, owner).await;
+
+    let owner = Host(host(&profile).spawn().unwrap());
+    let client = connect(&profile).await;
+    let checks = inspect(&client).await;
+    assert!(checks.configuration.saved);
+    assert_eq!(checks.configuration.paths, paths);
+    assert_eq!(checks.configuration.tools.codex.as_deref(), Some("0.178.0"));
+    assert!(!paths.home.join("userdata").exists());
+    quit(client, owner).await;
+
+    let owner = Host(
+        host(&profile)
+            .env("AXIOM_T3_PATH", root.path().join("bad"))
+            .spawn()
+            .unwrap(),
+    );
+    let client = connect(&profile).await;
+    assert!(matches!(
+        client.workflow(Command::Discover).await.unwrap(),
+        Reply::Discovery(Err(DiscoveryError::InvalidPath), _)
+    ));
+    assert_eq!(fs::read(file).unwrap(), saved);
+    quit(client, owner).await;
+}
+
+#[tokio::test]
+async fn unsafe_or_occupied_folders_and_existing_configuration_survive_untouched() {
+    let Setup {
+        root,
+        profile,
+        owner,
+        client,
+        paths,
+    } = fixture().await;
+    let shared = root.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+    let occupied = root.path().join("occupied");
+    fs::create_dir(&occupied).unwrap();
+    fs::set_permissions(&occupied, fs::Permissions::from_mode(0o700)).unwrap();
+    let data = occupied.join("settings.json");
+    fs::write(&data, "private").unwrap();
+    let link = root.path().join("alias");
+    symlink(&occupied, &link).unwrap();
+    for (home, problem) in [
+        (link, Failure::Permissions),
+        (occupied, Failure::Occupied),
+        (shared, Failure::Permissions),
+        (root.path().join(".codex"), Failure::InvalidHome),
+        (root.path().join(".t3"), Failure::InvalidHome),
+        (profile.join("nested"), Failure::InvalidHome),
+        (PathBuf::from("relative"), Failure::InvalidHome),
+    ] {
+        let config = WorkerPaths {
+            home,
+            ..paths.clone()
+        };
+        assert_eq!(
+            run(
+                &client,
+                inspect(&client).await.revision,
+                Action::Save(config)
+            )
+            .await,
+            Err(problem)
+        );
+    }
+    assert_eq!(fs::read_to_string(data).unwrap(), "private");
+    let file = profile.join("worker-v1.json");
+    fs::write(&file, "existing").unwrap();
+    assert_eq!(
+        run(
+            &client,
+            inspect(&client).await.revision,
+            Action::Save(paths.clone())
+        )
+        .await,
+        Err(Failure::Configuration)
+    );
+    assert!(!paths.home.exists());
+    assert_eq!(fs::read_to_string(file).unwrap(), "existing");
+    quit(client, owner).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Linux Bubblewrap temporary overlays and no system Codex policy"]
+async fn isolated_service_refuses_missing_login_then_reconnects_and_stops_once() {
+    let Setup {
+        root,
+        profile,
+        owner,
+        client,
+        paths,
+    } = fixture().await;
+    run(
+        &client,
+        inspect(&client).await.revision,
+        Action::Save(paths.clone()),
+    )
+    .await
+    .unwrap();
+    let check = inspect(&client).await;
+    assert_eq!(check.service, Service::CanStart);
+    assert_eq!(
+        run(&client, check.revision, Action::Start).await,
+        Err(Failure::Login)
+    );
+    assert!(!paths.home.join("count").exists());
+    fs::write(root.path().join("sign-in"), "fixture").unwrap();
+    let account = root.path().join(".codex");
+    fs::create_dir(&account).unwrap();
+    let auth = root.path().join("external fixture");
+    symlink(&auth, account.join("auth.json")).unwrap();
+    assert_eq!(
+        run(&client, inspect(&client).await.revision, Action::Start).await,
+        Err(Failure::Login)
+    );
+    assert!(!auth.exists());
+    fs::write(&auth, "preserved").unwrap();
+    let revision = inspect(&client).await.revision;
+    run(&client, revision, Action::Start).await.unwrap();
+    drop(client);
+    let client = connect(&profile).await;
+    let owned = inspect(&client).await;
+    assert_eq!(owned.service, Service::Owned);
+    assert_eq!(owned.worker_slots, Some(5));
+    assert_eq!(
+        run(&client, revision, Action::Stop).await,
+        Err(Failure::Stale)
+    );
+    run(&client, owned.revision, Action::Stop).await.unwrap();
+    assert_eq!(
+        run(&client, owned.revision, Action::Stop).await,
+        Err(Failure::Stale)
+    );
+    assert!(!paths.home.join("live").exists());
+    assert_eq!(inspect(&client).await.service, Service::CanStart);
+    assert_eq!(fs::read_to_string(paths.home.join("count")).unwrap(), "x\n");
+    assert_eq!(fs::read_to_string(auth).unwrap(), "preserved");
+    assert!(!root.path().join("unexpected").exists());
+    quit(client, owner).await;
+}

@@ -2,7 +2,10 @@
 
 mod cli;
 mod linked;
-pub use cli::T3;
+pub use cli::{
+    T3,
+    config::{ServiceFailure, WorkerPaths, WorkerTools},
+};
 
 use axiom_engine::provider::{Discover, Discovery, DiscoveryError, Operation, Readiness, Support};
 use semver::Version;

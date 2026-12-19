@@ -62,6 +62,11 @@ impl Context {
         self.changed();
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn other_activity(&self) -> bool {
+        self.state.busy.load(SeqCst) > 1
+    }
+
     pub fn working(&self) -> bool {
         !self.stopping() && self.driver().working()
     }
@@ -211,6 +216,28 @@ impl Context {
         if self.stopping() {
             return Err(Error::Stopping);
         }
+        // Serialize service ownership changes against new work. Existing
+        // continuations and scheduler batches are checked separately.
+        let setup = matches!(&request.command,Command::Workflow(op) if matches!(**op,workflows::Command::Service(..)));
+        let access = &self.supervisor().access;
+        let _exclusive = if setup {
+            let Ok(guard) = access.try_write() else {
+                return Ok(Answer::Workflow(Box::new(workflows::Reply::Service(Err(
+                    crate::setup::ServiceFailure::Busy,
+                )))));
+            };
+            Some(guard)
+        } else {
+            None
+        };
+        let _shared = if !setup && changes {
+            Some(access.read().await)
+        } else {
+            None
+        };
+        if self.stopping() {
+            return Err(Error::Stopping);
+        }
         match request.command {
             Command::Status => unreachable!(),
             Command::Pause { revision, paused } => {
@@ -265,6 +292,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
     let Some(_owner) = transport::lock(&profile)? else {
         return Ok(());
     };
+    let supervisor = crate::setup::Supervisor::init(&profile).await?;
     let db = SqliteJournal::open(&profile)
         .await
         .map_err(|_| Error::Storage)?
@@ -287,7 +315,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
             controls: tokio::sync::Mutex::new(()),
             tails: TaskTracker::new(),
             driver: Driver::default(),
-            supervisor: Default::default(),
+            supervisor,
         }),
     };
     let coordinator = tokio::spawn(scheduler::run(ctx.clone()));

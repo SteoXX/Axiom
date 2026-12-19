@@ -1,7 +1,7 @@
 //! Optional, explicit Linux start. Share the exact policy and migration bytes
 //! with the manual launcher, including the live PID and startup-time check.
 use super::{ProbeChild, locate, spawn};
-use crate::discover;
+use crate::{ServiceFailure, WorkerPaths, discover};
 use axiom_engine::provider::DiscoveryError;
 use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessGroup};
 use std::{path::Path, process::Stdio, time::Duration};
@@ -22,29 +22,45 @@ fn embedded_script() -> String {
 }
 
 impl WorkerService {
-    pub async fn start(directory: &Path) -> Result<Self, DiscoveryError> {
+    pub async fn start(directory: &Path) -> Result<Self, ServiceFailure> {
         let path = locate().await?;
         let report = discover(&path).await?;
         if !crate::T3::can_start_service(&report) {
-            return Err(DiscoveryError::Denied);
+            return Err(DiscoveryError::Denied.into());
         }
         let script = embedded_script();
-        let path_dirs = std::env::var_os("PATH").ok_or(DiscoveryError::Missing)?;
+        let paths = WorkerPaths::effective()?;
+        let home = paths.home.clone();
+        let codex = tokio::task::spawn_blocking(move || paths.codex_path())
+            .await
+            .map_err(|_| ServiceFailure::Codex)?
+            .map_err(|_| ServiceFailure::Codex)?;
+        let path_dirs = std::env::var_os("PATH").unwrap_or_default();
         let trusted_path = std::env::join_paths(
-            std::env::split_paths(&path_dirs)
+            codex
+                .parent()
+                .into_iter()
+                .map(Path::to_owned)
+                .chain(std::env::split_paths(&path_dirs))
                 .filter(|root| root.is_absolute() && !root.starts_with(directory)),
         )
         .map_err(|_| DiscoveryError::InvalidPath)?;
         if trusted_path.is_empty() {
-            return Err(DiscoveryError::Missing);
+            return Err(DiscoveryError::Missing.into());
         }
         let mut command = Command::new("/usr/bin/python3");
         command
             .args(["-I", "-c", &script])
             .current_dir(directory)
             .env("AXIOM_T3_PATH", &path)
+            .env("AXIOM_CODEX_PATH", &codex)
+            .env("T3CODE_HOME", home)
+            .env_remove("T3CODE_LAN")
+            .env_remove("T3CODE_TAILSCALE_SERVE")
+            .env_remove("T3CODE_CODEX_BINARY_PATH")
             .env("PATH", trusted_path)
             .env_remove("OPENAI_API_KEY")
+            .env_remove("CODEX_API_KEY")
             .env("DO_NOT_TRACK", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -52,7 +68,7 @@ impl WorkerService {
         Self::launch(command, Duration::from_secs(60)).await
     }
 
-    async fn launch(command: Command, deadline: Duration) -> Result<Self, DiscoveryError> {
+    async fn launch(command: Command, deadline: Duration) -> Result<Self, ServiceFailure> {
         let mut wrapper = CommandWrap::from(command);
         wrapper.wrap(KillOnDrop).wrap(ProcessGroup::leader());
         let mut service = Self {
@@ -69,12 +85,19 @@ impl WorkerService {
         if matches!(response, Ok(Ok(_))) && message == READY && service.running() {
             return Ok(service);
         }
-        service.stop().await;
-        Err(if response.is_err() {
-            DiscoveryError::Timeout
+        let error = if response.is_err() {
+            DiscoveryError::Timeout.into()
         } else {
-            DiscoveryError::Failed
-        })
+            // Fixed exit codes only. No account data or subprocess output crosses IPC.
+            match timeout(Duration::from_secs(1), service.child.0.inner_mut().wait()).await {
+                Ok(Ok(status)) if status.code() == Some(81) => ServiceFailure::Login,
+                Ok(Ok(status)) if status.code() == Some(82) => ServiceFailure::Policy,
+                Ok(Ok(status)) if status.code() == Some(83) => ServiceFailure::Occupied,
+                _ => DiscoveryError::Failed.into(),
+            }
+        };
+        service.stop().await;
+        Err(error)
     }
 
     pub fn running(&mut self) -> bool {
@@ -204,7 +227,7 @@ mod tests {
         assert!(root.path().join("stopped").is_file());
         assert!(matches!(
             launch("echo invalid").await,
-            Err(DiscoveryError::Failed)
+            Err(ServiceFailure::Cli(DiscoveryError::Failed))
         ));
         assert!(matches!(
             WorkerService::launch(
@@ -212,7 +235,7 @@ mod tests {
                 Duration::from_millis(50)
             )
             .await,
-            Err(DiscoveryError::Timeout)
+            Err(ServiceFailure::Cli(DiscoveryError::Timeout))
         ));
     }
 }

@@ -71,7 +71,12 @@ async fn setup_reports_only_a_live_worker_receipt_and_never_adopts_an_existing_s
     assert_eq!(checks.worker_slots, Some(1));
     assert_ne!(checks.service, Service::Owned);
     assert!(matches!(
-        client.workflow(Workflow::StartService).await,
+        client
+            .workflow(Workflow::Service(
+                checks.revision,
+                axiom_background::setup::Action::Start
+            ))
+            .await,
         Ok(Reply::Service(Err(_)))
     ));
     fs::write(dir.join("userdata/settings.json"), "{}").unwrap();
