@@ -12,6 +12,8 @@ Each row describes the implementation. A package, successful native launch and a
 | Local engine, projects, history and drafts | Native | Native | Native |
 | Local repository checks | Git and project tools | Git and project tools | Git and project tools |
 | Detect T3 CLI and service | Read-only | Read-only | Read-only |
+| Local model metadata | Recent cache only | Recent cache only | Recent cache only |
+| Configure private worker paths in Setup | Supported | Unsupported | Unsupported |
 | Confirm provider account, cost and quota | Check in T3 | Check in T3 | Check in T3 |
 | Start dedicated local T3 service from Setup | Explicit consent and prerequisites below | Blocked | Blocked |
 | New profiled planning | Dedicated policy required | Blocked | Blocked |
@@ -25,13 +27,15 @@ Intel Mac has no candidate. It needs a separate native build and installation ca
 
 Open **Settings → Setup and diagnostics**. On a new profile these checks also appear in Overview. Record the displayed versions, platform, engine state, most recent failure category and the operation that failed. Do not send profile files, paths, command output, conversations, receipts or credentials. **Check again** repeats discovery without sending a turn.
 
-- **Engine unavailable**. Check free space and owner access to the profile. A second client must speak IPC version 8. If an earlier owner is running, quit it from its original installation and environment. Do not delete the lock, force a restart or switch profiles to retry work.
+- **Engine unavailable**. Check free space and owner access to the profile. A second client must speak IPC version 9. If an earlier owner is running, quit it from its original installation and environment. Do not delete the lock, force a restart or switch profiles to retry work.
 - **Git unavailable**. Install Git separately and ensure the graphical session can find it. Repository checks also need the project's own toolchain. **Run missing checks** on a completed local candidate can run an authorized verifier offline. It cannot start a writer, reviewer or correction.
-- **CLI missing**. Make the T3 Code 0.1.16 launcher available on PATH or set an absolute `AXIOM_T3_PATH`. After changing the environment quit the engine and reopen Axiom. A running service does not establish authentication. Confirm the provider, model and billing in T3.
+- **CLI missing**. Choose the absolute T3 Code 0.1.16 executable in Setup, make it available on PATH or override it with an absolute `AXIOM_T3_PATH`. After changing the environment quit the engine and reopen Axiom. A running service does not establish authentication. Confirm the provider, model and billing in T3.
 - **Policy blocked**. Public T3 service controls cannot attest restrictions on the provider's nested delegation on Windows or macOS. Linux requires Python 3.10+, Bubblewrap with temporary overlay support, no existing system Codex policy, Codex CLI 0.178.0 with an existing ChatGPT login and a private, dedicated T3 home. Some Ubuntu environments restrict unprivileged user namespaces or lack the required overlay feature. Keep OS protections in place.
 - **Start unconfirmed**. Inspect the original T3 service and profile. Never start a second server to recover an uncertain operation. The engine does not adopt external servers. An engine-owned server exits with the engine.
 
-For a new isolated Linux workspace launch the installed application with `T3CODE_HOME="$HOME/.axiom-t3" axiom-desktop` using an unused location outside the Axiom and normal T3 profiles. Keep this environment for every launch. Open **Connect T3 Code** and explicitly start the dedicated service. No repository script is needed. A verified receipt only clears the worker policy check. Project grants, a compatible profile, execution consent and authorization still apply. No direct or alternate-machine route is available.
+For a new Linux workspace [configure a dedicated worker directory](m12b-setup.md) in **Connect T3 Code**. Save once and start the service separately. Reopen the window to reattach. Before stopping the service, reconcile pending operations. The two catalog entries reflect recent local model metadata. Confirm subscription and quota in T3. Wait for a known reset when quota is exhausted. An absent model, unknown policy or disputed billing must stop the affected operation. Keep local verification available.
+
+For an existing repository, create a project, attach the local checkout and register its foreground checks. With the dedicated service ready, choose **Create T3 planning project** in project details when no T3 ID is bound. This registers a separate planning directory. If confirmation is lost, inspect the original project in T3 and enter its existing ID in Projects. New request lets you set the brief, criteria, conventions and repository grants. Inspect the proposed model, permissions and costs before authorizing a turn. Review and execution have separate permissions.
 
 ## Migration and recovery
 
@@ -45,13 +49,13 @@ The current SQLite schema is 24. When migrating an existing older journal, the e
 
 ## Size limits
 
-Count UTF-8 bytes after formatting, including JSON escaping where applicable. These are separate boundaries. A diff accepted by Git can still be too large for a review.
+Count UTF-8 bytes after formatting, including JSON escaping where applicable. These are separate boundaries. These are Axiom input, transport and evidence limits. They do not measure provider context or SQLite capacity. A diff accepted by Git can still be too large for a review.
 
 | Boundary | Limit and consequence |
 | --- | --- |
 | Planning | 4,096 per bounded input, 8 KiB for the earlier rendered requests and 16 KiB for v3 and product requests |
 | Worker | 4,096 each for the composed brief and joined criteria, 7,500 combined, 8 KiB in the CLI wrapper. Profile instructions have a 2,048 byte limit |
-| Review | 16 KiB for a feature, 32 KiB for a new product, including plan, checks, prior evidence and escaped patch. Oversize input is rejected before launch |
+| Review | [Indexed, integrated review](m12b-review.md) up to 128 KiB rendered, 256 KiB serialized echo, subject to tighter known model context. One turn includes all files. Legacy prompts retain their original bounds |
 | Patch | 1 MiB per repository. Large generated files and binary changes reach this quickly |
 | Check | 32 KiB each for stdout and stderr with an explicit omission marker. The process is drained and the ordinary timeout is 300 seconds |
 | T3 CLI | Ordinary streams 64 KiB, structured plan and review inspection stdout 512 KiB, list stdout 4 MiB. The thread window covers 100 messages |
