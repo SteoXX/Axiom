@@ -1,0 +1,139 @@
+//! The controller may lose its product grant during provider preflight,
+//! even if the schedule is already finished and its sequence did not change.
+use super::*;
+use axiom_engine::{
+    ids::RequestId,
+    product::{Error as ProductError, Product, build::Phase},
+    scheduler::{Control, State},
+};
+use axiom_infrastructure::inspection::Consent;
+
+struct PausingReviewer<'a> {
+    db: &'a SqliteJournal,
+    product: Product,
+    reviewer: Reviewer,
+}
+
+impl ReviewThreads for PausingReviewer<'_> {
+    fn review_route(&self, job: &Job) -> Option<axiom_engine::clarification::Profile> {
+        self.reviewer.review_route(job)
+    }
+    async fn preflight(&self, job: &Job) -> Result<Provider, ProviderError> {
+        let schedule = self
+            .db
+            .schedule(job.packet.candidate.run, &provider())
+            .await
+            .unwrap()
+            .unwrap();
+        self.db
+            .pause_product(&self.product, Some(&schedule))
+            .await
+            .unwrap();
+        self.reviewer.preflight(job).await
+    }
+    async fn launch(&self, job: &Job, p: &Provider) -> Result<Binding, feature::LaunchError> {
+        self.reviewer.launch(job, p).await
+    }
+    async fn inspect(
+        &self,
+        _: &Job,
+        _: Option<&Binding>,
+    ) -> Result<(Binding, ReviewResult), ProviderError> {
+        panic!("no review can be in flight")
+    }
+}
+
+#[tokio::test]
+async fn product_pause_during_review_preflight_revokes_the_reservation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (db, p) = product::ready_product(&root).await;
+    let working = db.enqueue_increment(&p, true).await.unwrap();
+    let run = working.execution().unwrap().active.unwrap();
+    writer(&root.join("profile"), &db, VERSION, true).await;
+    let reviewing = working.transition(|b| b.phase = Phase::Reviewing).unwrap();
+    db.save_product(&reviewing).await.unwrap();
+    let consent = Consent {
+        request: RequestId::new(),
+        limits: db.review_limits(run).await.unwrap(),
+        sequence: db
+            .schedule(run, &provider())
+            .await
+            .unwrap()
+            .unwrap()
+            .sequence,
+        revision: None,
+    };
+    let reviewer = PausingReviewer {
+        db: &db,
+        product: reviewing.clone(),
+        reviewer: Reviewer::reporting("clean"),
+    };
+    assert_eq!(
+        db.start_guarded_review(run, &reviewer, Some(reviewing.sequence), consent)
+            .await,
+        Err(feature::Error::Stale)
+    );
+    assert_eq!(reviewer.reviewer.starts.get(), 0);
+    assert!(db.review(run).await.unwrap().is_none());
+    assert_eq!(
+        db.product(p.project)
+            .await
+            .unwrap()
+            .execution()
+            .unwrap()
+            .phase,
+        Phase::Paused
+    );
+}
+
+#[tokio::test]
+async fn product_resume_never_undoes_a_fresher_pipeline_pause_or_catalog_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (db, p) = product::ready_product(&root).await;
+    let working = db.enqueue_increment(&p, true).await.unwrap();
+    let run = working.execution().unwrap().active.unwrap();
+    let schedule = db.schedule(run, &provider()).await.unwrap().unwrap();
+    db.pause_product(&working, Some(&schedule)).await.unwrap();
+    let paused = db.product(p.project).await.unwrap();
+    let old = db.schedule(run, &provider()).await.unwrap().unwrap();
+    let next = paused.transition(|b| b.phase = Phase::Working).unwrap();
+    db.control(RequestId::new(), &old, Control::Resume)
+        .await
+        .unwrap();
+    db.control(
+        RequestId::new(),
+        &db.schedule(run, &provider()).await.unwrap().unwrap(),
+        Control::Pause,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        db.resume_product(&next, Some(&old)).await,
+        Err(ProductError::Stale)
+    );
+    assert_eq!(db.product(p.project).await.unwrap(), paused);
+    let now = db.schedule(run, &provider()).await.unwrap().unwrap();
+    assert_eq!(now.state, State::Paused);
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    let catalog = db.catalog().await.unwrap();
+    let mut registration = p.registration().unwrap();
+    registration.checks = vec!["new-check".into()];
+    let change = Change::Update(
+        p.project,
+        p.execution().unwrap().repository.unwrap(),
+        registration,
+    );
+    assert!(
+        db.register_product(catalog.revision, change, &p)
+            .await
+            .is_err()
+    );
+    assert_eq!(db.catalog().await.unwrap().revision, catalog.revision);
+    db.resume_product(&next, Some(&now)).await.unwrap();
+    assert_eq!(
+        db.schedule(run, &provider()).await.unwrap().unwrap().state,
+        State::Running
+    );
+}

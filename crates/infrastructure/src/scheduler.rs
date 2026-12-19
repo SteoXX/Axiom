@@ -643,47 +643,77 @@ impl SqliteJournal {
         product: &axiom_engine::product::Product,
         expected: Option<&Schedule>,
     ) -> Result<(), axiom_engine::product::Error> {
-        use axiom_engine::{
-            history::Status,
-            product::{Error, build::Phase},
-            scheduler::State,
-        };
-        let build = product.execution()?;
-        if !matches!(
-            build.phase,
-            Phase::Ready | Phase::Working | Phase::Reviewing
-        ) || build.active != expected.map(|s| s.run)
-        {
+        use axiom_engine::product::{Error, build::Phase};
+        if !product.execution()?.can_pause() {
             return Err(Error::Denied);
         }
         let next = product.transition(|b| {
             b.phase = Phase::Paused;
             b.automatic = false;
         })?;
+        self.set_product_control(&next, expected, Control::Pause)
+            .await
+    }
+
+    /// The caller must have explicitly authorized resumption of the displayed
+    /// product. A later pause in Pipeline wins even before the controller wakes.
+    pub async fn resume_product(
+        &self,
+        next: &axiom_engine::product::Product,
+        expected: Option<&Schedule>,
+    ) -> Result<(), axiom_engine::product::Error> {
+        use axiom_engine::product::{Error, build::Phase};
+        let build = next.execution()?;
+        if !matches!(
+            (build.phase, build.active),
+            (Phase::Working, Some(_)) | (Phase::Ready, None)
+        ) {
+            return Err(Error::Denied);
+        }
+        self.set_product_control(next, expected, Control::Resume)
+            .await
+    }
+
+    async fn set_product_control(
+        &self,
+        next: &axiom_engine::product::Product,
+        expected: Option<&Schedule>,
+        control: Control,
+    ) -> Result<(), axiom_engine::product::Error> {
+        use axiom_engine::{history::Status, product::Error, scheduler::State};
+        if next.execution()?.active != expected.map(|s| s.run) {
+            return Err(Error::Denied);
+        }
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
-        crate::product::append(&mut tx, &next).await?;
+        if control == Control::Resume
+            && crate::coordination::paused(&mut tx)
+                .await
+                .map_err(|_| Error::Storage)?
+        {
+            return Err(Error::Denied);
+        }
+        crate::product::append(&mut tx, next).await?;
         if let Some(expected) = expected {
             let mut s = checked_snapshot(&mut tx, expected)
                 .await
                 .map_err(|_| Error::Stale)?;
-            if s.state == State::Running && s.status() != Status::Finished {
+            if matches!(
+                (&control, s.state),
+                (Control::Pause, State::Running) | (Control::Resume, State::Paused)
+            ) && s.status() != Status::Finished
+            {
                 let budget = history::capacity(&mut tx, s.run)
                     .await
                     .map_err(|_| Error::Storage)?;
-                s.control(Control::Pause, budget)
+                s.control(control.clone(), budget)
                     .map_err(|_| Error::Denied)?;
-                append(
-                    &mut tx,
-                    &s,
-                    RequestId::new(),
-                    Event::Control(Control::Pause),
-                )
-                .await
-                .map_err(|_| Error::Storage)?;
+                append(&mut tx, &s, RequestId::new(), Event::Control(control))
+                    .await
+                    .map_err(|_| Error::Storage)?;
             }
         }
         tx.commit().await.map_err(|_| Error::Storage)

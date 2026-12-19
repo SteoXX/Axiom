@@ -12,7 +12,7 @@ use axiom_engine::{
         Error, Product, Status as Approval,
         build::{Action, Build, Phase},
     },
-    scheduler::{Control, Provider, Schedule, State},
+    scheduler::{Provider, Schedule, State},
     settings::EffectiveSettings,
 };
 use axiom_infrastructure::bootstrap;
@@ -87,18 +87,28 @@ pub(super) async fn dispatch(
     if action == Action::Inspect {
         return inspect(ctx, &current).await;
     }
+    if action == Action::AbandonInitialization {
+        // The operation lock excludes an in-flight initializer. A complete
+        // root must be reconciled, even if its catalog acknowledgement was lost.
+        if bootstrap::initialized(&build.directory, build.operation, &current.instructions()?)
+            .await
+            .is_ok()
+        {
+            return Err(Error::Denied);
+        }
+        save(ctx, current.release_initialization()?).await?;
+        return Ok(());
+    }
     let current = if let Action::Resume { automatic } = action {
-        if matches!(
-            build.phase,
-            Phase::Initializing | Phase::Complete | Phase::Checkpointing | Phase::Packaging
-        ) {
+        if !matches!(build.phase, Phase::Paused | Phase::Blocked | Phase::Ready) {
             return Err(Error::Denied);
         }
         verify_base(build).await?;
         let fresh = settings(ctx, project).await?;
-        if build.active.is_none() && current.next().is_some() {
-            register(ctx, &current).await?;
-        }
+        let active = match build.active {
+            Some(id) => Some(schedule(ctx, id).await?),
+            None => None,
+        };
         let next = current.transition(|b| {
             b.automatic = automatic;
             *b.settings = fresh;
@@ -109,7 +119,9 @@ pub(super) async fn dispatch(
                 Phase::Ready
             };
         })?;
-        save(ctx, next).await?
+        ctx.db.resume_product(&next, active.as_ref()).await?;
+        ctx.changed();
+        next
     } else {
         current
     };
@@ -180,7 +192,7 @@ async fn register(ctx: &Context, p: &Product) -> Result<axiom_engine::ids::Repos
     };
     let next = ctx
         .db
-        .change_catalog(catalog.revision, change)
+        .register_product(catalog.revision, change, p)
         .await
         .map_err(|_| Error::Stale)?;
     next.project(p.project)
@@ -291,7 +303,7 @@ async fn inspect(ctx: &Context, p: &Product) -> Result<(), Error> {
                 }
             }
             // Only a controller without a live owner can reach Inspect.
-            if matches!(b.phase, Phase::Working | Phase::Ready | Phase::Reviewing) {
+            if b.can_pause() {
                 pause(ctx, p).await?;
             }
         }
@@ -302,6 +314,9 @@ async fn inspect(ctx: &Context, p: &Product) -> Result<(), Error> {
 async fn follow(ctx: &Context, p: &mut Product, initial: bool) -> Result<(), Error> {
     if initial {
         *p = initialize(ctx, p, true).await?;
+    } else if p.execution()?.active.is_none() && p.next().is_some() {
+        // Changing registered checks is an effect of an accepted resume grant.
+        register(ctx, p).await?;
     }
     let mut confirmed = true;
     loop {
@@ -328,14 +343,9 @@ async fn follow(ctx: &Context, p: &mut Product, initial: bool) -> Result<(), Err
                 if s.status() == Status::Finished {
                     *p = save(ctx, p.transition(|b| b.phase = Phase::Reviewing)?).await?;
                 } else if s.state == State::Paused {
-                    if !confirmed {
-                        return Err(Error::Denied);
-                    }
-                    ctx.db
-                        .control(RequestId::new(), &s, Control::Resume)
-                        .await
-                        .map_err(|_| Error::Stale)?;
-                    ctx.wake_workers();
+                    // A Pipeline pause supersedes even a very recent Resume.
+                    pause(ctx, p).await?;
+                    return Ok(());
                 } else if s.status() == Status::Failed || s.state == State::Cancelled {
                     return Err(Error::Denied);
                 } else {
@@ -403,7 +413,7 @@ async fn review_current(ctx: &Context, p: &Product) -> Result<(), Error> {
     if ctx.db.product(p.project).await?.sequence != p.sequence {
         return Err(Error::Stale);
     }
-    review::run(ctx, request, review::Action::Only)
+    review::product(ctx, request, p.sequence)
         .await
         .map_err(|_| Error::Uncertain)
 }
@@ -413,22 +423,7 @@ async fn acknowledge(ctx: &Context, p: &Product, advance: bool) -> Result<Produc
     let receipt = b.pending.clone().ok_or(Error::Uncertain)?;
     bootstrap::verify_owner(&b.directory, b.operation).await?;
     bootstrap::verify(&b.directory, &receipt.head).await?;
-    let mut next = p.transition(|b| {
-        b.base = Some(receipt.head.clone());
-        b.checkpoints.push(receipt);
-        b.pending = None;
-        b.active = None;
-        b.batch.clear();
-        b.fault = None;
-        b.phase = Phase::Ready;
-    })?;
-    if !advance
-        || next.next().is_some()
-            && (!b.automatic
-                || b.settings.autonomy.value == axiom_engine::decisions::Autonomy::Assisted)
-    {
-        next.build.as_mut().ok_or(Error::Stale)?.phase = Phase::Paused;
-    }
+    let next = p.acknowledge(advance)?;
     save(ctx, next).await
 }
 

@@ -7,7 +7,10 @@ use axiom_engine::{
 use sqlx::SqliteConnection;
 
 async fn decode(project: ProjectId, (sequence, json): (i64, String)) -> Result<Product, Error> {
-    let product: Product = tokio::task::spawn_blocking(move || serde_json::from_str(&json)).await.map_err(|_|Error::Storage)?.map_err(|_| Error::Storage)?;
+    let product: Product = tokio::task::spawn_blocking(move || serde_json::from_str(&json))
+        .await
+        .map_err(|_| Error::Storage)?
+        .map_err(|_| Error::Storage)?;
     if product.project != project || product.sequence != sequence {
         return Err(Error::Storage);
     }
@@ -52,12 +55,16 @@ impl SqliteJournal {
     }
 
     pub async fn product_at(&self, project: ProjectId, sequence: i64) -> Result<Product, Error> {
-        let row = sqlx::query_as("SELECT sequence, state FROM products WHERE project_id=? AND sequence=?")
-            .bind(project.to_string()).bind(sequence)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|_| Error::Storage)?.ok_or(Error::Stale)?;
-        decode(project,row).await
+        let row = sqlx::query_as(
+            "SELECT sequence, state FROM products WHERE project_id=? AND sequence=?",
+        )
+        .bind(project.to_string())
+        .bind(sequence)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| Error::Storage)?
+        .ok_or(Error::Stale)?;
+        decode(project, row).await
     }
 
     pub async fn save_product(&self, next: &Product) -> Result<(), Error> {
@@ -113,13 +120,10 @@ mod tests {
 
         let db = SqliteJournal::open(profile.path()).await.unwrap();
         assert_eq!(db.product(project).await.unwrap(), pending);
-        assert_eq!(
-            db.product_sequences(project).await.unwrap(),
-            vec![1, 2]
-        );
-        assert_eq!(db.product_at(project, 1).await.unwrap(),saved);
-        assert_eq!(db.product_at(project, 2).await.unwrap(),pending);
-        assert_eq!(db.product_at(project, 3).await,Err(Error::Stale));
+        assert_eq!(db.product_sequences(project).await.unwrap(), vec![1, 2]);
+        assert_eq!(db.product_at(project, 1).await.unwrap(), saved);
+        assert_eq!(db.product_at(project, 2).await.unwrap(), pending);
+        assert_eq!(db.product_at(project, 3).await, Err(Error::Stale));
         let failed = pending.finish(pending.planning.unwrap(), None).unwrap();
         db.save_product(&failed).await.unwrap();
         db.change_catalog(1, Change::Archive(project))

@@ -16,6 +16,36 @@ pub(crate) async fn latest(db: &mut SqliteConnection, run: RunId) -> Result<Opti
         .map_err(storage)
 }
 
+/// Recheck the same product decision in the reservation transaction.
+/// A pause can arrive while a completed schedule is in provider preflight.
+pub(super) async fn product_grant(
+    db: &mut SqliteConnection,
+    candidate: &Candidate,
+    sequence: Option<i64>,
+) -> Result<(), Error> {
+    let Some(sequence) = sequence else {
+        return Ok(());
+    };
+    let current: Option<(i64, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT sequence,json_extract(state,'$.build.active'),json_extract(state,'$.build.phase')
+         FROM products WHERE project_id=? ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(candidate.input.project.to_string())
+    .fetch_optional(db)
+    .await
+    .map_err(storage)?;
+    if current
+        != Some((
+            sequence,
+            Some(candidate.run.to_string()),
+            Some("Reviewing".into()),
+        ))
+    {
+        return Err(Error::Stale);
+    }
+    Ok(())
+}
+
 pub(crate) async fn guard(db: &mut SqliteConnection, c: &Candidate) -> Result<Generation, Error> {
     let (schedule, _) = scheduler::load(db, c.run)
         .await
