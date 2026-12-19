@@ -9,6 +9,9 @@ axiom-engine = { path = "../../crates/engine" }
 dioxus = { version = "0.7.10", default-features = false, features = ["minimal"] }
 # Select the desktop runtime directly to keep the dev server client out of debug builds.
 dioxus-desktop = { version = "0.7.10", default-features = false, features = ["tokio_runtime"] }
+# Dioxus Desktop 0.7.10 references these Wry menu symbols even in release.
+# No menu or dev server. The release WebView keeps developer tools disabled.
+wry = { version = "0.53.5", default-features = false, features = ["devtools"] }
 dioxus-document = "0.7.10"
 sys-locale = "0.3.2"
 axiom-infrastructure = { path = "../../crates/infrastructure" }
