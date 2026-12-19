@@ -317,6 +317,17 @@ fn Snapshot(l: Language, p: Product) -> Element {
         div {class:"product-card product-stack",
             h2 {"v{p.sequence} · {status(l,p.status)}"}
             if let Some(run)=p.planning {code {"T3 Code · {run}"}}
+            if let Some(build)=&p.build {
+                div {class:"product-entry",
+                    h3 {"{delivery::phase(l,build.phase)}"}
+                    if let Some(run)=build.active {code {"{run}"}}
+                    for checkpoint in &build.checkpoints {
+                        strong {{checkpoint.increments.join(" · ")}}
+                        code {"{checkpoint.head}"}
+                        for check in &checkpoint.checks {code {"✓ {check}"}}
+                    }
+                }
+            }
             for f in Field::ALL {
                 if !p.brief.get(f).is_empty(){div {strong {"{label(l,f)}"} p {"{p.brief.get(f)}"}}}
             }

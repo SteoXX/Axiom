@@ -1,5 +1,6 @@
 //! Per-project drafts live in Canvas. Commands always refer to the displayed
 //! journal revision. Reopening a project or a decision never resubmits work.
+mod delivery;
 mod design;
 mod questions;
 mod roadmap;
@@ -14,6 +15,7 @@ use axiom_background::workflows::{Command, Reply};
 use axiom_engine::{
     catalog::Project,
     clarification::ProjectId,
+    ids::RunId,
     planning::Model,
     product::{Action, Brief, Error, Field, Product, Proposal, Status},
 };
@@ -40,6 +42,7 @@ enum Operation {
     #[default]
     Idle,
     Pending,
+    Inspected,
     Finished(Result<(), Error>),
 }
 
@@ -68,15 +71,21 @@ impl Editor {
         update(&mut draft);
     }
 
-    fn submit(mut self, project: ProjectId, sequence: i64, action: Action) {
+    fn submit(self, project: ProjectId, sequence: i64, action: Action) {
+        self.dispatch(
+            sequence,
+            Command::Product(project, sequence, Box::new(action)),
+        );
+    }
+
+    fn dispatch(mut self, sequence: i64, command: Command) {
         if *self.operation.peek() == Operation::Pending {
             return;
         }
         self.operation.set(Operation::Pending);
         spawn_for_tool(self.operation, async move {
-            let response =
-                crate::lifecycle::submit(Command::Product(project, sequence, Box::new(action)))
-                    .await;
+            let inspecting = matches!(&command,Command::Build(_,_,action) if matches!(action.as_ref(),axiom_engine::product::build::Action::Inspect));
+            let response = crate::lifecycle::submit(command).await;
             let result = match response {
                 Ok(Reply::Product(result)) => result,
                 Err(axiom_background::Error::Paused | axiom_background::Error::Reconciling) => {
@@ -87,7 +96,11 @@ impl Editor {
             if result.is_ok() && self.draft.peek().sequence == Some(sequence) {
                 self.draft.set(Draft::default());
             }
-            self.operation.set(Operation::Finished(result));
+            self.operation.set(if inspecting && result.is_ok() {
+                Operation::Inspected
+            } else {
+                Operation::Finished(result)
+            });
         });
     }
 }
@@ -95,6 +108,7 @@ impl Editor {
 fn message(l: Language, operation: Operation) -> &'static str {
     match operation {
         Operation::Idle => "",
+        Operation::Inspected => l.translated("Inspection complete", "Verifica completata"),
         Operation::Pending => l.translated("Waiting for the engine…","In attesa del motore…"),
         Operation::Finished(Ok(())) => l.translated("Revision recorded","Revisione registrata"),
         Operation::Finished(Err(error)) => match error {
@@ -145,6 +159,7 @@ enum Page {
     Brief,
     Roadmap,
     Design,
+    Delivery,
     History,
 }
 
@@ -154,6 +169,7 @@ impl Page {
             Self::Brief => l.translated("Brief", "Requisiti"),
             Self::Roadmap => l.translated("Roadmap", "Piano di sviluppo"),
             Self::Design => l.translated("Design", "Design"),
+            Self::Delivery => l.translated("Build and delivery", "Sviluppo e consegna"),
             Self::History => l.translated("Decision history", "Cronologia decisioni"),
         }
     }
@@ -165,6 +181,7 @@ pub(crate) fn Studio(
     language: Language,
     discovery: Report,
     editor: Editor,
+    track: EventHandler<RunId>,
 ) -> Element {
     let l = language;
     let id = project.id;
@@ -202,7 +219,9 @@ pub(crate) fn Studio(
                 None=>rsx!{p {role:"status","{l.catalog().loading}"}},
                 Some(Err(e))=>rsx!{p {role:"alert",class:"notice","{message(l,Operation::Finished(Err(*e)))}"}},
                 Some(Ok(p))=>rsx!{
-                    Revision {key:"{id}-{p.sequence}", l, p:p.clone(), editor, online:ready(discovery), archived:project.archived}
+                    for key in [(id,p.sequence)] {
+                        Revision {key:"{key:?}", l, p:p.clone(), editor, online:ready(discovery), archived:project.archived,track}
+                    }
                 }
             }
         }
@@ -210,11 +229,21 @@ pub(crate) fn Studio(
 }
 
 #[component]
-fn Revision(l: Language, p: Product, editor: Editor, online: bool, archived: bool) -> Element {
+fn Revision(
+    l: Language,
+    p: Product,
+    editor: Editor,
+    online: bool,
+    archived: bool,
+    track: EventHandler<RunId>,
+) -> Element {
     let seq = p.sequence;
     let id = p.project;
     let mut page = use_signal(|| {
-        if p.design
+        if p.status == Status::Approved {
+            Page::Delivery
+        } else if p
+            .design
             .as_ref()
             .is_some_and(|d| d.revision == seq && d.accepted.is_none())
         {
@@ -230,7 +259,8 @@ fn Revision(l: Language, p: Product, editor: Editor, online: bool, archived: boo
             Page::Brief
         }
     });
-    let busy = (editor.operation)() == Operation::Pending || archived;
+    let locked = (editor.operation)() == Operation::Pending || archived;
+    let busy = locked || p.build.as_ref().is_some_and(|b| !b.editable());
     let editing =
         editor.draft.read().sequence == Some(seq) && editor.draft.read().proposal.is_some();
     let changing = editor.draft.read().sequence == Some(seq)
@@ -242,8 +272,8 @@ fn Revision(l: Language, p: Product, editor: Editor, online: bool, archived: boo
             .is_some_and(|b| b != &p.brief);
     rsx! {
         div {class:"product-tabs",
-            for tab in [Page::Brief,Page::Roadmap,Page::Design,Page::History].into_iter().filter(|tab|*tab!=Page::Design || p.brief.visual) {
-                button {"data-product-page":"{tab:?}",aria_pressed:page()==tab, disabled:(tab==Page::Roadmap && seq==0)||(tab==Page::Design && !matches!(p.status,Status::Proposed|Status::Approved)),
+            for tab in [Page::Brief,Page::Roadmap,Page::Design,Page::Delivery,Page::History].into_iter().filter(|tab|*tab!=Page::Design || p.brief.visual) {
+                button {"data-product-page":"{tab:?}",aria_pressed:page()==tab, disabled:(tab==Page::Delivery && p.status!=Status::Approved && p.build.is_none())||(tab==Page::Roadmap && seq==0)||(tab==Page::Design && !matches!(p.status,Status::Proposed|Status::Approved)),
                     onclick:move |_|page.set(tab), "{tab.title(l)}"
                     if (tab==Page::Brief && changing)||(tab==Page::Roadmap && editing) {" *"}
                 }
@@ -253,6 +283,8 @@ fn Revision(l: Language, p: Product, editor: Editor, online: bool, archived: boo
         if p.status==Status::Draft && seq>1 {PlanningOutcome {l,id,seq}}
         if page()==Page::History {
             roadmap::History {l,current:p.clone()}
+        } else if page()==Page::Delivery {
+            delivery::Progress {l,p:p.clone(),online,editor,locked,changing:editing||changing,track}
         } else if page()==Page::Design {
             design::Compare {l,p:p.clone(),editor,disabled:busy||editing||changing}
         } else {
@@ -354,7 +386,7 @@ fn BriefForm(l: Language, p: Product, editor: Editor, disabled: bool) -> Element
                 oninput:{let initial=saved.clone(); move |e:FormEvent|editor.edit(seq,|d|{d.brief.get_or_insert_with(||initial.clone()).fields.insert(Idea,e.value());})}
             }
             label {class:"product-check",
-                input {id:"product-visual",r#type:"checkbox",disabled,checked:visual,onchange:move |e|editor.edit(seq,|d|d.brief.get_or_insert_with(||saved.clone()).visual=e.checked())}
+                input {id:"product-visual","data-visual":"{visual}",r#type:"checkbox",disabled,checked:visual,onchange:move |e|editor.edit(seq,|d|d.brief.get_or_insert_with(||saved.clone()).visual=e.checked())}
                 {l.translated("Include a user interface and compare designs","Includi un’interfaccia e confronta i design")}
             }
             for (name,fields) in groups {
@@ -445,5 +477,29 @@ fn PlanningOutcome(l: Language, id: ProjectId, seq: i64) -> Element {
                 " · {run}"
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answer_drafts_ignore_late_events_and_do_not_cross_revisions_or_projects() {
+        fn test_panel() -> Element {
+            let mut first = use_hook(Editor::new);
+            let second = use_hook(Editor::new);
+            first.edit(3, |draft| draft.answers.push("A".into()));
+            second.edit(3, |draft| draft.answers.push("B".into()));
+            first.edit(4, |draft| draft.rejection = "Refine the outline".into());
+            first.edit(3, |draft| draft.answers.push("expired".into()));
+            assert!(first.draft.peek().answers.is_empty());
+            assert_eq!(second.draft.peek().answers, ["B"]);
+            first.operation.set(Operation::Pending);
+            first.edit(4, |draft| draft.rejection.clear());
+            assert_eq!(first.draft.peek().rejection, "Refine the outline");
+            rsx! {}
+        }
+        VirtualDom::new(test_panel).rebuild_in_place();
     }
 }

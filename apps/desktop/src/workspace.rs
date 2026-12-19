@@ -192,7 +192,9 @@ pub(crate) fn ProjectScreen(
     use WorkspaceView::*;
     match current {
         Product => rsx! {
-            crate::product::Studio { project, language, discovery, editor: session.product }
+            crate::product::Studio { project, language, discovery, editor: session.product,
+                track:move |run|{let mut f=focus.write();f.run=Some(run);f.task=None;drop(f);navigate.call(Pipeline);}
+            }
         },
         Defects => rsx! {
             crate::defects::Defects { key:"{project.id}",project, language, analysis: session.analysis,

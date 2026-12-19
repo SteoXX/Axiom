@@ -142,6 +142,7 @@ for (const language of [nextLanguage, initialLanguage]) {
     }
 }
 (await waitFor("#product-visual:enabled")).click();
+await waitFor("#product-visual[data-visual=true]");
 (await waitFor("#save-brief:enabled")).click();
 await until(() => shell.querySelector(".product-state")?.textContent.includes("v1"),
     () => "Brief was not recorded offline");
@@ -188,6 +189,11 @@ await waitFor(".product-side .concept");
 (await waitFor("#approve-roadmap:enabled")).click();
 await until(() => shell.querySelector(".product-state")?.textContent.includes("v7"),
     () => "Could not approve the visual roadmap");
+await enter("#product-folder", repositoryPath);
+await waitFor("#build-product:disabled");
+if (!shell.querySelector("#product-authorize:disabled") || !shell.querySelector(".product-side .concept")) {
+    throw new Error("Offline build must preserve design and withhold execution");
+}
 (await waitFor("#projects:enabled")).click();
 (await waitFor("#project-history:enabled")).click();
 const statusFilter = await waitFor("#history-status:enabled");
