@@ -1,0 +1,259 @@
+//! Versioned product decisions, independent of any repository. Only an explicit
+//! approval authorizes the current roadmap. It never grants a worker launch.
+mod roadmap;
+use crate::{
+    clarification::ProjectId,
+    decisions::Question,
+    ids::RunId,
+    planning::{Model, valid_input},
+};
+pub use roadmap::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Error {
+    Invalid,
+    Stale,
+    Denied,
+    Storage,
+    Unavailable,
+    Uncertain,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Status {
+    Draft,
+    Planning,
+    Questions,
+    Proposed,
+    Rejected,
+    Approved,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)] // boxed once at the IPC boundary
+pub enum Action {
+    Save(Brief),
+    Edit(Proposal),
+    Reject(String),
+    Approve,
+    Answer(Vec<String>),
+    Generate(Model),
+    Inspect,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Suggestion {
+    Questions(Vec<Question>),
+    Roadmap(Box<Proposal>),
+}
+
+impl Suggestion {
+    pub fn validate(&self) -> Result<(), Error> {
+        match self {
+            Self::Roadmap(p) => p.validate(),
+            Self::Questions(group) => {
+                let mut unique = BTreeSet::new();
+                if (1..=8).contains(&group.len())
+                    && group.iter().all(|q| {
+                        q.valid()
+                            && q.recommended.is_some()
+                            && unique.insert(q.question.trim().to_lowercase())
+                    })
+                {
+                    Ok(())
+                } else {
+                    Err(Error::Invalid)
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Product {
+    pub project: ProjectId,
+    pub sequence: i64,
+    pub brief: Brief,
+    pub proposal: Option<Proposal>,
+    pub status: Status,
+    pub planning: Option<RunId>,
+    pub questions: Vec<Question>,
+    pub answers: Vec<(String, String)>,
+    pub approved: BTreeSet<String>,
+    pub rejection: String,
+}
+
+impl Product {
+    pub fn new(project: ProjectId) -> Self {
+        Self {
+            project,
+            sequence: 0,
+            brief: Brief::default(),
+            proposal: None,
+            status: Status::Draft,
+            planning: None,
+            questions: Vec::new(),
+            answers: Vec::new(),
+            approved: BTreeSet::new(),
+            rejection: String::new(),
+        }
+    }
+
+    fn revision(&self) -> Result<Self, Error> {
+        let mut next = self.clone();
+        next.sequence = next.sequence.checked_add(1).ok_or(Error::Invalid)?;
+        Ok(next)
+    }
+
+    pub fn apply(&self, action: Action) -> Result<Self, Error> {
+        if self.planning.is_some() {
+            return Err(Error::Uncertain);
+        }
+        let mut next = self.revision()?;
+        match action {
+            Action::Save(brief) => {
+                brief.validate()?;
+                if Field::ALL
+                    .iter()
+                    .all(|&f| brief.get(f) == self.brief.get(f))
+                    && self.brief.visual == brief.visual
+                {
+                    return Err(Error::Stale);
+                }
+                next.invalidate(self.impact(&brief));
+                next.brief = brief;
+                // Older unanswered questions remain inspectable on their original snapshot.
+                next.questions.clear();
+                next.status = Status::Draft;
+            }
+            Action::Answer(answers) if self.status == Status::Questions => {
+                if answers.len() != self.questions.len() || !answers.iter().all(|a| valid_input(a))
+                {
+                    return Err(Error::Invalid);
+                }
+                next.answers
+                    .extend(next.questions.drain(..).map(|q| q.question).zip(answers));
+                next.status = Status::Draft;
+            }
+            Action::Edit(proposal) if self.status != Status::Questions => {
+                self.brief.validate()?;
+                proposal.validate()?;
+                next.propose(proposal);
+            }
+            Action::Reject(reason) if self.status == Status::Proposed => {
+                if !valid_input(&reason) {
+                    return Err(Error::Invalid);
+                }
+                next.rejection = reason;
+                next.status = Status::Rejected;
+            }
+            Action::Approve if self.status == Status::Proposed => {
+                self.brief.validate()?;
+                let proposal = self.proposal.as_ref().ok_or(Error::Invalid)?;
+                proposal.validate()?;
+                if !proposal.open.trim().is_empty() || !self.uncovered().is_empty() {
+                    return Err(Error::Denied);
+                }
+                next.approved = proposal.increments.iter().map(|i| i.id.clone()).collect();
+                next.status = Status::Approved;
+            }
+            _ => return Err(Error::Denied),
+        }
+        Ok(next)
+    }
+
+    pub fn begin(&self, run: RunId) -> Result<Self, Error> {
+        if self.planning.is_some() {
+            return Err(Error::Uncertain);
+        }
+        if self.status == Status::Questions {
+            return Err(Error::Denied);
+        }
+        self.brief.validate()?;
+        let mut next = self.revision()?;
+        next.planning = Some(run);
+        next.status = Status::Planning;
+        Ok(next)
+    }
+
+    /// None means confirmed failure. Missing acknowledgement leaves the
+    /// original intent pending and does not call this transition.
+    pub fn finish(&self, run: RunId, response: Option<Suggestion>) -> Result<Self, Error> {
+        if self.planning != Some(run) || self.status != Status::Planning {
+            return Err(Error::Stale);
+        }
+        let mut next = self.revision()?;
+        if let Some(reply) = &response {
+            reply.validate()?;
+        }
+        next.planning = None;
+        match response {
+            Some(Suggestion::Questions(group)) => {
+                next.questions = group;
+                next.status = Status::Questions;
+            }
+            Some(Suggestion::Roadmap(p)) => next.propose(*p),
+            None => next.status = Status::Draft,
+        }
+        Ok(next)
+    }
+
+    fn propose(&mut self, proposal: Proposal) {
+        if let Some(old) = &self.proposal {
+            self.invalidate(old.changes(&proposal));
+        }
+        self.proposal = Some(proposal);
+        self.rejection.clear();
+        self.status = Status::Proposed;
+    }
+
+    fn invalidate(&mut self, affected: BTreeSet<String>) {
+        self.approved.retain(|id| !affected.contains(id));
+    }
+
+    pub fn next(&self) -> Option<&Increment> {
+        if self.status != Status::Approved {
+            return None;
+        }
+        self.proposal
+            .as_ref()?
+            .increments
+            .iter()
+            .find(|i| self.approved.contains(&i.id))
+    }
+
+    pub fn impact(&self, brief: &Brief) -> BTreeSet<String> {
+        self.proposal
+            .as_ref()
+            .map(|p| {
+                p.affected(|i| {
+                    i.fields.iter().any(|&f| {
+                        brief.get(f) != self.brief.get(f)
+                            || (f == Field::Style && brief.visual != self.brief.visual)
+                    })
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn uncovered(&self) -> BTreeSet<Field> {
+        let mut required: BTreeSet<_> = Field::ALL
+            .into_iter()
+            .filter(|&f| {
+                !self.brief.get(f).trim().is_empty() || (f == Field::Style && self.brief.visual)
+            })
+            .collect();
+        if let Some(p) = &self.proposal {
+            for field in p.increments.iter().flat_map(|i| &i.fields) {
+                required.remove(field);
+            }
+        }
+        required
+    }
+}
+
+#[cfg(test)]
+mod tests;

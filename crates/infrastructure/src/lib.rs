@@ -12,6 +12,7 @@ pub mod inspection;
 pub mod integration;
 pub mod parallel;
 mod planning;
+mod product;
 mod profiles;
 pub mod publication;
 mod quality;
@@ -107,7 +108,7 @@ pub struct SqliteJournal {
     start_profile: StartProfile,
 }
 
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 
 impl SqliteJournal {
     /// The profile lock holder and all its journal clones share this identity.
@@ -301,6 +302,12 @@ impl SqliteJournal {
         }
         if version < 22 {
             sqlx::raw_sql(include_str!("../migrations/0022_defects.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 23 {
+            sqlx::raw_sql(include_str!("../migrations/0023_products.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;

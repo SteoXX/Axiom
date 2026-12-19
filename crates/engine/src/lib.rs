@@ -32,6 +32,7 @@ pub mod journeys;
 pub mod linked;
 pub mod parallel;
 pub mod planning;
+pub mod product;
 pub mod profiles;
 pub mod quality;
 pub mod routing;

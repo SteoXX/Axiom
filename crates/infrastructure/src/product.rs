@@ -1,0 +1,124 @@
+//! One immutable snapshot per product decision, including pending turns.
+use crate::SqliteJournal;
+use axiom_engine::{
+    clarification::ProjectId,
+    product::{Error, Product},
+};
+use sqlx::SqliteConnection;
+
+fn decode(project: ProjectId, (sequence, json): (i64, String)) -> Result<Product, Error> {
+    let product: Product = serde_json::from_str(&json).map_err(|_| Error::Storage)?;
+    if product.project != project || product.sequence != sequence {
+        return Err(Error::Storage);
+    }
+    Ok(product)
+}
+
+pub(crate) async fn append(db: &mut SqliteConnection, next: &Product) -> Result<(), Error> {
+    // Check the previous snapshot and current registration in the same write.
+    let saved = sqlx::query(
+        "INSERT INTO products(project_id, sequence, state)
+        SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM projects WHERE id=?1 AND archived=0)
+        AND ?2=1+(SELECT coalesce(max(sequence),0) FROM products WHERE project_id=?1)",
+    )
+    .bind(next.project.to_string())
+    .bind(next.sequence)
+    .bind(serde_json::to_string(next).map_err(|_| Error::Storage)?)
+    .execute(db)
+    .await
+    .map_err(|_| Error::Storage)?;
+    if saved.rows_affected() != 1 {
+        return Err(Error::Stale);
+    }
+    Ok(())
+}
+
+impl SqliteJournal {
+    pub async fn product(&self, project: ProjectId) -> Result<Product, Error> {
+        let row = sqlx::query_as("SELECT sequence, state FROM products WHERE project_id=? ORDER BY sequence DESC LIMIT 1")
+            .bind(project.to_string()).fetch_optional(&self.pool).await.map_err(|_| Error::Storage)?;
+        match row {
+            Some(row) => decode(project, row),
+            None => Ok(Product::new(project)),
+        }
+    }
+
+    pub async fn product_history(&self, project: ProjectId) -> Result<Vec<Product>, Error> {
+        sqlx::query_as("SELECT sequence, state FROM products WHERE project_id=? ORDER BY sequence")
+            .bind(project.to_string())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| Error::Storage)?
+            .into_iter()
+            .map(|row| decode(project, row))
+            .collect()
+    }
+
+    pub async fn save_product(&self, next: &Product) -> Result<(), Error> {
+        let mut db = self.pool.acquire().await.map_err(|_| Error::Storage)?;
+        append(&mut db, next).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_engine::{
+        catalog::Change,
+        ids::RunId,
+        product::{Action, Brief, Field},
+    };
+
+    #[tokio::test]
+    async fn product_migrates_v22_and_reopens_a_single_intent_without_a_repository() {
+        let profile = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(profile.path()).await.unwrap();
+        let project = db
+            .change_catalog(0, Change::Create("Città α".into(), None))
+            .await
+            .unwrap()
+            .projects[0]
+            .id;
+        sqlx::raw_sql("DROP TABLE products; PRAGMA user_version=22;")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        db.close().await;
+
+        let db = SqliteJournal::open(profile.path()).await.unwrap();
+        let other = SqliteJournal::open(profile.path()).await.unwrap();
+        let initial = db.product(project).await.unwrap();
+        let saved = initial
+            .apply(Action::Save(Brief {
+                fields: [(Field::Idea, "Find a market".to_owned())].into(),
+                visual: false,
+            }))
+            .unwrap();
+        let pending = saved.begin(RunId::new()).unwrap();
+        assert_eq!(db.save_product(&pending).await, Err(Error::Stale));
+        let pair = tokio::join!(db.save_product(&saved), other.save_product(&saved));
+        assert!(matches!(
+            pair,
+            (Ok(()), Err(Error::Stale)) | (Err(Error::Stale), Ok(()))
+        ));
+        db.save_product(&pending).await.unwrap();
+        db.close().await;
+        other.close().await;
+
+        let db = SqliteJournal::open(profile.path()).await.unwrap();
+        assert_eq!(db.product(project).await.unwrap(), pending);
+        assert_eq!(
+            db.product_history(project).await.unwrap(),
+            vec![saved, pending.clone()]
+        );
+        let failed = pending.finish(pending.planning.unwrap(), None).unwrap();
+        db.save_product(&failed).await.unwrap();
+        db.change_catalog(1, Change::Archive(project))
+            .await
+            .unwrap();
+        assert_eq!(
+            db.save_product(&failed.begin(RunId::new()).unwrap()).await,
+            Err(Error::Stale)
+        );
+    }
+}
