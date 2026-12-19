@@ -25,5 +25,6 @@
 | [021 · Record model eligibility with each launch reservation](021-routing.md) | Proposed |
 | [022 · Derive project analytics from original receipts](022-analytics.md) | Proposed |
 | [023 · Reproduce functional defects before granting a repair](023-functional.md) | Accepted |
+| [024 · Review product intent before granting repository access](024-products.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.

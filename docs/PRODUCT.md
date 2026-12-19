@@ -34,3 +34,11 @@ The [autonomy policy](../crates/engine/src/decisions/policy.rs) evaluates each r
 ## Project lifecycle
 
 Create, edit, archive, reattach and remove catalog entries. Removal cannot delete source directories, remote repositories or unfinished work. Offer a recovery path for missing folders. Multiple projects run concurrently under shared [limits](QUALITY.md).
+
+## New product
+
+Start from an empty catalog project. A Git checkout is optional until the build. Save the idea first, add known requirements and indicate whether a visual interface is needed. A saved draft works offline. Authorizing one planning turn lets T3 use the project's local binding or register an empty directory in the private Axiom profile. Check subscription access first. Only the original thread can settle a pending generation.
+
+Resolve the grouped questions in the product view or Inbox. Choices show their consequences and the planner's recommendation. An answer records a decision. A new planning turn requires its own authorization. Review the proposed specification, stack and alternatives. Inspect each milestone's scope, commands, criteria, requirements and predecessors. Edit the proposal, reject it with a reason or request a new revision. Approval requires coverage of the supplied fields, resolution of open decisions and an accepted design for a visual product.
+
+The [product journal](adr/024-products.md) retains earlier decisions and approvals. A changed requirement affects the increments mapped to that field and their dependents. Review mappings before approval, especially shared requirements. A model can misunderstand a dependency. A new plan must be approved before further development.
