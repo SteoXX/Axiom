@@ -1,17 +1,24 @@
 # Reproduce a reported bug
 
-A report binds an assertion to a local repository and a registered regression command. Reproduction works offline. A repair needs a separate decision and a local T3 project. See [ADR 023](adr/023-functional.md).
+A report records a scenario on the original revision of a local repository. Reproduction works offline. A repair needs a separate decision and a local T3 project. See [ADR 023](adr/023-functional.md).
 
 ## Collect evidence
 
 1. In **Projects**, register a trusted local Git checkout, the original branch, a foreground regression command and a distinct command for the wider suite. Use a committed regression or a stable external fixture. The command should print a specific assertion line and exit with code 1 only for that failure. Ensure it exits with code 0 when corrected. Use synthetic data. Commands inherit your local permissions. Disposable copies do not sandbox a process.
-2. Open **Report a bug** for the selected project. Give the scenario a stable ID. Enter a title, description, steps and inputs, expected and observed behavior, impact, severity and environment. Include optional evidence without secrets. Select the regression and copy the exact diagnostic line, including spaces. If it is unavailable, obtain the failing input and assertion output first.
+2. Open **Report a bug** for the selected project. Give the scenario a stable ID. Enter a title, description, steps and inputs, expected and observed behavior, impact, severity and environment. Include optional evidence without secrets. Choose **Save without a test** to record an unconfirmed report without running a command, or select a registered command and choose an assertion below.
 3. Choose **Run regression**. The engine pins the original commit and checks a clean detached copy. A matching failure triggers a second execution in another copy. Neither run includes uncommitted source edits. Inspect both exit codes, outputs and the original SHA in the saved results.
-4. A pass, different line, changed checkout or inconsistent second result leaves the problem unconfirmed. Supply the precise test input, environment and failing assertion before another attempt. For interrupted or uncertain work inspect the original process and saved receipts first. Axiom never retries a lost check on restart.
+4. A missing failure, unexpected output, changed checkout or inconsistent second result leaves the problem unconfirmed. Supply the precise test input, environment and failing assertion before another attempt. For interrupted or uncertain work inspect the original process and saved receipts first. Axiom never retries a lost check on restart.
+
+## Choose the assertion
+
+- For an existing regression test, enter its exact diagnostic line including spaces. After repair the command must exit 0 without that diagnostic.
+- To generate a regression test, leave the failure line blank. Choose a command that exits 0 and prints a value. Axiom compares its captured output against the expected result, ignoring one final line ending. The test must fail with exactly the reported observed value twice. The immutable assertion in the plan then requires the expected value on the candidate. A different wrong answer fails even when the command exits 0.
+
+A missing or inconsistent result never creates repair authority. Saved reports stay in the local journal. To add evidence, submit a new observation using the same scenario ID. Only confirmed observations are grouped.
 
 ## Approve a focused repair
 
-Open **Prepare a repair** on a confirmed report. Choose one relative file or directory, for example `src/checkout.rs`. Read access covers the repository. Keep the regression outside the write scope. The scope constrains accepted changes and cannot sandbox the provider. The regression and the wider suite must be distinct commands. Verify that the second command really exercises broader behavior.
+Open **Prepare a repair** on a confirmed report. Choose one relative file or directory, for example `src/checkout.rs`. Read access covers the repository. Keep the regression outside the write scope. Axiom rejects scopes covering the check executable or explicit script arguments. Verify any indirect inputs such as imported modules or build rules separately. The scope constrains accepted changes and cannot sandbox the provider. The regression and the wider suite must be distinct commands. Verify that the second command really exercises broader behavior.
 
 **Create scoped plan** freezes the project settings, consumes applicable next-run overrides and links the defect to one plan. A duplicate observation reopens that plan, even after restart. The fixed graph never launches a planning agent. Check the original report and scope before creating it. A declined plan keeps its link. A changed registration or base blocks execution. Independent review must be enabled.
 

@@ -87,6 +87,7 @@ impl SqliteJournal {
             probe,
             base: pin.base,
             receipts: vec![],
+            pending: None,
             outcome: Outcome::NeedsEvidence,
             defect: None,
             repair: None,

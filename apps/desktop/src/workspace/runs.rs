@@ -378,7 +378,12 @@ fn Runs(
         .collect();
     let selected = focus.read().choose_run(&rows);
     let plan = selected.and_then(|e| data.plans.iter().find(|g| g.input.run == e.run));
-    let nodes = plan.map(tasks).unwrap_or_default();
+    let display = plan.and_then(|g| crate::reported::localized_plan(g, language));
+    let nodes = display
+        .as_ref()
+        .map(|p| p.tasks.as_slice())
+        .or_else(|| plan.map(tasks))
+        .unwrap_or_default();
     let task = selected.and_then(|e| focus.read().choose_task(e.run, nodes));
     rsx! {
         div { class: "overview-grid",
@@ -436,7 +441,7 @@ fn Runs(
                     h2 { "{language.history().details}" }
                     code { "{entry.run}" }
                     small { "{language.workflow(entry.request.workflow)} · {language.run_status(entry.status)}" }
-                    for selected in [entry.run] { crate::agents::Recorded {key:"{selected}",run:selected, language,planning:plan.map(|g|g.model)} }
+                    for selected in [entry.run] { crate::agents::Recorded {key:"{selected}",run:selected, language,planning:plan.filter(|g|g.plan().is_none_or(|p|p.repair.is_none())).map(|g|g.model)} }
                     if let Some(brief) = &entry.request.brief { p { "{brief}" } }
                     for criterion in &entry.request.criteria { p { "{criterion}" } }
                     if let Some(g)=plan {

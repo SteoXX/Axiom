@@ -481,7 +481,8 @@ fn Content(
     });
     let run = g.input.run;
     let revision = g.revision.0;
-    let plan = g.plan();
+    let display = crate::reported::localized_plan(&g, language);
+    let plan = display.as_ref().or_else(|| g.plan());
     let editing = use_signal(|| false);
     let mut legacy_selected = use_signal(|| None);
     let selected = focus

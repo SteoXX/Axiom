@@ -282,3 +282,92 @@ async fn reported_passing_check_and_inconsistent_second_result_request_evidence(
         Err(DefectError::Invalid)
     );
 }
+
+#[tokio::test]
+async fn reported_manual_capture_without_a_test_is_never_actionable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, mut probe, _) = fixture(dir.path()).await;
+    probe.command.clear();
+    if let Source::Reported { failure_line, .. } = &mut probe.source {
+        failure_line.clear();
+    }
+    let project = probe.project;
+    let row = db.reproduce_report(dir.path(), probe).await.unwrap();
+    assert_eq!(row.outcome, Outcome::NeedsEvidence);
+    assert!(row.receipts.is_empty() && row.pending.is_none() && row.defect.is_none());
+    assert_eq!(db.observations(project).await.unwrap(), vec![row.clone()]);
+    assert_eq!(
+        db.repair_report(project, row.operation, CONTRACT.into())
+            .await,
+        Err(DefectError::Denied)
+    );
+}
+
+#[tokio::test]
+async fn reported_output_assertion_rejects_a_false_green_and_checks_the_same_command() {
+    for (value, success) in [("still wrong", false), (VERSION, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mut probe, _) = fixture(dir.path()).await;
+        let project = probe.project;
+        let mut reg = probe.repository.registration.clone();
+        probe.command = "git show HEAD:contract/version".into();
+        reg.checks[0] = probe.command.clone();
+        probe.repository = db
+            .change_catalog(3, Change::Update(project, probe.repository.id, reg))
+            .await
+            .unwrap()
+            .projects
+            .remove(0)
+            .repositories
+            .remove(0);
+        if let Source::Reported { failure_line, .. } = &mut probe.source {
+            failure_line.clear();
+        }
+        let row = db
+            .reproduce_report(dir.path(), probe.clone())
+            .await
+            .unwrap();
+        assert_eq!(row.outcome, Outcome::Confirmed);
+        assert!(
+            row.receipts
+                .iter()
+                .all(|r| r.exit == Some(0) && r.output == "old")
+        );
+        let run = db
+            .repair_report(project, row.operation, CONTRACT.into())
+            .await
+            .unwrap();
+        let g = db.generation(run).await.unwrap().unwrap();
+        let assertion = &g.plan().unwrap().assertions[&probe.command];
+        assert!(!assertion.accepts("old"));
+        let g = edit(&db, &g, Edit::Approve).await.unwrap();
+        db.enqueue_local(RequestId::new(), &g, Default::default(), true)
+            .await
+            .unwrap();
+        writer(dir.path(), &db, value, true).await;
+        let verify = reserve(&db, "verify").await;
+        let root = axiom_infrastructure::worktree_root(dir.path())
+            .await
+            .unwrap();
+        let result = drive(&db, &verify, &Threads::new(None, None), Step::Start(&root)).await;
+        assert_eq!(result == Ok(Observation::Succeeded), success);
+        let suite = db
+            .integration(verify.lease.operation)
+            .await
+            .unwrap()
+            .unwrap()
+            .suite
+            .unwrap();
+        assert_eq!(suite.commands[0].command, probe.command);
+        assert_eq!(suite.evidence[0].exit, Some(0));
+        assert_eq!(suite.evidence[0].output, value);
+        assert_eq!(suite.evidence.len(), if success { 2 } else { 1 });
+        if !success {
+            assert!(
+                db.start_review(run, &Reviewer::reporting("clean"))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}

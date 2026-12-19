@@ -152,7 +152,10 @@ fn Execution(
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
     let run = generation.input.run;
-    let nodes = tasks(&generation);
+    let display = crate::reported::localized_plan(&generation, language);
+    let nodes = display
+        .as_ref()
+        .map_or_else(|| tasks(&generation), |p| p.tasks.as_slice());
     let Some(task) = focus.read().choose_task(run, nodes) else {
         return rsx! {};
     };

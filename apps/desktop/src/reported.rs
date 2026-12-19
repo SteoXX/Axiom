@@ -14,8 +14,8 @@ fn feedback(language: Language, problem: Error) -> &'static str {
     let tr = |a, b| language.translated(a, b);
     match problem {
         Error::Invalid => tr(
-            "Check the fields and shorten long entries. Use one relative file or folder for repairs.",
-            "Verifica i campi e abbrevia le voci lunghe. Per le correzioni usa un solo file o una cartella con percorso relativo.",
+            "Check the fields and shorten long entries. Choose a relative path that excludes test scripts.",
+            "Verifica i campi e abbrevia le voci lunghe. Scegli un percorso relativo che escluda gli script di test.",
         ),
         Error::Denied => tr(
             "Check the registered commands and engine status. Repairs need a local T3 project, independent review and a separate suite command.",
@@ -72,12 +72,16 @@ pub(crate) fn ReportForm(
                 .checks
                 .iter()
                 .map(move |cmd| (repo.clone(), cmd.clone()))
+                .chain(std::iter::once((repo.clone(), String::new())))
         })
         .collect::<Vec<_>>();
     let choice = commands
         .iter()
         .position(|c| Some(c) == selected.read().as_ref());
-    let ready = choice.is_some() && report.read().valid() && !line.read().trim().is_empty();
+    let saved_only = choice.is_some_and(|i| commands[i].1.is_empty());
+    let ready = choice.is_some()
+        && report.read().valid()
+        && (saved_only || line.read().is_empty() || !line.read().trim().is_empty());
     let options = commands.clone();
     let levels = [
         Severity::Low,
@@ -133,28 +137,34 @@ pub(crate) fn ReportForm(
                             }
                         }
                     }
-                    label {class:"bug-wide",{tr("Registered regression · repository, base and command", "Regressione registrata · repository, base e comando")}
+                    label {class:"bug-wide",{tr("Repository, base and verification", "Repository, base e verifica")}
                         select {id:"bug-regression",onchange:move |e| {
                             selected.set(e.value().parse::<usize>().ok().and_then(|i| options.get(i)).cloned());
                             result.set(None);
                         },
-                            option {value:"",selected:choice.is_none(),{tr("Select a check", "Seleziona un test")}}
+                            option {value:"",selected:choice.is_none(),{tr("Choose how to verify", "Scegli come verificare")}}
                             for (i,(repo,cmd)) in commands.iter().enumerate() {
-                                option {value:"{i}",selected:choice==Some(i),"{crate::planning::repository_label(repo)} · {repo.registration.base} · {cmd}"}
+                                option {value:"{i}",selected:choice==Some(i),"{crate::planning::repository_label(repo)} · {repo.registration.base} · "
+                                    if cmd.is_empty() {{tr("Save without a test", "Salva senza test")}} else {"{cmd}"}
+                                }
                             }
                         }
                     }
+                    if saved_only {
+                        small {class:"bug-wide",{tr("This report will remain unconfirmed until you provide a reproducible check.", "La segnalazione resterà da confermare finché non fornirai una verifica riproducibile.")}}
+                    } else {
                     label {class:"bug-wide",{tr("Exact failure line from the assertion (exit 1)", "Riga esatta dell’asserzione fallita (uscita 1)")}
                         input {id:"bug-failure",oninput:move |e| line.set(e.value())}
                         if line.read().trim().is_empty() {
-                            small {{tr("Missing the exact line? Ask for the assertion output and the failing input. Until then the report is unconfirmed and cannot start a repair.", "Manca la riga esatta? Richiedi il messaggio dell’asserzione e i dati che causano l’errore. Finché mancano, la segnalazione non è confermata e non può avviare una correzione.")}}
+                            small {{tr("Leave blank to create a regression test from the command output. It must exit 0 and print exactly the observed result twice, then the expected result after repair.", "Lascia vuoto per creare un test dall’output del comando. Deve terminare con codice 0 e stampare esattamente il risultato osservato due volte, poi quello atteso dopo la correzione.")}}
                         }
                     }
                     small {class:"bug-wide",{tr("Run only trusted commands with synthetic data. The check runs with your permissions in up to two clean copies of the committed base. No agent starts.", "Usa solo comandi fidati e dati sintetici. Il test usa i tuoi permessi su un massimo di due copie pulite della base registrata in Git. Nessun agente viene avviato.")}}
+                    }
                     button {class:"primary",id:"bug-reproduce",disabled:!ready||busy(),onclick:move |_|{
                         if *busy.peek() || !ready { return; }
                         let Some((repository,command))=selected() else { return };
-                        let probe = Probe { project:project.id, repository, command, source:Source::Reported { report:Box::new(report()),failure_line:line() } };
+                        let probe = Probe { project:project.id, repository, command, source:Source::Reported { report:Box::new(report()),failure_line:if saved_only {String::new()}else{line()} } };
                         busy.set(true);
                         result.set(None);
                         spawn(async move {
@@ -167,10 +177,11 @@ pub(crate) fn ReportForm(
                             busy.set(false);
                             changed.call(());
                         });
-                    },{if busy(){tr("Checking…","Verifica in corso…")} else {tr("Run regression","Esegui regressione")}}}
+                    },{if busy(){tr("Checking…","Verifica in corso…")} else if saved_only {tr("Save report","Salva segnalazione")} else {tr("Run regression","Esegui regressione")}}}
                     if let Some(outcome)=result(){
                         p {class:"bug-wide",role:"status",{match outcome {
                             Ok(Outcome::Confirmed)=>tr("Confirmed twice. Review the saved evidence below.", "Confermato due volte. Esamina le prove salvate qui sotto."),
+                            Ok(_) if saved_only =>tr("Saved without running checks.", "Salvata senza eseguire verifiche."),
                             Ok(_)=>request_evidence(language),
                             Err(problem)=>feedback(language,problem),
                         }}}
@@ -232,4 +243,36 @@ pub(crate) fn RepairReport(
             }
         }
     }
+}
+
+/// Translate the presentation copy only. Approval always receives the
+/// persisted generation with the original user-provided text intact.
+pub(crate) fn localized_plan(
+    generation: &axiom_engine::planning::Generation,
+    language: Language,
+) -> Option<axiom_engine::planning::review::Plan> {
+    use axiom_engine::planning::Role;
+    let original = generation.plan()?;
+    original.repair?;
+    if language == Language::English {
+        return None;
+    }
+    let mut plan = original.clone();
+    plan.rationale = "Errore riprodotto due volte sulla revisione indicata. Ripeti la verifica e l’intera suite prima della revisione indipendente.".into();
+    for task in &mut plan.tasks {
+        match task.role {
+            Role::Verifier => {
+                task.title = "Verifica la correzione integrata".into();
+                task.objective = "Esegui il test di regressione originale e tutte le verifiche registrate sulla versione candidata.".into();
+                task.outputs =
+                    vec!["Risultati delle verifiche per la revisione indipendente".into()];
+            }
+            Role::Developer => {
+                task.outputs =
+                    vec!["Correzione minima con le asserzioni di regressione invariate".into()];
+            }
+            _ => {}
+        }
+    }
+    Some(plan)
 }

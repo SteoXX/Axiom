@@ -169,7 +169,7 @@ impl Generation {
             id: "repair".to_owned().try_into().unwrap(),
             title: report.title.clone(),
             objective: format!(
-                "{}\nSteps: {}\nEnvironment: {}\nObserved: {}\nImpact: {}",
+                "{}\n{}\n{}\n{}\n{}",
                 report.description,
                 report.steps,
                 report.environment,
@@ -243,5 +243,27 @@ impl Generation {
             _ => DefectError::Invalid,
         })?;
         Ok(generation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repair_cannot_replace_the_registered_test() {
+        for command in [
+            "python3 tests/cart.py",
+            "python3 './tests/cart.py'",
+            "run --file=tmp/../tests/cart.py",
+            "./tests/cart.py",
+        ] {
+            assert!(touches_check("tests", command));
+            assert!(touches_check("Tests/cart.py", command));
+            assert!(!touches_check("src/cart.py", command));
+        }
+        assert!(touches_check(
+            "expected",
+            "git diff --no-index -- contract/version expected"
+        ));
     }
 }

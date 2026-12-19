@@ -183,7 +183,7 @@ pub(crate) fn ProjectScreen(
     match current {
         Defects => rsx! {
             crate::defects::Defects { project, language, analysis: session.analysis,
-                open: move |run| { focus.write().run = Some(run); navigate.call(Runs); }
+                open: move |run| { focus.write().run = Some(run); navigate.call(Review); }
             }
         },
         Analytics => {
