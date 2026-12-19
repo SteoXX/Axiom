@@ -22,7 +22,7 @@ fn plan() -> Proposal {
         objective: title.into(),
         fields: vec![field],
         criteria: vec![format!("{title} works offline")],
-        depends: depends.into_iter().map(str::to_string).collect(),
+        depends: depends.into_iter().map(Into::into).collect(),
         scope: vec![format!("src/{id}")],
         checks: vec![format!("cargo test {id}")],
     };
@@ -265,4 +265,29 @@ fn product_reencodes_only_bounded_png_and_jpeg_as_private_previews() {
         assert!(uri.starts_with("data:image/png;base64,"));
         assert!(!p.reference().unwrap().contains("base64"));
     }
+}
+
+#[test]
+fn product_reference_preserves_complete_visual_instructions_and_rejects_oversize_approval() {
+    let style = "Accessible typography and strong contrast. ".repeat(5);
+    let annotation = "Keep all controls reachable from the keyboard. ".repeat(5);
+    let selected = visual()
+        .apply(Action::Explore {
+            style: style.clone(),
+            image: None,
+        })
+        .unwrap()
+        .apply(Action::Annotate(0, annotation.clone()))
+        .unwrap()
+        .apply(Action::Choose(0))
+        .unwrap();
+    let approved = selected.apply(Action::Approve).unwrap();
+    let reference = approved.reference().unwrap();
+    assert!(reference.contains(&style) && reference.contains(&annotation));
+    let oversized = selected
+        .apply(Action::Annotate(0, "a".repeat(4096)))
+        .unwrap()
+        .apply(Action::Choose(0))
+        .unwrap();
+    assert_eq!(oversized.apply(Action::Approve), Err(Error::Invalid));
 }

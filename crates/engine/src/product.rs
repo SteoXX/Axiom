@@ -93,7 +93,7 @@ pub struct Product {
     pub planning: Option<RunId>,
     pub questions: Vec<Question>,
     pub answers: Vec<(String, String)>,
-    pub approved: BTreeSet<String>,
+    pub approved: BTreeSet<IncrementId>,
     pub rejection: String,
     pub design: Option<Design>,
     #[serde(default)]
@@ -182,6 +182,7 @@ impl Product {
                 {
                     return Err(Error::Denied);
                 }
+                self.validate_context(proposal)?;
                 next.approved = proposal.increments.iter().map(|i| i.id.clone()).collect();
                 next.status = Status::Approved;
             }
@@ -248,7 +249,7 @@ impl Product {
         self.status = Status::Proposed;
     }
 
-    fn invalidate(&mut self, affected: BTreeSet<String>) {
+    fn invalidate(&mut self, affected: BTreeSet<IncrementId>) {
         if self.proposal.as_ref().is_some_and(|p| {
             p.increments
                 .iter()
@@ -271,7 +272,7 @@ impl Product {
         })
     }
 
-    pub fn impact(&self, brief: &Brief) -> BTreeSet<String> {
+    pub fn impact(&self, brief: &Brief) -> BTreeSet<IncrementId> {
         let layout_changed = brief.visual != self.brief.visual
             || (self.brief.visual
                 && [Field::Idea, Field::Journey, Field::Features]

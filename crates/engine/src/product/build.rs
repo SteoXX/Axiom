@@ -1,6 +1,6 @@
 //! An approved batch becomes one ordinary schedule. Only a verified
 //! checkpoint can satisfy dependencies or advance the product checkout.
-use super::{Error, Increment, Product, Status};
+use super::{Error, Increment, IncrementId, Product, Proposal, Status};
 use crate::{
     catalog::Registration,
     ids::{OperationId, RepositoryId, RunId},
@@ -16,6 +16,7 @@ pub enum Action {
     Pause,
     Resume { automatic: bool },
     Inspect,
+    AbandonInitialization,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -33,7 +34,7 @@ pub enum Phase {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Checkpoint {
-    pub increments: Vec<String>,
+    pub increments: Vec<IncrementId>,
     pub run: RunId,
     pub head: CommitId,
     pub checks: Vec<String>,
@@ -51,7 +52,7 @@ pub struct Build {
     pub repository: Option<RepositoryId>,
     pub base: Option<CommitId>,
     pub active: Option<RunId>,
-    pub batch: Vec<String>,
+    pub batch: Vec<IncrementId>,
     pub checkpoints: Vec<Checkpoint>,
     pub pending: Option<Checkpoint>,
     pub package: Option<PathBuf>,
@@ -77,6 +78,10 @@ impl Build {
         }
     }
 
+    pub fn can_pause(&self) -> bool {
+        matches!(self.phase, Phase::Ready | Phase::Working | Phase::Reviewing)
+    }
+
     pub fn editable(&self) -> bool {
         self.active.is_none()
             && self.base.is_some()
@@ -87,13 +92,13 @@ impl Build {
             )
     }
 
-    pub fn done(&self, id: &str) -> bool {
+    pub fn done(&self, id: &IncrementId) -> bool {
         self.checkpoints
             .iter()
             .any(|c| c.increments.iter().any(|i| i == id))
     }
 
-    pub(super) fn invalidate(&mut self, affected: &BTreeSet<String>) {
+    pub(super) fn invalidate(&mut self, affected: &BTreeSet<IncrementId>) {
         // Preserve the actual head even if its evidence became historical.
         // Revised work must start from the user's latest verified tree.
         for c in &mut self.checkpoints {
@@ -117,6 +122,95 @@ impl Build {
 }
 
 impl Product {
+    /// Release only the unconfirmed initialization intent. Prior snapshots
+    /// retain the original operation and directory for manual inspection.
+    pub fn release_initialization(&self) -> Result<Self, Error> {
+        let b = self.execution()?;
+        if b.phase != Phase::Initializing
+            || b.base.is_some()
+            || b.repository.is_some()
+            || b.active.is_some()
+            || b.pending.is_some()
+            || !b.checkpoints.is_empty()
+            || !b.batch.is_empty()
+            || b.package.is_some()
+        {
+            return Err(Error::Denied);
+        }
+        let mut next = self.revision()?;
+        next.build = None;
+        Ok(next)
+    }
+
+    /// Call only after observing the original owner marker and exact Git head.
+    pub fn acknowledge(&self, advance: bool) -> Result<Self, Error> {
+        let b = self.execution()?;
+        let receipt = b.pending.clone().ok_or(Error::Uncertain)?;
+        if b.phase != Phase::Checkpointing
+            || b.active != Some(receipt.run)
+            || b.batch.is_empty()
+            || receipt.increments != b.batch
+            || b.base.is_none()
+            || b.batch
+                .iter()
+                .any(|id| b.done(id) || !self.approved.contains(id))
+        {
+            return Err(Error::Stale);
+        }
+        let mut next = self.transition(|b| {
+            b.base = Some(receipt.head.clone());
+            b.checkpoints.push(receipt);
+            b.pending = None;
+            b.active = None;
+            b.batch.clear();
+            b.fault = None;
+            b.phase = Phase::Ready;
+        })?;
+        if !advance
+            || next.next().is_some()
+                && (!b.automatic
+                    || b.settings.autonomy.value == crate::decisions::Autonomy::Assisted)
+        {
+            next.build.as_mut().ok_or(Error::Stale)?.phase = Phase::Paused;
+        }
+        Ok(next)
+    }
+
+    pub(crate) fn conventions(&self, proposal: &Proposal) -> String {
+        format!(
+            "Implement only the current increment. Preserve earlier behavior and AGENTS.md. Axiom packages tracked files. {}\n{}\n{}",
+            proposal.architecture,
+            proposal.stack,
+            self.reference().unwrap_or_default()
+        )
+    }
+
+    pub(crate) fn objective(&self, increment: &Increment) -> String {
+        let mut text = increment.objective.clone();
+        for field in &increment.fields {
+            let value = self.brief.get(*field);
+            if !value.is_empty() {
+                text.push_str(&format!("\n{field:?}: {value}"));
+            }
+        }
+        text
+    }
+
+    // Reject oversized fixed content while it is still editable. Scheduling
+    // also checks the fully composed prompt with the current agent profile.
+    pub(super) fn validate_context(&self, proposal: &Proposal) -> Result<(), Error> {
+        let fixed = self.conventions(proposal).len();
+        for item in &proposal.increments {
+            if fixed + self.objective(item).len() + item.title.len() + item.checks.join(", ").len()
+                > crate::clarification::MAX_INPUT
+                || !crate::planning::valid_input(&item.criteria.join("\n"))
+            {
+                return Err(Error::Invalid);
+            }
+        }
+        Ok(())
+    }
+
     pub fn execution(&self) -> Result<&Build, Error> {
         self.build.as_deref().ok_or(Error::Stale)
     }

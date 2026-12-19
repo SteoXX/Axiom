@@ -2,13 +2,13 @@
 //! Only worker edits and the independent review reply are scripted.
 use super::*;
 use axiom_engine::product::{
-    Action, Brief, Error as ProductError, Field, Increment, Product, Proposal,
+    Action, Brief, Error as ProductError, Field, Increment, IncrementId, Product, Proposal,
     build::{Build, Phase as BuildPhase},
 };
 use axiom_infrastructure::bootstrap;
 
 fn roadmap() -> Proposal {
-    let increment = |name: &str, file: &str, command: &str, depends: Vec<String>| Increment {
+    let increment = |name: &str, file: &str, command: &str, depends: Vec<IncrementId>| Increment {
         id: name.into(),
         milestone: name.into(),
         title: format!("Add {name}"),
@@ -40,7 +40,7 @@ fn roadmap() -> Proposal {
     }
 }
 
-async fn ready_product(dir: &Path) -> (SqliteJournal, Product) {
+pub(super) async fn ready_product(dir: &Path) -> (SqliteJournal, Product) {
     let profile = dir.join("profile");
     let source = dir.join("Product città");
     fs::create_dir(&source).unwrap();
@@ -117,7 +117,7 @@ async fn reviewed(db: &SqliteJournal, working: &Product, check: &str, head: &str
     pending
 }
 
-// Model the controller's acknowledgement only after the external receipt matches.
+// Acknowledge only after the external receipt matches.
 async fn acknowledge(db: &SqliteJournal, observed: &Product) -> Product {
     let b = observed.execution().unwrap();
     bootstrap::verify_owner(&b.directory, b.operation)
@@ -126,16 +126,9 @@ async fn acknowledge(db: &SqliteJournal, observed: &Product) -> Product {
     bootstrap::verify(&b.directory, &b.pending.as_ref().unwrap().head)
         .await
         .unwrap();
-    let paused = observed
-        .transition(|b| {
-            let sealed = b.pending.take().unwrap();
-            b.base = Some(sealed.head.clone());
-            b.checkpoints.push(sealed);
-            b.active = None;
-            b.batch.clear();
-            b.phase = BuildPhase::Paused;
-        })
-        .unwrap();
+    let paused = observed.acknowledge(false).unwrap();
+    assert_eq!(paused.execution().unwrap().phase, BuildPhase::Paused);
+    assert!(paused.acknowledge(false).is_err());
     db.save_product(&paused).await.unwrap();
     paused
 }

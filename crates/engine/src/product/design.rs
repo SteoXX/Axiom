@@ -83,13 +83,22 @@ fn preview(bytes: Vec<u8>) -> Result<String, Error> {
     ))
 }
 
-fn clip(text: &str, bytes: usize) -> &str {
-    &text[..text.floor_char_boundary(bytes)]
+// Preview labels are deliberately short. Store exactly what is displayed
+// so execution and QA use the same text without any further clipping.
+fn label(text: &str, bytes: usize) -> String {
+    if text.len() <= bytes {
+        return text.to_owned();
+    }
+    let prefix = &text[..text.floor_char_boundary(bytes - "…".len())];
+    let whole = prefix
+        .rsplit_once(char::is_whitespace)
+        .map_or(prefix, |(words, _)| words);
+    format!("{}…", whole.trim_end())
 }
 
 impl Product {
     pub(super) fn concepts(&self, proposal: &Proposal) -> Vec<Concept> {
-        let title = clip(self.brief.get(Field::Idea).trim(), 90).to_string();
+        let title = label(self.brief.get(Field::Idea).trim(), 90);
         let mut sections = Vec::new();
         for section in self
             .brief
@@ -105,7 +114,7 @@ impl Product {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let text = clip(section, 52).to_owned();
+            let text = label(section, 52);
             if !sections.contains(&text) {
                 sections.push(text);
             }
@@ -130,7 +139,7 @@ impl Product {
             palette,
             title: title.clone(),
             sections: sections.clone(),
-            action: clip(action, 56).to_owned(),
+            action: label(action, 56),
             annotation: String::new(),
             rejection: String::new(),
         })
@@ -233,23 +242,18 @@ impl Product {
         if !concept.rejection.is_empty() {
             return None;
         }
-        let sections = concept
-            .sections
-            .iter()
-            .map(|s| clip(s, 27))
-            .collect::<Vec<_>>()
-            .join(" / ");
+        let sections = concept.sections.join(" / ");
         Some(format!(
             "Visual QA r{} #{}: verify {:?}, bg/text/accent {}, title {}, sections [{}], action {}, style {}, notes {}",
             design.revision,
             index + 1,
             concept.layout,
             concept.palette.colors().join("/"),
-            clip(&concept.title, 48),
+            concept.title,
             sections,
             concept.action,
-            clip(&design.style, 80),
-            clip(&concept.annotation, 130)
+            design.style,
+            concept.annotation
         ))
     }
 }

@@ -39,7 +39,7 @@ impl Generation {
         let mut writes = BTreeSet::new();
         let mut tested = BTreeSet::new();
         for increment in &batch {
-            let id = TaskId::try_from(increment.id.clone()).map_err(|_| ProductError::Invalid)?;
+            let id = increment.id.task()?;
             let mut writer_checks = vec![];
             for criterion in &increment.criteria {
                 criteria.push(criterion.clone());
@@ -71,7 +71,7 @@ impl Generation {
             tasks.push(Task {
                 id,
                 title: increment.title.clone(),
-                objective: increment.objective.clone(),
+                objective: product.objective(increment),
                 dependencies: vec![],
                 project: project.id,
                 target: Target::Local,
@@ -91,7 +91,12 @@ impl Generation {
         }
         // Keep earlier regression commands in the final suite. One writer
         // already verifies its own primary command on a detached copy.
-        for command in build.checkpoints.iter().flat_map(|c| &c.checks) {
+        for command in proposal
+            .increments
+            .iter()
+            .filter(|i| product.approved.contains(&i.id) && build.done(&i.id))
+            .flat_map(|i| &i.checks)
+        {
             if tested.insert(command.clone()) {
                 checks.push(Check {
                     criterion: NonZeroU16::MIN,
@@ -105,7 +110,7 @@ impl Generation {
                 checks.extend(tasks.iter().map(|t| t.checks[0].clone()));
             }
             let mut id = "verify".to_string();
-            while batch.iter().any(|i| i.id == id) {
+            while batch.iter().any(|i| i.id == id.as_str()) {
                 id.push('_')
             }
             tasks.push(Task {
@@ -126,12 +131,7 @@ impl Generation {
                 checks,
             });
         }
-        let conventions = format!(
-            "Implement only the current increment. Preserve earlier behavior and AGENTS.md. Axiom packages tracked files. {}\n{}\n{}",
-            proposal.architecture,
-            proposal.stack,
-            product.reference().unwrap_or_default()
-        );
+        let conventions = product.conventions(proposal);
         let request = Request {
             request: RequestId::new(),
             run: RunId::new(),

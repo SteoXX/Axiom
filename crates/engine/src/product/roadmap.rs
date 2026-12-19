@@ -67,6 +67,48 @@ impl Brief {
     }
 }
 
+/// Keep the stable roadmap identity through approval, execution and recovery.
+/// An editor can hold partial input. Only valid task names can be approved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct IncrementId(String);
+
+impl From<String> for IncrementId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for IncrementId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl std::borrow::Borrow<str> for IncrementId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for IncrementId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl PartialEq<&str> for IncrementId {
+    fn eq(&self, value: &&str) -> bool {
+        self.0 == *value
+    }
+}
+
+impl IncrementId {
+    pub(crate) fn task(&self) -> Result<TaskId, Error> {
+        TaskId::try_from(self.0.clone()).map_err(|_| Error::Invalid)
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
@@ -89,12 +131,12 @@ pub struct Proposal {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Increment {
-    pub id: String,
+    pub id: IncrementId,
     pub milestone: String,
     pub title: String,
     pub objective: String,
     pub criteria: Vec<String>,
-    pub depends: Vec<String>,
+    pub depends: Vec<IncrementId>,
     pub fields: Vec<Field>,
     pub scope: Vec<String>,
     pub checks: Vec<String>,
@@ -130,7 +172,7 @@ impl Proposal {
         let mut earlier = BTreeSet::new();
         let mut commands = BTreeSet::new();
         for i in &self.increments {
-            if TaskId::try_from(i.id.clone()).is_err()
+            if i.id.task().is_err()
                 || !valid_input(&i.milestone)
                 || !valid_input(&i.title)
                 || !valid_input(&i.objective)
@@ -162,7 +204,7 @@ impl Proposal {
 
     /// Dependencies always appear earlier in this order. A single forward
     /// pass therefore closes the changed set over all transitive consumers.
-    pub(super) fn affected(&self, changed: impl Fn(&Increment) -> bool) -> BTreeSet<String> {
+    pub(super) fn affected(&self, changed: impl Fn(&Increment) -> bool) -> BTreeSet<IncrementId> {
         let mut affected = BTreeSet::new();
         for i in &self.increments {
             if changed(i) || i.depends.iter().any(|d| affected.contains(d)) {
@@ -172,7 +214,7 @@ impl Proposal {
         affected
     }
 
-    pub(super) fn changes(&self, next: &Self) -> BTreeSet<String> {
+    pub(super) fn changes(&self, next: &Self) -> BTreeSet<IncrementId> {
         let by_id: BTreeMap<_, _> = next.increments.iter().map(|i| (&i.id, i)).collect();
         // Changes to the shared implementation contract span all branches.
         // Changes to commentary alone do not revoke independent approvals.
