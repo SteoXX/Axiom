@@ -28,3 +28,16 @@ The [classifier](../crates/engine/src/journeys.rs) requires the same marker line
 The [integration test](../crates/background/tests/journeys.rs) creates a Git project with a broken cart calculation. The [journey](../crates/background/tests/fixtures/journey.py) writes fresh SQLite data and derives the expected total from quantity and unit price. One unit passes. Two and three units reveal one defect with different evidence. Another check edits the disposable copy and remains inconclusive. The test reopens the profile and compares the original staged and unstaged changes, untracked data, references and worktrees.
 
 With Git and Python 3 on PATH, run `cargo test --locked -p axiom-background --test journeys`. Run `cargo test --locked -p axiom-engine journeys` for ambiguous and transient evidence. See [ADR 023](adr/023-functional.md) for admission and recovery guarantees.
+
+## Repair confirmed defects
+
+Analysis stops at the report. To act, open **Select defects to repair** in Results. Pick up to eight confirmed observations on the current page with the same registration and base. Give the group one narrow, repository-relative write prefix. Choose the impact on shared contracts and stored data. If uncertain, keep manual approval. Axiom rejects changes outside that scope. T3 can have full checkout access and the checks inherit your permissions. Use a trusted project.
+
+- **Prepare plan for approval** creates one linked plan for the selection. Inspect the graph, permissions and criteria before approving and starting it. Use [independent review](QUALITY.md#independent-review-in-canvas) once verification succeeds.
+- **Repair and review** explicitly authorizes one worker, deterministic verification and a separate reviewer through T3. The engine requires subscription profiles, independent review, medium or higher severity, positive attempt and repair limits, a declared impact and automatic plan approval under [project policy](QUALITY.md#functional-repair-admission). A change to the selection or write scope clears automatic consent. Choose manual approval for low severity or uncertain impact. This action never grants publication, merge or a second repair.
+
+A single worker addresses the group together. Every selected assertion runs again on the integrated candidate alongside all other registered checks. Include a distinct wider suite. Incompatible selections fail together without retaining a partial grant. Use separate plans for different repositories, revisions or write permissions. A published issue is always a separate user action.
+
+Each defect retains one linked run across rescans and restart, including after a decline. **Open plan** shows the approval decision. **Open run** shows work in progress or the next action. Use Inbox to reconcile an interrupted operation. The verified label identifies the reviewed candidate commit. A later observation keeps the earlier link as history. It cannot inherit verification. Review findings, additional repairs and delivery continue through the existing controls.
+
+See the [offline fixture and known gap](m10-fixture.md) and [desktop captures](DESIGN.md#functional-defects).
