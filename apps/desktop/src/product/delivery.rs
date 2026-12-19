@@ -126,7 +126,13 @@ pub(super) fn Progress(
                     if b.phase==Phase::Initializing && p.status==Status::Approved {
                         AbandonSetup {l,disabled:locked||changing,submit}
                     }
-                    if let Some(e)=b.fault {p {role:"alert",class:"notice","{fault(l,e)}"}}
+                    if let Some(e)=b.fault {
+                        if let Some(run)=b.active && b.phase==Phase::Blocked {
+                            Blocked {key:"{run}-{seq}",l,run,error:e}
+                        } else {
+                            p {role:"alert",class:"notice","{fault(l,e)}"}
+                        }
+                    }
                 }
                 if let Operation::Finished(Err(e))=(editor.operation)(){p {role:"alert",class:"notice","{fault(l,e)}"}}
                 if !allowed {p {class:"notice",{l.translated("Save pending changes and approve the current roadmap before continuing.","Salva le modifiche in sospeso e approva il piano corrente prima di continuare.")}}}
@@ -156,7 +162,11 @@ pub(super) fn Progress(
                         }
                     }
                     if allowed && build.is_none_or(|b|matches!(b.phase,Phase::Ready|Phase::Paused|Phase::Blocked)) {
-                        Grant {l,p:p.clone(),online,locked,submit}
+                        if !online && build.is_some() {
+                            p {class:"notice","{l.workspace().offline}"}
+                        } else {
+                            Grant {l,p:p.clone(),online,locked,submit}
+                        }
                     }
                     if let Some(b)=build {
                         for checkpoint in b.checkpoints.iter().rev(){
@@ -198,6 +208,38 @@ pub(super) fn Progress(
                     details {class:"product-card",summary {{l.translated("Risks and exclusions","Rischi ed esclusioni")}}
                         p {"{plan.risks}"} p {"{plan.exclusions}"}
                     }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Blocked(l: Language, run: RunId, error: Error) -> Element {
+    let findings = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            let review = journal().await.ok()?.review(run).await.ok()??;
+            let issues: Vec<_> = review
+                .findings
+                .into_iter()
+                .filter(|f| f.blocking())
+                .collect();
+            (!issues.is_empty()).then_some(issues)
+        }
+    });
+    let items = findings.read();
+    let Some(Some(issues)) = items.as_ref() else {
+        return rsx! {p {role:"alert",class:"notice","{fault(l,error)}"}};
+    };
+    rsx! {
+        div {class:"product-stack", role:"alert",
+            strong {class:"notice",{l.translated("Review blocked delivery. Open Pipeline to inspect or repair the findings.","La revisione ha bloccato la consegna. Apri Pipeline per esaminare o correggere i problemi.")}}
+            for issue in issues {
+                div {class:"product-entry",
+                    strong {"{issue.path}"}
+                    p {"{issue.description}"}
+                    small {"{issue.impact}"}
                 }
             }
         }
