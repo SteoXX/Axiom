@@ -23,7 +23,7 @@ These instructions apply to contributors and coding agents building Axiom. Produ
 
 For every new live qualification that launches agents through Axiom, including T3 Code, require GPT-6.2 Sol Medium (`gpt-6.2-sol`, `medium`) for planning and GPT-6.1 Terra High (`gpt-6.1-terra`, `high`) for implementation, review, fixes and every other role. Verify the exact pair in the available catalog without probe turns. Stop only the affected check on a mismatch, unsupported route or uncertain billing. Never substitute a model, effort or paid API. Keep product preferences, development agents and historical evidence independent of this test policy. Do not compare with direct Codex unless essential to diagnose a specific problem. Explain the need before starting.
 
-M8 has at most five live AI turns total across all issues, retries, restarts and revisions. Use deterministic fixtures, mocks and replay first. Skip unnecessary turns and previously verified scenarios. Count continuations and uncertain starts. Record roles, requested and observed models, reasoning and available usage with units. Mark missing data unknown. Follow the [shared ledger procedure](docs/TESTING.md#live-qualification-budget).
+M10 has at most five real T3 turns across all issues, retries, restarts and revisions. Use a separate M10 ledger. The historical M8 allowance cannot be transferred or reset. Use deterministic fixtures, mocks and replay first. Skip unnecessary turns and previously verified scenarios. Count continuations and uncertain starts. Record roles, requested and observed models, reasoning and available usage with units. Mark missing data unknown. Follow the [shared ledger procedure](docs/TESTING.md#live-qualification-budget).
 
 ## Verification and handoff
 

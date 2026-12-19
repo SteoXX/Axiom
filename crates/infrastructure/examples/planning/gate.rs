@@ -1,7 +1,7 @@
 //! Qualification examples must use the shared gate even when run by hand.
 pub fn require() -> Result<(), String> {
     let gate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/m8/qualify_t3.py")
+        .join("../../scripts/m10/qualify_t3.py")
         .canonicalize()
         .map_err(|_| "missing qualification gate")?;
     let configured = std::env::var_os("AXIOM_T3_PATH")

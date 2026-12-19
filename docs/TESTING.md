@@ -33,19 +33,21 @@ Use Nextest for parallel suites once installed and retain doctest coverage separ
 
 For every new live qualification that launches agents through Axiom, including T3 Code, require GPT-6.2 Sol Medium (`gpt-6.2-sol`, `medium`) for planning and GPT-6.1 Terra High (`gpt-6.1-terra`, `high`) for implementation, review, fixes and every other role. Verify the exact pair in the available catalog without probe turns. Stop only the affected check on a mismatch, unsupported route or uncertain billing. Never substitute a model, effort or paid API. Keep product preferences, development agents and historical evidence independent of this test policy. Do not compare with direct Codex unless essential to diagnose a specific problem. Explain the need before starting.
 
-M8 has at most five live AI turns total across all issues, retries, restarts and revisions. Use deterministic fixtures, mocks and replay first. Skip unnecessary turns and previously verified scenarios. Count continuations and uncertain starts. Record roles, requested and observed models, reasoning and available usage with units. Mark missing data unknown.
+M10 has at most five real T3 turns across all issues, retries, restarts and revisions. Use a separate M10 ledger. The historical M8 allowance cannot be transferred or reset. Use deterministic fixtures, mocks and replay first. Skip unnecessary turns and previously verified scenarios. Count continuations and uncertain starts. Record roles, requested and observed models, reasoning and available usage with units. Mark missing data unknown.
 
-On Linux run `python3 -B scripts/m8/test_qualify_t3.py` for the [offline gate checks](../scripts/m8/test_qualify_t3.py). The [launcher](../scripts/m8/qualify_t3.py) accepts only known T3 operations. It checks the active Codex model catalog and dedicated local server receipt before each launch. A catalog entry confirms advertised support only. Inspect the actual thread and read-only configuration to attest the selected model and reasoning. Confirm the subscription account separately. Never run direct Codex as a routine baseline.
+On Linux run `python3 -B scripts/m10/test_qualify_t3.py` for the [offline gate checks](../scripts/m10/test_qualify_t3.py). The [launcher](../scripts/m10/qualify_t3.py) accepts only known T3 operations. It checks the active Codex model catalog and dedicated local server receipt before each launch. A catalog entry confirms advertised support only. Inspect the actual thread and read-only configuration to attest the selected model and reasoning. Confirm the subscription account separately. Never run direct Codex as a routine baseline.
 
-For any necessary M8 turn use one trusted Linux [worker server](#scheduled-workers), the authorized ChatGPT account and a private directory outside the checkouts for the entire milestone. Set `PRIVATE` to that directory (mode 0700). Configure all engines and clients before startup. Check just the needed role with `catalog` (`plan`, `feature`, `review` or `fix`). No probe turn is needed.
+For any necessary M10 turn use one trusted Linux [worker server](#scheduled-workers), the authorized ChatGPT account and a private directory outside the checkouts for the entire milestone. Set `PRIVATE` to that directory (mode 0700). Configure all engines and clients before startup. Check both model pairs and each needed role with `catalog`. No probe turn is needed.
 
 ```sh
-export AXIOM_M8_T3="$(command -v t3)"
-export AXIOM_T3_PATH="$PWD/scripts/m8/qualify_t3.py"
-export AXIOM_M8_LEDGER="$PRIVATE/m8.turns"
-"$AXIOM_T3_PATH" catalog plan
-"$AXIOM_T3_PATH" init  # Once only, before the first M8 turn
+export AXIOM_M10_T3="$(command -v t3)"
+export AXIOM_T3_PATH="$PWD/scripts/m10/qualify_t3.py"
+export AXIOM_M10_LEDGER="$PRIVATE/m10.turns"
+for role in plan feature review fix finding; do "$AXIOM_T3_PATH" catalog "$role" || exit 1; done
+"$AXIOM_T3_PATH" init  # Once only, before the first M10 turn
 ```
+
+Leave the [historical M8 checks](../scripts/m8/test_qualify_t3.py) and any previous reservations intact. The M10 launcher uses distinct environment variables and a distinct header. Journey analysis and fixed repair plans use no AI turn. The finding catalog entry checks the same Terra High requirement without enabling a new launcher.
 
 Set the test project's worker and reviewer copies to Terra High before requesting the plan. Use Sol Medium for planning. Choose no fallback. The launcher checks the exact arguments and reserves a turn under a file lock before exec. Scheduled repairs share the feature transport. Use the recorded task type to report fixes separately. Never recreate, replace or reset the ledger. Read-only inspection is free. Reconcile a lost acknowledgement against the original thread. Duplicate titles, unrecognized operations, manual sends and starts beyond five are refused. Never bypass the gate. If an earlier procedure below cannot satisfy this policy, use its offline fixtures only.
 
