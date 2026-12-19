@@ -1,3 +1,4 @@
+let result;
 try {
 const shell = document.querySelector("main");
 const heading = shell?.querySelector("h1");
@@ -774,8 +775,12 @@ await until(() => !shell.querySelector(".defect-record .release-check")
     && shell.querySelector('.defect-record [data-state="Inconclusive"]')
     && !shell.querySelector(".defect-attempt,.defect-record .bug-report"),
     () => "Acknowledging a lost check replayed it or exposed a repair");
-return `${width}x${height}, Axiom, T3 setup, agent profiles, recovery, routing and analytics, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
+result = `${width}x${height}, Axiom, T3 setup, agent profiles, recovery, routing and analytics, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
 
 } catch (error) {
-    return "SMOKE_ERROR " + error.message;
+    result = "SMOKE_ERROR " + error.message;
 }
+
+// Keep the WebView query alive until the host has received the terminal event.
+dioxus.send("SMOKE_RESULT " + result);
+await dioxus.recv();

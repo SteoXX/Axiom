@@ -136,15 +136,17 @@ async fn smoke_test_heading(_: Event<MountedData>) {
     }
     eprintln!("AXIOM_SMOKE_STAGE mounted");
     let mut smoke = document::eval(include_str!("smoke.js"));
-    let result = smoke.join::<String>();
-    tokio::pin!(result);
+    // The WebView can release a finished evaluation before the next Rust
+    // poll. Acknowledge the result on the same live channel as the stages.
     let outcome = loop {
-        tokio::select! {
-            done = &mut result => break done,
-            phase = smoke.recv::<String>() => match phase {
-                Ok(name) => eprintln!("AXIOM_SMOKE_STAGE {name}"),
-                Err(_) => break result.await,
+        match smoke.recv::<String>().await {
+            Ok(event) => {
+                if let Some(details) = event.strip_prefix("SMOKE_RESULT ") {
+                    break smoke.send(true).map(|_| details.to_owned());
+                }
+                eprintln!("AXIOM_SMOKE_STAGE {event}");
             }
+            Err(error) => break Err(error),
         }
     };
     if lifecycle::quit_engine().await.is_err() {

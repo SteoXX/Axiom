@@ -87,10 +87,24 @@ pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Sign
 pub(crate) struct Snapshot {
     pub schedule: Option<Schedule>,
     pub(crate) review: Option<review::View>,
-    unavailable: Option<Error>,
+    eligibility: Option<Result<(), Error>>,
     pub operation: Option<axiom_engine::scheduler::OperationId>,
     pub worker: Option<Run>,
     pub integration: Option<axiom_infrastructure::integration::Record>,
+}
+
+fn eligibility_message(
+    language: Language,
+    state: Option<Result<(), Error>>,
+) -> Option<&'static str> {
+    match state {
+        None => Some(language.translated(
+            "Checking T3 worker availability…",
+            "Verifica della disponibilità dei worker T3…",
+        )),
+        Some(Err(error)) => Some(language.schedule_error(error)),
+        Some(Ok(())) => None,
+    }
 }
 
 async fn open() -> Result<SqliteJournal, Error> {
@@ -128,11 +142,21 @@ pub(crate) fn use_snapshot(
         let instance = status.peek().as_ref().map(|s| s.instance);
         let revision = driver.read().revision;
         let (run, id) = selection();
-        let pool = pool.read().clone().unwrap_or(Err(Error::Offline));
+        // A pending engine response carries neither an offline diagnosis
+        // nor permission to offer a launch from a previous pool.
+        let pool = if discovery.read().is_none()
+            || matches!(*pool.state().read(), UseResourceState::Pending)
+        {
+            None
+        } else {
+            pool.read().clone()
+        };
         async move {
             let db = open().await?;
-            let unavailable = pool.as_ref().err().copied();
-            let pool = pool.unwrap_or_default();
+            let eligibility = pool
+                .as_ref()
+                .map(|r| r.as_ref().map(|_| ()).map_err(|e| *e));
+            let pool = pool.and_then(Result::ok).unwrap_or_default();
             let mut schedule = db.schedule(run, &pool).await?;
             if let Some(s) = &schedule
                 && let Some(instance) = instance
@@ -190,7 +214,7 @@ pub(crate) fn use_snapshot(
                 integration,
                 schedule,
                 operation,
-                unavailable,
+                eligibility,
                 worker,
             })
         }
@@ -336,8 +360,8 @@ pub(crate) fn Controls(
             }
         }else if !execution::supported(&g){
             small{ {l.adapter} }
-        }else if let Some(problem)=snapshot.unavailable{
-            p{class:"notice", {language.schedule_error(problem)} }
+        }else if let Some(message)=eligibility_message(language,snapshot.eligibility){
+            p{role:"status",class:"notice", "{message}" }
         }else{
             div{class:"plan-actions pipeline-bar",
                 label{{l.resources} input{r#type:"text",id:"worker-resources",placeholder:"B=port:8101, C=port:8102",disabled,value:resources(),oninput:move|e|{consent.set(false);resources.set(e.value())}}}
@@ -405,7 +429,7 @@ pub(crate) fn ScheduleControls(
             rsx!{
                 div{class:"plan-actions pipeline-bar",
                     strong {role:"status", {l.execution} " · " {s.tasks.iter().filter(|t|t.state==TaskState::Succeeded).count().to_string()} " / {s.tasks.len()}"}
-                    if (pending||active) && let Some(problem)=snapshot.unavailable {span {{language.schedule_error(problem)}}}
+                    if (pending||active) && let Some(message)=eligibility_message(language,snapshot.eligibility) {span {role:"status", "{message}"}}
                     if s.state==State::Cancelled && active {
                         span{ {l.cancel_requested} }
                     } else if paused {span{ {l.paused} }}
@@ -439,6 +463,21 @@ pub(crate) fn ScheduleControls(
 mod tests {
     use super::*;
     use axiom_engine::clarification::Error as ProviderError;
+
+    #[test]
+    fn pending_worker_discovery_neither_claims_a_failure_nor_enables_consent() {
+        for language in [Language::English, Language::Italian] {
+            let checking = eligibility_message(language, None).unwrap();
+            let offline = language.schedule_error(Error::Offline);
+            assert!(!checking.is_empty());
+            assert_ne!(checking, offline);
+            assert_eq!(
+                eligibility_message(language, Some(Err(Error::Offline))),
+                Some(offline)
+            );
+            assert_eq!(eligibility_message(language, Some(Ok(()))), None);
+        }
+    }
 
     #[test]
     fn checks_only_consent_never_requests_a_model() {
