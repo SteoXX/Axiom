@@ -1,0 +1,72 @@
+name: Native installation candidates
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux/x86_64
+          - runner: windows-2025
+            target: windows/x86_64
+          - runner: macos-15
+            target: macos/aarch64
+    env:
+      AXIOM_EXPECTED_PLATFORM: ${{ matrix.target }}
+      PYTHON: ${{ matrix.runner == 'windows-2025' && 'python' || 'python3' }}
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: b0837a592b1f4d533714b138342c2171ea7b33d4 # M11 upgrade fixture
+          path: target/previous
+          persist-credentials: false
+      - name: Install Linux build and smoke dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            dpkg-dev desktop-file-utils xvfb xauth
+      - name: Provision Windows build and smoke dependencies
+        if: runner.os == 'Windows'
+        run: choco install innosetup webview2-runtime -y --no-progress
+      - name: Check packaging metadata and rejection paths
+        shell: bash
+        run: $PYTHON -B packaging/test_build.py
+      - name: Build the previous desktop as a debug upgrade fixture
+        run: cargo build --locked --manifest-path target/previous/Cargo.toml --target-dir target -p axiom-desktop
+      - name: Build and package the locked native release
+        shell: bash
+        run: $PYTHON -B packaging/build.py
+      - name: Exercise install, launch, upgrade and removal
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a $PYTHON -B packaging/check.py
+          else
+            $PYTHON -B packaging/check.py
+          fi
+      - name: Record job outcome even if building failed
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p dist
+          printf '%s\n' "$GITHUB_SHA" "$AXIOM_EXPECTED_PLATFORM" "${{ job.status }}" > dist/result.txt
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: axiom-${{ matrix.runner }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
