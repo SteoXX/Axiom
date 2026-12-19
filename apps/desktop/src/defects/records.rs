@@ -148,10 +148,16 @@ pub(super) fn Records(
                                         {l.translated("Open repair", "Apri correzione")} " →"
                                     }
                                 }
+                                if row.repair.is_none() {
+                                    crate::reported::RepairReport {key:"{row.operation}", observation:row.clone(), language, open}
+                                }
                                 for older in group.iter().skip(1) {
                                     details {key:"{older.operation}", class:"defect-previous",
                                         {summary(l, older, 1)}
                                         {evidence(l, older)}
+                                        if older.repair.is_none() {
+                                            crate::reported::RepairReport {key:"{older.operation}", observation:(*older).clone(), language, open}
+                                        }
                                     }
                                 }
                             }

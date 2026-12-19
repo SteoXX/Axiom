@@ -207,6 +207,7 @@ pub(crate) fn Defects(
                 button {class:"text-link", id:"defect-refresh", onclick:move |_| source.restart(), "{l.workspace().refresh}"}
             }
             if !project.archived {
+                crate::reported::ReportForm {key:"{id}",project:project.clone(),language,changed:move |_|source.restart()}
                 Journeys {project:project.clone(), language, analysis}
             }
             match results.as_ref() {

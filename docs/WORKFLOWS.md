@@ -10,13 +10,13 @@ Read project conventions and inspect the relevant code. Convert the request into
 
 ## Reported bug · M10
 
-Capture the expected and actual results, inputs and environment. Reproduce on the original revision. Prefer a failing regression test that fails for the intended reason. Apply a focused fix and run the same test and wider suite on the candidate. When a deterministic test is impractical, document a repeatable scenario and the residual uncertainty.
+Use **Defects → [Report a bug](reported-bugs.md)**. Capture the expected and actual results, inputs and environment. Reproduce on the original revision. Prefer a failing regression test that fails for the intended reason. Apply a focused fix and run the same test and wider suite on the candidate. When a deterministic test is impractical, document a repeatable scenario and the residual uncertainty.
 
 **Stop condition.** If the issue cannot be reproduced, request the missing evidence or report the result. Do not treat a speculative edit as a verified repair.
 
 ## Functional bug finding · M10
 
-Exercise agreed user journeys on disposable data. Keep the source tree unchanged during analysis. Collect steps, impact, expected and actual outcome, revision and evidence. Deduplicate observations and distinguish confirmed defects from hypotheses. In analysis-only mode, end with a report. In repair mode, create bounded child requests only for eligible confirmed defects. Public filing is a separate permission.
+Use **Defects → [Analyze user journeys](journeys.md)** to exercise agreed user journeys on disposable data. Keep the source tree unchanged during analysis. Collect steps, impact, expected and actual outcome, revision and evidence. Deduplicate observations and distinguish confirmed defects from hypotheses. In analysis-only mode, end with a report. In repair mode, create bounded child requests only for eligible confirmed defects. Public filing is a separate permission.
 
 **Example.** Reopen a saved draft, change its timezone and check that the displayed date still matches the saved local date. Report the exact input and output.
 

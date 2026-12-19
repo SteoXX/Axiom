@@ -1,5 +1,6 @@
 //! Desktop planning binds operator choices to catalog registrations and frozen
 //! policy. Nothing in this module issues a worker or verification command.
+mod reported;
 use super::*;
 use crate::{
     catalog,
@@ -55,6 +56,9 @@ pub struct Endorsement {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
+    /// A fixed repair has no planner turn. Its checks and scope cannot be edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<crate::ids::OperationId>,
     pub rationale: String,
     pub tasks: Vec<Task>,
     pub impacts: BTreeSet<Impact>,
@@ -252,6 +256,7 @@ impl Generation {
             );
         }
         let mut plan = Plan {
+            repair: None,
             rationale,
             tasks,
             impacts,
@@ -300,6 +305,9 @@ impl Generation {
             .and_then(|w| w.plan.as_mut())
             .ok_or(Error::Stale)?;
         plan.validate(&self.input)?;
+        if plan.repair.is_some() && !matches!(edit, Edit::Approve | Edit::Decline) {
+            return Err(Error::Stale);
+        }
         match edit {
             Edit::Replace(task) => {
                 let current = plan
