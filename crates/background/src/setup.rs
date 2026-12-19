@@ -1,10 +1,12 @@
 //! Discovery never launches a server. A single foreground consent command
 //! owns the service for the lifetime of this engine, across window closes.
 use crate::Context;
-use axiom_engine::provider::{DiscoveryError, Readiness};
+use axiom_engine::provider::DiscoveryError;
 use axiom_infrastructure::Git;
 use axiom_providers::T3;
 use serde::{Deserialize, Serialize};
+
+pub const WORKER_CLI: &str = T3::VERSION;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Diagnostics {
@@ -70,7 +72,7 @@ impl Context {
             _ => None,
         };
         let service = self.supervisor().state(matches!(&result,
-            Ok((report, _)) if report.version == "0.1.16" && report.server == Readiness::NotReady));
+            Ok((report, _)) if T3::can_start_service(report)));
         crate::workflows::Reply::Discovery(
             result.map(|(discovery, cli)| (discovery, cli.is_some())),
             Diagnostics {

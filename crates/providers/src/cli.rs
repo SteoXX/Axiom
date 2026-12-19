@@ -181,6 +181,20 @@ fn spawn(mut command: CommandWrap) -> Result<ProbeChild, InvocationError> {
 }
 
 impl Probe for PathBuf {
+    #[cfg(target_os = "linux")]
+    async fn fresh_home(&self) -> bool {
+        let Some(home) = env::var_os("T3CODE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        else {
+            return false;
+        };
+        match tokio::fs::read_dir(home).await {
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            Ok(mut entries) => matches!(entries.next_entry().await, Ok(None)),
+        }
+    }
+
     async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {
         execute(self, args, None).await
     }

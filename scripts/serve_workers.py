@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import select
+import re
 import signal
 import subprocess
 import sys
@@ -21,6 +22,29 @@ ARGS = "-c agents.enabled=false -c features.multi_agent=false -c features.multi_
 # In the installed app the engine passes this script and the exact migration
 # bytes via python3 -I -c. Never resolve files relative to the installed binary.
 EMBEDDED = "__file__" not in globals()
+
+
+def check_dedicated(home):
+    # The ordinary CLI can create databases in a previously empty home.
+    # Only reuse an explicitly initialized home or an earlier launcher receipt.
+    receipt = home / "axiom-worker-policy"
+    marker = home / ".axiom-worker-home"
+    if os.path.lexists(receipt):
+        if (receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 1024
+                or not re.fullmatch(
+                    rb"axiom-single-worker-v2\n[1-9][0-9]{0,4}\nNo managed policy on this machine\. "
+                    rb"Every setting belongs to the user\. The running server \(pid [1-9][0-9]*, started "
+                    rb"[^\n]+\) runs without a policy, as installed\.\n", receipt.read_bytes())):
+            sys.exit("Unrecognized policy receipt")
+    elif os.path.lexists(marker):
+        if (marker.is_symlink() or not marker.is_file() or marker.stat().st_size != len(MARKER)
+                or marker.read_bytes() != MARKER):
+            sys.exit("Unrecognized worker home")
+    elif any(home.iterdir()):
+        sys.exit("Choose an empty, dedicated worker home")
+
+
+MARKER = b"Axiom dedicated worker home v1\n"
 
 
 def serve(home, t3):
@@ -40,6 +64,12 @@ def serve(home, t3):
     if not slots.isdecimal() or not 1 <= int(slots) <= 65535:
         sys.exit("Set AXIOM_T3_WORKER_SLOTS to a positive 16-bit count")
     receipt = home / "axiom-worker-policy"
+    if EMBEDDED:
+        check_dedicated(home)
+        marker = home / ".axiom-worker-home"
+        if not receipt.exists() and not marker.exists():
+            with marker.open("xb") as file:
+                file.write(MARKER)
     # This profile is exclusive. Never adopt an existing server or its receipt.
     if "No T3 Code server is running" not in subprocess.check_output([t3, "policy", "show"], text=True):
         sys.exit("A T3 server is already running in this profile")
@@ -82,14 +112,17 @@ def main():
     t3 = os.environ["AXIOM_T3_PATH"] if EMBEDDED else shutil.which("t3")
     if not home.is_absolute() or home.resolve() == (Path.home() / ".t3").resolve():
         sys.exit("Set T3CODE_HOME to a dedicated absolute path")
-    if EMBEDDED and (home.resolve() == Path.cwd() or home.resolve() == Path.home().resolve()
-                     or home.resolve().is_relative_to((Path.home() / ".t3").resolve())):
+    root = home.resolve()
+    if EMBEDDED and any(root.is_relative_to(other) or other.is_relative_to(root)
+                        for other in (Path.cwd().resolve(), (Path.home() / ".t3").resolve())):
         sys.exit("Use a separate profile outside Axiom and T3 Code data")
     home.mkdir(exist_ok=True, mode=0o700)
     if (home.is_symlink() or home.stat().st_mode & 0o077
             or home.stat().st_uid != os.getuid() or (home / "userdata").is_symlink()
             or (home / "axiom-worker-policy").is_symlink()):
         sys.exit("Use a private, uncustomized profile")
+    if EMBEDDED:
+        check_dedicated(home)
     settings = home / "userdata/settings.json"
     migration = MIGRATION if EMBEDDED else (Path(__file__).resolve().parents[1] / 'crates/providers/tests/fixtures/t3-worker-0.1.16.json').read_bytes()
     if os.path.lexists(settings) and (

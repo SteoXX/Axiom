@@ -7,17 +7,36 @@ use axiom_background::{
 use axiom_engine::provider::{DiscoveryError, Readiness};
 use dioxus::prelude::*;
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum StartFailure {
+    Refused,
+    Unavailable(DiscoveryError),
+    Unconfirmed,
+}
+
+fn start_failure(result: Result<Reply, axiom_background::Error>) -> Option<StartFailure> {
+    use axiom_background::Error;
+    match result {
+        Ok(Reply::Service(Ok(()))) => None,
+        Err(Error::Paused | Error::Reconciling | Error::Stopping | Error::Unauthorized)
+        | Ok(Reply::Service(Err(DiscoveryError::Denied))) => Some(StartFailure::Refused),
+        Ok(Reply::Service(Err(DiscoveryError::Timeout))) => Some(StartFailure::Unconfirmed),
+        Ok(Reply::Service(Err(cause))) => Some(StartFailure::Unavailable(cause)),
+        _ => Some(StartFailure::Unconfirmed),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct State {
     report: Report,
     diagnostics: Signal<Option<Diagnostics>>,
     starting: Signal<bool>,
-    failed: Signal<bool>,
+    failed: Signal<Option<StartFailure>>,
 }
 
 pub(crate) fn provide(report: Report, diagnostics: Signal<Option<Diagnostics>>) {
     let starting = use_signal(|| false);
-    let failed = use_signal(|| false);
+    let failed = use_signal(|| None);
     use_context_provider(|| State {
         report,
         diagnostics,
@@ -41,11 +60,10 @@ impl State {
             return;
         }
         self.starting.set(true);
-        self.failed.set(false);
+        self.failed.set(None);
         crate::canvas::spawn_for_tool(self.starting, async move {
             let result = lifecycle::submit(Command::StartService).await;
-            self.failed
-                .set(!matches!(result, Ok(Reply::Service(Ok(())))));
+            self.failed.set(start_failure(result));
             self.starting.set(false);
             self.recheck();
         });
@@ -95,7 +113,7 @@ pub(crate) fn Checks(language: Language) -> Element {
             div {class:"setup-head",
                 h2 { {title(language)} }
                 button { id:"setup-recheck", disabled:disconnected || pending,
-                    onclick:move |_| { state.failed.set(false); state.recheck(); },
+                    onclick:move |_| { state.failed.set(None); state.recheck(); },
                     if pending {{msg.checking}}else{{msg.retry}}
                 }
             }
@@ -136,7 +154,7 @@ pub(crate) fn Checks(language: Language) -> Element {
                             if *error == DiscoveryError::InvalidPath {{msg.fix_path}} else {{msg.setup}}
                         }
                     } else if let Some((d,_))=found {
-                        if d.version!="0.1.16" {
+                        if d.version!=axiom_background::setup::WORKER_CLI {
                             p {class:"notice",{tr("Use T3 Code 0.1.16 for local work.","Usa T3 Code 0.1.16 per il lavoro locale.")}}
                         } else if server==Readiness::NotReady && service!=Some(Service::CanStart) {
                             p {{msg.start_server}}
@@ -173,8 +191,15 @@ pub(crate) fn Checks(language: Language) -> Element {
                 if (state.starting)() || service == Some(Service::Starting) {
                     p {role:"status",{tr("Starting the dedicated service…", "Avvio del servizio dedicato…")}}
                 }
-                if (state.failed)() {
-                    p {role:"alert",class:"notice",{tr("Start unconfirmed. Check the original server and prerequisites before trying again.","Avvio non confermato. Verifica il server originale e i prerequisiti prima di riprovare.")}}
+                if let Some(problem)=(state.failed)() {
+                    p {role:"alert",class:"notice",
+                        {match problem {
+                            StartFailure::Refused => tr("Start refused. Check the engine state and dedicated profile.","Avvio negato. Verifica lo stato del motore e il profilo dedicato."),
+                            StartFailure::Unavailable(DiscoveryError::Failed) => tr("Service unavailable. Check the dedicated profile and prerequisites below.","Servizio non disponibile. Verifica il profilo dedicato e i requisiti indicati sotto."),
+                            StartFailure::Unavailable(cause) => language.error(cause),
+                            StartFailure::Unconfirmed => tr("Start unconfirmed. Check the original server before trying again.","Avvio non confermato. Verifica il server originale prima di riprovare."),
+                        }}
+                    }
                 }
                 details { id:"setup-guide",
                     summary { {tr("Connect T3 Code", "Collega T3 Code")} }
@@ -196,5 +221,31 @@ pub(crate) fn Checks(language: Language) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_background::Error;
+
+    #[test]
+    fn explicit_refusal_is_distinct_from_a_missing_start_receipt() {
+        assert_eq!(
+            start_failure(Err(Error::Paused)),
+            Some(StartFailure::Refused)
+        );
+        assert_eq!(
+            start_failure(Ok(Reply::Service(Err(DiscoveryError::Denied)))),
+            Some(StartFailure::Refused)
+        );
+        assert_eq!(
+            start_failure(Ok(Reply::Service(Err(DiscoveryError::Missing)))),
+            Some(StartFailure::Unavailable(DiscoveryError::Missing))
+        );
+        assert_eq!(
+            start_failure(Err(Error::Uncertain)),
+            Some(StartFailure::Unconfirmed)
+        );
     }
 }

@@ -2,7 +2,7 @@
 //! with the manual launcher, including the live PID and startup-time check.
 use super::{ProbeChild, locate, spawn};
 use crate::discover;
-use axiom_engine::provider::{DiscoveryError, Readiness};
+use axiom_engine::provider::DiscoveryError;
 use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessGroup};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
@@ -25,8 +25,8 @@ impl WorkerService {
     pub async fn start(directory: &Path) -> Result<Self, DiscoveryError> {
         let path = locate().await?;
         let report = discover(&path).await?;
-        if report.version != "0.1.16" || report.server != Readiness::NotReady {
-            return Err(DiscoveryError::Failed);
+        if !crate::T3::can_start_service(&report) {
+            return Err(DiscoveryError::Denied);
         }
         let script = embedded_script();
         let path_dirs = std::env::var_os("PATH").ok_or(DiscoveryError::Missing)?;
@@ -120,15 +120,17 @@ mod tests {
         let userdata = home.join("userdata");
         fs::create_dir_all(&userdata).unwrap();
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(home.join("axiom-worker-policy"), "old receipt").unwrap();
+        let profile = root.path().join("profile");
+        fs::create_dir(&profile).unwrap();
+        let receipt = home.join("axiom-worker-policy");
+        let valid = "axiom-single-worker-v2\n1\nNo managed policy on this machine. Every setting belongs to the user. The running server (pid 22, started now) runs without a policy, as installed.\n";
         let t3 = root.path().join("fixture");
         fs::write(&t3, "#!/bin/sh\necho probe > marker\necho 't3 v0.1.15'\n").unwrap();
         fs::set_permissions(&t3, fs::Permissions::from_mode(0o700)).unwrap();
-        let check = |settings| {
-            fs::write(userdata.join("settings.json"), settings).unwrap();
+        let check = |directory: &Path| {
             let result = std::process::Command::new("/usr/bin/python3")
                 .args(["-I", "-c", &embedded_script()])
-                .current_dir(root.path())
+                .current_dir(directory)
                 .env_clear()
                 .env("PATH", root.path())
                 .env("HOME", root.path())
@@ -138,12 +140,23 @@ mod tests {
                 .unwrap();
             assert!(!result.status.success());
             assert!(result.stdout.is_empty());
-            root.path().join("marker").exists()
+            directory.join("marker").exists()
         };
-        assert!(!check("{}"));
-        assert!(check(include_str!(
-            "../../tests/fixtures/t3-worker-0.1.16.json"
-        )));
+        assert!(!check(&profile)); // Nonempty, unrelated directory.
+        fs::write(&receipt, "unrelated").unwrap();
+        assert!(!check(&profile));
+        assert_eq!(fs::read_to_string(&receipt).unwrap(), "unrelated");
+        fs::write(&receipt, valid).unwrap();
+        assert!(!check(root.path())); // Nested inside the Axiom data root.
+        let settings = userdata.join("settings.json");
+        fs::write(&settings, "{}").unwrap();
+        assert!(!check(&profile));
+        fs::write(
+            &settings,
+            include_str!("../../tests/fixtures/t3-worker-0.1.16.json"),
+        )
+        .unwrap();
+        assert!(check(&profile));
     }
 
     #[tokio::test]

@@ -319,3 +319,21 @@ mod linked {
         }
     }
 }
+
+#[tokio::test]
+async fn fresh_service_discovery_does_not_initialize_a_t3_profile() {
+    struct Fresh(Transcript);
+    impl Probe for Fresh {
+        async fn fresh_home(&self) -> bool {
+            true
+        }
+        async fn run(&self, args: &[&str]) -> Result<Reply, DiscoveryError> {
+            assert!(args.contains(&"--help") || args == ["--version"]);
+            self.0.run(args).await
+        }
+    }
+    let report = discover(&Fresh(Transcript::current())).await.unwrap();
+    assert!(T3::can_start_service(&report));
+    assert_eq!(report.provider, Readiness::Unverified);
+    assert_ne!(report.support(Operation::Status), Supported);
+}
