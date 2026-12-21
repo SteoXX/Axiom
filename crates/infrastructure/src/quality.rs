@@ -231,6 +231,38 @@ pub(super) async fn resolve(
 }
 
 impl SqliteJournal {
+    /// Read-only guidance for the pipeline. The scheduler rechecks every retry
+    /// inside its write transaction, including limits changed after this read.
+    pub async fn exhausted_retries(
+        &self,
+        schedule: &axiom_engine::scheduler::Schedule,
+    ) -> Result<BTreeSet<TaskId>, Error> {
+        use axiom_engine::scheduler::TaskState;
+
+        let mut stopped = BTreeSet::new();
+        let mut failed = schedule
+            .tasks
+            .iter()
+            .filter(|t| t.state == TaskState::Failed)
+            .peekable();
+        if failed.peek().is_none() {
+            return Ok(stopped);
+        }
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        let attempts = run_limits(&mut tx, schedule.run).await?.attempts;
+        for task in failed {
+            if task.retry_exhausted(attempts)
+                || prior_stop(&mut tx, schedule.run, Some(&task.id), &BTreeSet::new())
+                    .await?
+                    .is_some()
+            {
+                stopped.insert(task.id.clone());
+            }
+        }
+        tx.commit().await.map_err(storage)?;
+        Ok(stopped)
+    }
+
     pub async fn repair_budget(&self, run: RunId) -> Result<RepairBudget, Error> {
         budget(&mut *self.pool.acquire().await.map_err(storage)?, run).await
     }

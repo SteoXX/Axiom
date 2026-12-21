@@ -200,6 +200,15 @@ async fn optional_review_allows_composed_delivery_checks_without_a_reviewer() {
         .unwrap();
     let snapshot = view(&db, &g).await;
     assert!(snapshot.standalone_check(&failed.task.id));
+    use axiom_engine::settings::Limit::Attempts;
+    assert!(db.exhausted_retries(&snapshot).await.unwrap().is_empty());
+    scheduler::set(&db, g.input.project, Layer::Ceilings, &[(Attempts, 1)]).await;
+    assert_eq!(
+        db.exhausted_retries(&snapshot).await.unwrap(),
+        std::collections::BTreeSet::from([failed.task.id.clone()])
+    );
+    scheduler::set(&db, g.input.project, Layer::Ceilings, &[(Attempts, 2)]).await;
+    assert!(db.exhausted_retries(&snapshot).await.unwrap().is_empty());
     assert!(
         db.control(
             RequestId::new(),
@@ -249,6 +258,7 @@ async fn optional_review_allows_composed_delivery_checks_without_a_reviewer() {
             Consent {
                 request: RequestId::new(),
                 sequence: after.sequence,
+                limits: db.review_limits(run).await.unwrap(),
                 ..consent
             }
         )
