@@ -505,20 +505,16 @@ mod tests {
             resolve(None, Some(&path), None),
             Err(DiscoveryError::Missing)
         );
-        fs::write(
+        #[cfg(windows)]
+        fs::write(&cli, "@echo off\r\necho t3 v0.1.16\r\n").unwrap();
+        // Keep the Unicode launcher path but never open the executable for
+        // writing. A concurrent fork could inherit the writer until exec.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/version.sh"),
             &cli,
-            if cfg!(windows) {
-                "@echo off\r\necho t3 v0.1.16\r\n"
-            } else {
-                "#!/bin/sh\necho t3 v0.1.16\n"
-            },
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-        }
         assert_eq!(resolve(None, None, Some(home)).unwrap(), cli);
         assert_eq!(resolve(None, Some(&path), None).unwrap(), cli);
         assert_eq!(resolve(Some(cli.as_os_str()), None, None).unwrap(), cli);
@@ -530,9 +526,10 @@ mod tests {
             resolve(Some(bin.join("missing").as_os_str()), Some(&path), None),
             Err(DiscoveryError::InvalidPath)
         );
-        assert!(
-            matches!(cli.run(&["--version"]).await, Ok(Reply::Success(version)) if version.trim() == "t3 v0.1.16")
-        );
+        match cli.run(&["--version"]).await.expect("run version fixture") {
+            Reply::Success(version) => assert_eq!(version.trim(), "t3 v0.1.16"),
+            Reply::Failure(_) => panic!("version fixture returned a failure status"),
+        }
     }
 
     #[cfg(unix)]

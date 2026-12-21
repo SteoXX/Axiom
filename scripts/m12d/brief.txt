@@ -1,0 +1,7 @@
+Improve the Projects screen for people managing many projects. Search by project name, repository name and repository path, including any repository of a multi-repository project. Support case-insensitive matches, Unicode names and paths with spaces. An empty query should leave the status filter in effect.
+
+Allow filtering active (non-archived) projects, archived projects and projects with running work. Combine search and status filters. Provide a clear action to reset all filters, and a useful empty state when no results match.
+
+Preserve the current project selection and unsaved editor state, including when a filter hides the selected project. Searching, filtering and resetting must leave persistent data unchanged. Integrate with Axiom's existing design, support English and Italian, and keep the controls keyboard accessible at compact and large desktop widths.
+
+Keep registration, permissions, persistence semantics, agent execution and unrelated workflows unchanged. Add appropriate automated regression tests.

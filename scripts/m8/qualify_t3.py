@@ -172,15 +172,15 @@ def show(t3, args):
 
 
 def main(args, *, milestone="M8", launcher=__file__):
-    require(milestone in ("M8", "M10", "M11", "M12B"))
+    require(milestone in ("M8", "M10", "M11", "M12B", "M12D"))
     os.environ.pop("OPENAI_API_KEY", None)
     os.environ.pop("CODEX_API_KEY", None)
-    if milestone in ("M10", "M11", "M12B"):
+    if milestone in ("M10", "M11", "M12B", "M12D"):
         require(not os.environ.get("OPENAI_BASE_URL"))
         if args == ["catalog", "finding"]:
-            return supported(*WORK, recent=milestone == "M12B")
+            return supported(*WORK, recent=milestone in ("M12B", "M12D"))
     if len(args) == 2 and args[0] == "catalog":
-        return supported(*ROUTES[args[1]], recent=milestone == "M12B")
+        return supported(*ROUTES[args[1]], recent=milestone in ("M12B", "M12D"))
     path = Path(os.environ[f"AXIOM_{milestone}_LEDGER"])
     if args == ["init"]:
         ledger(path, milestone, init=True)
@@ -193,7 +193,7 @@ def main(args, *, milestone="M8", launcher=__file__):
             expected, effort = ROUTES[route(title)]
             require(re.fullmatch(UUID, project) and int(project.replace("-", ""), 16) != 0
                     and model == expected and option == f"reasoningEffort={effort}")
-            supported(model, effort, recent=milestone == "M12B")
+            supported(model, effort, recent=milestone in ("M12B", "M12D"))
             worker(t3)
             ledger(path, milestone, title=title)
         case ["thread", "show", thread, "--messages", "100", "--json"] | ["thread", "show", thread, "--json"]:
