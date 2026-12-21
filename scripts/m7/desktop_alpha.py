@@ -179,9 +179,22 @@ class Desktop:
         assert pixels is not None
         pixels.savev(str(self.images / f"{image}.png"), "png", [], [])
 
+    def cancel_keyboard_close(self):
+        close = self.button(r"^Close window$")
+        self.focus(close)
+        xdotool("keydown", "Return")
+        try:
+            # Even if focus returns to Close, leaving it must cancel the press.
+            self.focus(self.button(r"^Italiano$"))
+            self.focus(close)
+        finally:
+            xdotool("keyup", "Return")
+        self.focus(self.button(r"^Italiano$"))
+
     def close(self):
         self.activate(r"^(Close window|Chiudi finestra)$")
-        assert self.process.wait(timeout=10) == 0
+        status = self.process.wait(timeout=10)
+        assert status == 0, f"Desktop exited with status {status} on close"
         self.process = None
 
     def engine_pid(self):
@@ -237,7 +250,19 @@ def rectangle(node):
 
 
 def assert_fork(app, compact):
-    boxes = [rectangle(app.button(title)) for title in TASKS]
+    # AT-SPI reads one node at a time. The status strip can appear midway
+    # through a read and move the entire canvas. Check a consistent layout.
+    previous = None
+
+    def settled():
+        nonlocal previous
+        boxes = [rectangle(app.button(title)) for title in TASKS]
+        geometry = [(r.x, r.y, r.width, r.height) for r in boxes]
+        if geometry == previous:
+            return boxes
+        previous = geometry
+
+    boxes = wait_for("stable task positions", settled)
     assert all(rect.width > 0 and rect.height > 0 for rect in boxes), boxes
     root, left, right, join = boxes
     if compact:
@@ -400,6 +425,7 @@ def check_desktop(app):
     assert_inbox(app)
     app.activate(r"^Open task in Pipeline")
     app.pressed(TASKS[2])
+    app.cancel_keyboard_close()
     app.close()
     app.start((1440, 900))
     assert app.engine_pid() == recovered_engine
