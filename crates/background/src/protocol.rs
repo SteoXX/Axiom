@@ -130,7 +130,7 @@ impl Command {
                 W::Automate(_) => Input::Automate,
                 W::Revoke(_) => Input::Revoke,
                 W::PromoteRecovering(..) => Input::PromoteRecovering,
-                W::RecoverVerification { .. } => Input::RecoverVerification,
+                W::RecoverVerification(_) => Input::RecoverVerification,
                 W::Promote(group) if group.automatic => Input::Promote,
                 W::RepairReport(..) | W::Promote(_) => Input::PrepareRepair,
                 W::Decide(_, Some(_)) => Input::Answer,

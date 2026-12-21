@@ -4,8 +4,9 @@ use crate::Context;
 use axiom_engine::{
     feature::Error,
     history::Status,
-    ids::{OperationId, RequestId, RunId},
+    ids::{RequestId, RunId},
     scheduler::{Provider, Schedule, State},
+    verification::FailedVerification,
 };
 use axiom_infrastructure::{
     SqliteJournal,
@@ -369,13 +370,30 @@ pub(super) async fn start_recovering(
     Ok(run)
 }
 
+fn recovery_error(error: Error) -> DefectError {
+    match error {
+        Error::Storage => DefectError::Storage,
+        Error::Stale => DefectError::Stale,
+        Error::InvalidInput | Error::RepairTooLarge => DefectError::Invalid,
+        Error::Uncertain => DefectError::Uncertain,
+        Error::Provider(_) => DefectError::Unavailable,
+        _ => DefectError::Denied,
+    }
+}
+
+#[test]
+fn recovery_errors_cross_ipc_without_losing_their_cause() {
+    assert_eq!(recovery_error(Error::Storage), DefectError::Storage);
+    assert_eq!(recovery_error(Error::Stale), DefectError::Stale);
+    assert_eq!(recovery_error(Error::RepairTooLarge), DefectError::Invalid);
+}
+
 pub(super) async fn recover(
     ctx: &Context,
     command: RequestId,
-    run: RunId,
-    sequence: i64,
-    operation: OperationId,
+    failure: FailedVerification,
 ) -> Result<RunId, DefectError> {
+    let FailedVerification { run, sequence, .. } = failure;
     let permit = ctx.runs.claim(run).map_err(|_| DefectError::Stale)?;
     let mut owner = ctx.clone();
     owner.db = owner.db.with_feature_automation(run, command);
@@ -392,9 +410,9 @@ pub(super) async fn recover(
         .map_err(|_| DefectError::Unavailable)?;
     if !owner
         .db
-        .correct_verification(run, sequence, operation, true)
+        .correct_verification(failure, true)
         .await
-        .map_err(|_| DefectError::Stale)?
+        .map_err(recovery_error)?
     {
         return Err(DefectError::Denied);
     }
@@ -476,7 +494,14 @@ async fn recover_batches(
             .ok_or(Error::Stale)?;
         if !ctx
             .db
-            .correct_verification(run, s.sequence, op, false)
+            .correct_verification(
+                FailedVerification {
+                    run,
+                    sequence: s.sequence,
+                    operation: op,
+                },
+                false,
+            )
             .await?
         {
             return Ok(());

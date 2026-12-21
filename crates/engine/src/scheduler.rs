@@ -689,6 +689,22 @@ impl Schedule {
             })
     }
 
+    /// A retry of the terminal read-only verifier cannot replace a writer
+    /// or invalidate a descendant. The journal must also prove transience.
+    pub fn terminal_recheck(&self, id: &TaskId) -> bool {
+        self.standalone_check(id)
+            || (self.tasks.last().is_some_and(|t| &t.id == id)
+                && self.tasks.iter().any(|t| t.state == TaskState::Superseded)
+                && self.derived.contains_key(id)
+                && self
+                    .approved_scopes
+                    .as_ref()
+                    .and_then(|a| a.get(id))
+                    .is_some_and(|scopes| {
+                        !scopes.is_empty() && scopes.iter().all(|scope| scope.write.is_empty())
+                    }))
+    }
+
     /// Reconcile a settled product cancellation without spending or refunding
     /// attempts. Only a separate retry can run an interrupted writer again.
     pub fn hold_cancelled_product(&mut self) -> Result<(), Error> {
@@ -732,7 +748,7 @@ impl Schedule {
             }
             // The complete predecessor set is frozen when review appends
             // work. Replacing any operation would invalidate that reservation.
-            Control::Retry(ref id) if !self.derived.is_empty() && !self.standalone_check(id) => {
+            Control::Retry(ref id) if !self.derived.is_empty() && !self.terminal_recheck(id) => {
                 return Err(Error::Limit);
             }
             Control::Retry(id) => {

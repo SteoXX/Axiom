@@ -109,7 +109,7 @@ mod tests {
         let id = RequestId::new();
         assert_eq!(db.claim_request(id).await, Ok(true));
         db.pause_engine(0, true).await.unwrap();
-        sqlx::raw_sql("PRAGMA user_version=27;")
+        sqlx::raw_sql("DROP TABLE verification_grants; PRAGMA user_version=27;")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -133,6 +133,11 @@ mod tests {
         .unwrap();
         for path in [&profile, &restored] {
             let reopened = SqliteJournal::open(path).await.unwrap();
+            let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM verification_grants")
+                .fetch_one(&reopened.pool)
+                .await
+                .unwrap();
+            assert_eq!(grants, 0);
             assert_eq!(reopened.catalog().await.unwrap(), catalog);
             assert_eq!(reopened.profiles(project).await.unwrap(), agents);
             assert_eq!(reopened.engine_control().await, Ok((1, true)));

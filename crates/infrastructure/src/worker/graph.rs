@@ -140,6 +140,46 @@ async fn transition(
     Ok(())
 }
 
+/// A failed verifier is historical, not a successful dependency. Recheck
+/// its saved copy after queueing and before any corrective provider effect.
+async fn check_replacement(
+    db: &SqliteJournal,
+    launch: &Launch,
+    record: &Record,
+) -> Result<(), Error> {
+    let g = &launch.generation;
+    let Some(plan) = g.plan().filter(|p| p.repair.is_some()) else {
+        return Ok(());
+    };
+    if execution::writer(&launch.task).is_none() || plan.tasks[0].id == launch.task.id {
+        return Ok(());
+    }
+    let mut tx = db.pool.begin().await.map_err(|_| Error::Storage)?;
+    let (schedule, _) = crate::scheduler::load(&mut tx, g.input.run)
+        .await
+        .map_err(super::journal_error)?
+        .ok_or(Error::Stale)?;
+    tx.commit().await.map_err(|_| Error::Storage)?;
+    let prior = schedule
+        .tasks
+        .windows(2)
+        .find(|pair| pair[1].id == launch.task.id)
+        .ok_or(Error::Stale)?;
+    if prior[0].state == axiom_engine::scheduler::TaskState::Superseded {
+        let failed = db
+            .integration(prior[0].operation.ok_or(Error::Stale)?)
+            .await?
+            .ok_or(Error::Stale)?;
+        if failed.phase != Phase::Failed
+            || failed.inputs != record.inputs
+            || !current(db, g, &failed).await?
+        {
+            return Err(Error::InvalidCandidate);
+        }
+    }
+    Ok(())
+}
+
 async fn prepare(
     db: &SqliteJournal,
     launch: &Launch,
@@ -147,6 +187,7 @@ async fn prepare(
     root: &Path,
     pins: &Pins,
 ) -> Result<(), Failure> {
+    check_replacement(db, launch, record).await?;
     let items = contributions(db, &launch.generation, record, pins).await?;
     let vector = parallel::compose(pins, &items).await?;
     let writer = execution::writer(&launch.task).is_some();

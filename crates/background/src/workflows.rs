@@ -85,11 +85,7 @@ pub enum Command {
     RepairReport(ProjectId, OperationId, String),
     Promote(defects::Promotion),
     PromoteRecovering(defects::Promotion, Box<EffectiveSettings>),
-    RecoverVerification {
-        run: RunId,
-        sequence: i64,
-        operation: OperationId,
-    },
+    RecoverVerification(axiom_engine::verification::FailedVerification),
     Plan(Box<NewPlan>),
     Automate(Box<NewPlan>),
     Revoke(RunId),
@@ -206,7 +202,7 @@ impl Command {
                 | Self::RepairReport(..)
                 | Self::Promote(_)
                 | Self::PromoteRecovering(..)
-                | Self::RecoverVerification { .. }
+                | Self::RecoverVerification(_)
                 | Self::Plan(_)
                 | Self::Automate(_)
                 | Self::Revise(_, Revision::Resume)
@@ -299,11 +295,9 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
         Command::PromoteRecovering(selection, consent) => {
             Reply::RepairReport(promote(ctx, request, selection, Some(&consent)).await)
         }
-        Command::RecoverVerification {
-            run,
-            sequence,
-            operation,
-        } => Reply::RepairReport(review::recover(ctx, request, run, sequence, operation).await),
+        Command::RecoverVerification(failure) => {
+            Reply::RepairReport(review::recover(ctx, request, failure).await)
+        }
         Command::Revoke(run) => Reply::Effect(db.revoke_automation(run).await),
         Command::Automate(input) => {
             let run = input.request.run;

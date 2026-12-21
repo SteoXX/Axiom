@@ -6,6 +6,13 @@ use crate::{
     journeys,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FailedVerification {
+    pub run: crate::ids::RunId,
+    pub sequence: i64,
+    pub operation: crate::ids::OperationId,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
     Environment,
@@ -52,6 +59,25 @@ pub fn classify(
     if !complete_output(output) {
         return Failed(Inconclusive);
     }
+    // A check can explicitly signal an environmental or temporary problem
+    // using the conventional sysexits statuses. Unknown failures stay closed.
+    if matches!(exit, 69 | 71 | 73 | 77 | 78 | 126 | 127)
+        || [
+            "No space left on device",
+            "Permission denied",
+            "command not found",
+            "No such file or directory",
+            "failed to download",
+            "could not resolve host",
+        ]
+        .iter()
+        .any(|s| output.contains(s))
+    {
+        return Failed(Environment);
+    }
+    if exit == 75 {
+        return Failed(Transient);
+    }
     let defect = if previously_passed {
         Regression
     } else {
@@ -84,25 +110,6 @@ pub fn classify(
         && output.lines().any(|s| s == line)
     {
         return Failed(defect);
-    }
-    // A check can explicitly signal an environmental or temporary problem
-    // using the conventional sysexits statuses. Unknown failures stay closed.
-    if exit == 75 {
-        return Failed(Transient);
-    }
-    if matches!(exit, 69 | 71 | 73 | 77 | 78 | 126 | 127)
-        || [
-            "No space left on device",
-            "Permission denied",
-            "command not found",
-            "No such file or directory",
-            "failed to download",
-            "could not resolve host",
-        ]
-        .iter()
-        .any(|s| output.contains(s))
-    {
-        return Failed(Environment);
     }
     if exit != 0
         && output.lines().any(|line| {
@@ -163,6 +170,14 @@ mod tests {
         let wanted = Assertion::Output("ok".into());
         assert_eq!(classify(&e, Some(&wanted), None, false), Failed(Functional));
         assert_eq!(classify(&e, Some(&wanted), None, true), Failed(Regression));
+        for code in [0, 1, 75] {
+            e.exit = Some(code);
+            e.output = "Permission denied".into();
+            assert_eq!(
+                classify(&e, Some(&wanted), None, false),
+                Failed(Environment)
+            );
+        }
         e.checkout_changed = true;
         assert_eq!(classify(&e, None, None, false), Failed(Uncertain));
         e.checkout_changed = false;

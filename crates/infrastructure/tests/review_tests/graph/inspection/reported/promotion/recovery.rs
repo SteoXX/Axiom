@@ -154,7 +154,7 @@ impl Trial {
 
     async fn correct(&self, r: &Recovery) -> Result<bool, feature::Error> {
         self.owner
-            .correct_verification(r.run, r.sequence, r.operation.unwrap(), false)
+            .correct_verification(r.receipt().unwrap(), false)
             .await
     }
 }
@@ -254,7 +254,7 @@ async fn one_shot_needs_one_contextual_grant_and_revocation_fences_the_queue() {
         t.db.clone()
             .with_input(cmd, Input::RecoverVerification, false)
             .with_feature_automation(s.run, cmd);
-    let submit = || owner.correct_verification(s.run, s.sequence, s.operation.unwrap(), true);
+    let submit = || owner.correct_verification(s.receipt().unwrap(), true);
     assert_eq!(submit().await, Ok(true));
     assert!(submit().await.is_err());
     let inputs = t.db.analytics(s.project).await.unwrap().runs[0]
@@ -344,7 +344,7 @@ async fn stale_revision_and_expired_owner_never_start_a_writer() {
     let owner = t.db.clone().with_feature_automation(s.run, cmd);
     assert!(
         owner
-            .correct_verification(s.run, s.sequence, s.operation.unwrap(), true)
+            .correct_verification(s.receipt().unwrap(), true)
             .await
             .is_err()
     );
@@ -494,4 +494,195 @@ async fn lost_integrated_receipt_after_a_correction_is_never_replayed() {
     assert!(!after.can_authorize && !after.can_retry);
     assert_eq!(verifier.starts.get(), 0);
     assert!(db.reserve(&provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn schema_27_one_shot_is_readable_without_new_authority() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), false, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    t.db.close().await;
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql("DROP TABLE verification_grants;
+    UPDATE planning SET state=json_remove(state,'$.workspace.plan.repair_criteria_version','$.workspace.plan.repair_criteria');
+    UPDATE integration_steps SET state=json_remove(state,'$.suite.verdicts');
+    UPDATE worker_steps SET state=json_remove(state,'$.implementation.request.repair_defects');
+    PRAGMA user_version=27;").execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert!(db.automation(v.run).await.unwrap().is_none());
+    let after = db.verification(v.run).await.unwrap().unwrap();
+    assert_eq!(after.sha, v.sha);
+    assert!(after.can_authorize && !after.can_retry);
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(db.repair_budget(v.run).await.unwrap().cycles, 0);
+}
+
+#[tokio::test]
+async fn revoking_after_the_writer_fences_the_unstarted_verifier() {
+    use axiom_engine::scheduler::Control;
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert_eq!(t.correct(&v).await, Ok(true));
+    let writer = t.db.reserve(&provider()).await.unwrap().unwrap();
+    let mut threads = Threads::new(Some(FILE), None);
+    threads.value = COMPLETE;
+    assert_eq!(
+        drive(&t.db, &writer, &threads, Step::Start(&t.root)).await,
+        Ok(Observation::Running)
+    );
+    finish(&t.db, &writer, &threads).await;
+    t.db.revoke_automation(v.run).await.unwrap();
+    let paused = t.db.schedule(v.run, &provider()).await.unwrap().unwrap();
+    assert!(
+        t.db.control(RequestId::new(), &paused, Control::Resume)
+            .await
+            .is_err()
+    );
+    assert!(t.db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 1);
+}
+
+#[tokio::test]
+async fn explicit_transient_recheck_after_correction_never_restarts_a_writer() {
+    use axiom_engine::scheduler::Control;
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert_eq!(t.correct(&v).await, Ok(true));
+    let edited = COMPLETE.replace(
+        "    return",
+        "    if total == 49: raise SystemExit(75)\n    return",
+    );
+    let (_, v) = t.revision(&edited, Some(Failure::Transient)).await;
+    t.owner.finish_automation().await.unwrap();
+    assert!(t.db.verification(v.run).await.unwrap().unwrap().can_retry);
+    let s = t.db.schedule(v.run, &provider()).await.unwrap().unwrap();
+    t.db.control(RequestId::new(), &s, Control::Retry(v.task.unwrap()))
+        .await
+        .unwrap();
+    let check = t.db.reserve(&provider()).await.unwrap().unwrap();
+    assert!(axiom_engine::execution::writer(&check.task).is_none());
+    let verifier = Threads::new(None, None);
+    assert_eq!(
+        drive(&t.db, &check, &verifier, Step::Start(&t.root)).await,
+        Ok(Observation::Failed)
+    );
+    let after = t.db.verification(v.run).await.unwrap().unwrap();
+    assert_eq!(
+        (after.can_retry, after.attempts, after.cycles),
+        (false, 2, 1)
+    );
+    assert_eq!(verifier.starts.get(), 0);
+    assert!(t.db.reserve(&provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn changed_failed_copy_after_reservation_prevents_corrective_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert_eq!(t.correct(&v).await, Ok(true));
+    let suite =
+        t.db.integration(v.operation.unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .suite
+            .unwrap();
+    fs::write(
+        suite
+            .copies
+            .values()
+            .next()
+            .unwrap()
+            .check_path()
+            .join(FILE),
+        COMPLETE,
+    )
+    .unwrap();
+    let writer = t.db.reserve(&provider()).await.unwrap().unwrap();
+    let threads = Threads::new(None, None);
+    assert!(
+        drive(&t.db, &writer, &threads, Step::Start(&t.root))
+            .await
+            .is_err()
+    );
+    assert_eq!(threads.starts.get(), 0);
+    assert!(t.db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 1);
+}
+
+#[tokio::test]
+async fn contextual_write_failure_rolls_back_grant_charge_and_extension() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), false, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER lose_extension BEFORE INSERT ON schedule_extensions
+        BEGIN SELECT RAISE(FAIL,'extension write failure'); END",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let owner =
+        t.db.clone()
+            .with_feature_automation(v.run, RequestId::new());
+    let mut failure = v.receipt().unwrap();
+    failure.sequence -= 1;
+    assert_eq!(
+        owner.correct_verification(failure, true).await,
+        Err(feature::Error::Stale)
+    );
+    assert_eq!(
+        owner.correct_verification(v.receipt().unwrap(), true).await,
+        Err(feature::Error::Storage)
+    );
+    assert!(t.db.automation(v.run).await.unwrap().is_none());
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 0);
+    assert_eq!(t.db.verification(v.run).await.unwrap().unwrap(), v);
+    assert!(t.db.reserve(&provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn cancellation_invalidates_the_displayed_contextual_decision() {
+    use axiom_engine::scheduler::Control;
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), false, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    let s = t.db.schedule(v.run, &provider()).await.unwrap().unwrap();
+    t.db.control(RequestId::new(), &s, Control::Cancel)
+        .await
+        .unwrap();
+    let owner =
+        t.db.clone()
+            .with_feature_automation(v.run, RequestId::new());
+    assert_eq!(
+        owner.correct_verification(v.receipt().unwrap(), true).await,
+        Err(feature::Error::Stale)
+    );
+    assert_eq!(
+        t.db.verification(v.run).await.unwrap().unwrap().blocked,
+        Some(Block::Cancelled)
+    );
+    assert!(
+        t.db.verification_inbox(Some(v.project))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 0);
+    assert!(t.db.reserve(&provider()).await.unwrap().is_none());
 }

@@ -6,7 +6,7 @@ use crate::{
     integration::{Phase, Record},
     planning, quality, repair, scheduler, worker,
 };
-pub use axiom_engine::verification::{Failure, ResultKind};
+pub use axiom_engine::verification::{FailedVerification, Failure, ResultKind};
 use axiom_engine::{
     clarification::ProjectId,
     execution,
@@ -86,10 +86,23 @@ fn storage<T>(_: T) -> Error {
     Error::Storage
 }
 
-pub(super) fn queued_writer(s: &Schedule, g: &Generation) -> bool {
+impl Recovery {
+    pub fn receipt(&self) -> Option<FailedVerification> {
+        Some(FailedVerification {
+            run: self.run,
+            sequence: self.sequence,
+            operation: self.operation?,
+        })
+    }
+}
+
+// Explicit transient rechecks have already spent their first attempt.
+// They do not inherit an expired grant or start another worker.
+pub(super) fn needs_grant(s: &Schedule, g: &Generation) -> bool {
     g.plan().is_some_and(|p| {
         s.tasks.iter().zip(&p.tasks).any(|(t, plan)| {
-            matches!(t.state, TaskState::Queued(_)) && execution::writer(plan).is_some()
+            matches!(t.state, TaskState::Queued(_))
+                && (t.attempts == 0 || execution::writer(plan).is_some())
         })
     })
 }
@@ -324,7 +337,7 @@ impl SqliteJournal {
             }
             view.checks = diagnosis.checks;
         }
-        let expired = queued_writer(&s, &g) && fenced(&mut tx, run).await?;
+        let expired = needs_grant(&s, &g) && fenced(&mut tx, run).await?;
         if s.state != State::Running || expired {
             view.stage = Stage::Intervention;
             view.can_authorize = false;
@@ -371,11 +384,14 @@ impl SqliteJournal {
     /// the reservation lock. The caller cannot supply a diagnosis or scope.
     pub async fn correct_verification(
         &self,
-        run: RunId,
-        sequence: i64,
-        operation: OperationId,
+        failure: FailedVerification,
         contextual: bool,
     ) -> Result<bool, Error> {
+        let FailedVerification {
+            run,
+            sequence,
+            operation,
+        } = failure;
         let grant = self.automation.as_ref().ok_or(Error::Stale)?;
         let mut tx = self.pool.begin().await.map_err(storage)?;
         let (s, g) = scheduler::load(&mut tx, run)

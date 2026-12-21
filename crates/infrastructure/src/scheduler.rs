@@ -326,7 +326,7 @@ async fn project_queue(
         let (schedule, g) = load(db, run).await?.ok_or(Error::Storage)?;
         let mut a = admission(db, &g, provider, &held).await?;
         if g.plan().is_some_and(|p| p.repair.is_some())
-            && crate::verification::queued_writer(&schedule, &g)
+            && crate::verification::needs_grant(&schedule, &g)
             && crate::verification::fenced(db, run)
                 .await
                 .map_err(storage)?
@@ -894,7 +894,7 @@ impl SqliteJournal {
                 .map_err(storage)?
         {
             let (_, g) = load(&mut tx, schedule.run).await?.ok_or(Error::Stale)?;
-            if crate::verification::queued_writer(&schedule, &g) {
+            if crate::verification::needs_grant(&schedule, &g) {
                 return Err(Error::Unapproved);
             }
         }
