@@ -279,3 +279,64 @@ async fn distinguish_a_single_operator_grant_from_its_writes_and_marked_test_com
     assert_eq!(mixed.totals().operator_actions, None);
     assert_eq!(mixed.totals().test_actions, None);
 }
+
+#[tokio::test]
+async fn upgrade_early_v26_preserves_inputs_without_inventing_retry_coverage() {
+    use axiom_engine::analytics::Input;
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let g = scheduler::graph(&p, &project, &request, &["src"]).await;
+    p.journal.close().await;
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE run_inputs")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0026_interactions.sql"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO run_inputs(command_id,run_id,origin,action) VALUES (?,?,'Operator','Plan')",
+    )
+    .bind(RequestId::new().to_string())
+    .bind(g.input.run.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let old = db.analytics(project.id).await.unwrap();
+    assert_eq!(old.runs[0].inputs, None);
+    db.clone()
+        .with_input(RequestId::new(), Input::Execute, false)
+        .enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let mut audit = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(dir.path().join("clarifications.sqlite3"))
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let markers: Vec<Option<bool>> =
+        sqlx::query_scalar("SELECT review_retry FROM run_inputs ORDER BY rowid")
+            .fetch_all(&mut audit)
+            .await
+            .unwrap();
+    assert_eq!(markers, [None, Some(false)]);
+    audit.close().await.unwrap();
+    assert_eq!(
+        db.analytics(project.id)
+            .await
+            .unwrap()
+            .totals()
+            .operator_actions,
+        None
+    );
+}

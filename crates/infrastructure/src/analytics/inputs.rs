@@ -87,7 +87,7 @@ pub(super) async fn read(
     db: &mut SqliteConnection,
     project: ProjectId,
 ) -> Result<std::collections::BTreeMap<String, Inputs>, Error> {
-    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
+    let rows: Vec<(String, String, String, Option<bool>)> = sqlx::query_as(
         "SELECT i.run_id,json_quote(i.origin),json_quote(i.action),i.review_retry
          FROM requests q JOIN runs r USING(request_id) JOIN run_inputs i USING(run_id)
          WHERE q.project_id=? ORDER BY i.rowid",
@@ -101,13 +101,13 @@ pub(super) async fn read(
         let action: Input = serde_json::from_str(&action).map_err(storage)?;
         let origin = serde_json::from_str(&origin).map_err(storage)?;
         // A post-upgrade action on an earlier run is not complete coverage.
-        if action.begins_run() {
+        if action.begins_run() && review_retry.is_some() {
             counts.entry(run.clone()).or_default();
         }
         if let Some(inputs) = counts.get_mut(&run) {
             inputs.record(origin, action);
             // The same explicit review action both consents and retries.
-            if review_retry && origin == Origin::Operator {
+            if review_retry == Some(true) && origin == Origin::Operator {
                 inputs.manual_retry_requests += 1;
                 inputs.interventions += 1;
             }

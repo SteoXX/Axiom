@@ -1484,7 +1484,7 @@ async fn v10_upgrade_keeps_the_existing_grant_and_fences_old_capacity_readers() 
         .fetch_one(&mut after)
         .await
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
 }
 
 #[tokio::test]

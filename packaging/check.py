@@ -182,7 +182,7 @@ def main():
         require(receipts < reopened, "Previous receipts lost or new shutdown absent")
         snapshots = list((profile / "backups").glob("v23-*/clarifications.sqlite3"))
         require(len(snapshots) == 1, "Missing or duplicate M11 snapshot")
-        for path, version in [(snapshots[0], 23), (profile / "clarifications.sqlite3", 26)]:
+        for path, version in [(snapshots[0], 23), (profile / "clarifications.sqlite3", 27)]:
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
                 require(connection.execute("PRAGMA quick_check").fetchone() == ("ok",), "Integrity error")
                 require(connection.execute("PRAGMA user_version").fetchone() == (version,), "Schema drift")

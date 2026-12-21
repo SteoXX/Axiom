@@ -115,7 +115,7 @@ pub struct SqliteJournal {
     input: Option<analytics::Receipt>,
 }
 
-const SCHEMA_VERSION: i64 = 26;
+const SCHEMA_VERSION: i64 = 27;
 
 impl SqliteJournal {
     /// The profile lock holder and all its journal clones share this identity.
@@ -349,6 +349,23 @@ impl SqliteJournal {
         }
         if version < 26 {
             sqlx::raw_sql(include_str!("../migrations/0026_interactions.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 27 {
+            // The second internal v26 build already recorded explicit retries.
+            let recorded: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('run_inputs') WHERE name='review_retry')",
+            )
+            .fetch_one(&mut *tx).await.map_err(|_| Error::Storage)?;
+            if !recorded {
+                sqlx::raw_sql(include_str!("../migrations/0027_review_retries.sql"))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| Error::Storage)?;
+            }
+            sqlx::query("PRAGMA user_version = 27")
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
