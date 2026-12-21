@@ -33,15 +33,9 @@ fn authorizable_operation(view: &Recovery) -> Option<OperationId> {
 }
 
 fn submission_locked(outcome: Option<Result<(), Error>>) -> bool {
-    // These are definitive rejections before reservation. Only a new click
-    // on a still eligible receipt may try again. Never replay a lost reply.
-    use axiom_engine::clarification::Error as Provider;
-    !matches!(
-        outcome,
-        None | Some(Err(
-            Error::Busy | Error::Provider(Provider::Unavailable | Provider::Timeout)
-        ))
-    )
+    // A provider rejection invalidates the displayed eligibility. A busy
+    // owner has made no reservation and can be asked again when free.
+    !matches!(outcome, None | Some(Err(Error::Busy)))
 }
 
 #[component]
@@ -49,7 +43,7 @@ pub(crate) fn Panel(
     language: Language,
     view: Recovery,
     disabled: bool,
-    mut discovery: crate::discovery::Report,
+    discovery: crate::discovery::Report,
     #[props(default)] open_run: Option<EventHandler<RunTarget>>,
 ) -> Element {
     let labels = language.verification();
@@ -64,8 +58,18 @@ pub(crate) fn Panel(
     let online = crate::workspace::ready(discovery);
     let ready = crate::setup::worker_ready();
     let checking = discovery.read().is_none();
+    let qualified = online && ready && !checking;
+    let mut rechecking = use_signal(|| false);
+    use_effect(use_reactive((&qualified,), move |(qualified,)| {
+        if qualified && *rechecking.peek() {
+            rechecking.set(false);
+            if matches!(*outcome.peek(), Some(Err(Error::Provider(_)))) {
+                outcome.set(None);
+            }
+        }
+    }));
     let unavailable = disabled || checking || paused || pending();
-    let disabled = unavailable || !online || !ready || submission_locked(outcome());
+    let disabled = unavailable || !qualified || submission_locked(outcome());
     let run = view.run;
     let case = language.verification_stage(view.stage);
     let operation = authorizable_operation(&view);
@@ -148,11 +152,8 @@ pub(crate) fn Panel(
                             if *pending.peek() || unavailable {return;}
                             // Refresh both server and pool diagnostics. Never submit the
                             // failed operation or clear an uncertain outcome on discovery.
-                            discovery.clear();
-                            discovery.restart();
-                            if matches!(*outcome.peek(),Some(Err(Error::Provider(_)))) {
-                                outcome.set(None);
-                            }
+                            rechecking.set(true);
+                            crate::discovery::refresh(discovery);
                         }, "{labels.recheck}"}
                     }
                     if operation.is_some() && let Some(failure)=receipt {
@@ -185,11 +186,14 @@ pub(crate) fn Panel(
 
 #[test]
 fn contextual_consent_requires_an_eligible_retained_candidate() {
-    assert!(!submission_locked(Some(Err(Error::Provider(
+    assert!(submission_locked(Some(Err(Error::Provider(
         axiom_engine::clarification::Error::Unavailable
     )))));
     assert!(submission_locked(Some(Err(Error::Provider(
         axiom_engine::clarification::Error::ProjectAmbiguous
+    )))));
+    assert!(submission_locked(Some(Err(Error::Provider(
+        axiom_engine::clarification::Error::Timeout
     )))));
     assert!(!submission_locked(Some(Err(Error::Busy))));
     assert!(submission_locked(Some(Err(Error::Uncertain))));
