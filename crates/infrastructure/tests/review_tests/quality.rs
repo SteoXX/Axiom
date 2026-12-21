@@ -30,6 +30,8 @@ async fn live_zero_cap_and_scheduler_failure_create_one_durable_stop() {
         .await
         .unwrap();
     let failed = view(db, &g).await;
+    let stopped = std::collections::BTreeSet::from([first.task.id.clone()]);
+    assert_eq!(db.exhausted_retries(&failed).await.unwrap(), stopped);
     let retry = Control::Retry(first.task.id);
     assert_eq!(
         db.control(RequestId::new(), &failed, retry.clone()).await,
@@ -59,7 +61,38 @@ async fn live_zero_cap_and_scheduler_failure_create_one_durable_stop() {
         .await
         .unwrap();
     assert!(db.budget_inbox(None).await.unwrap().is_empty());
+    assert_eq!(db.exhausted_retries(&failed).await.unwrap(), stopped);
     assert!(db.reserve(&provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn retry_preview_tracks_live_caps_without_recording_a_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let g = graph(&p, &a, &request, &["worker"]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let first = db.reserve(&provider()).await.unwrap().unwrap();
+    db.observe(first.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    let failed = view(db, &g).await;
+    assert!(db.exhausted_retries(&failed).await.unwrap().is_empty());
+    set(db, a.id, Layer::Ceilings, &[(Attempts, 1)]).await;
+    assert!(
+        db.exhausted_retries(&failed)
+            .await
+            .unwrap()
+            .contains(&first.task.id)
+    );
+    assert!(db.budget_inbox(None).await.unwrap().is_empty());
+    set(db, a.id, Layer::Ceilings, &[(Attempts, 2)]).await;
+    assert!(db.exhausted_retries(&failed).await.unwrap().is_empty());
+    db.control(RequestId::new(), &failed, Control::Retry(first.task.id))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

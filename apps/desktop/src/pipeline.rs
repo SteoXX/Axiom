@@ -89,6 +89,7 @@ pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Sign
 pub(crate) struct Snapshot {
     pub schedule: Option<Schedule>,
     pub automated: bool,
+    exhausted_retries: BTreeSet<TaskId>,
     pub(crate) review: Option<review::View>,
     pub(crate) eligibility: Eligibility,
     pub operation: Option<axiom_engine::scheduler::OperationId>,
@@ -247,12 +248,17 @@ pub(crate) fn use_snapshot(
                 Some(_) => Some(review::View::load(&db, run).await.map_err(worker_error)?),
                 None => None,
             };
+            let exhausted_retries = match &schedule {
+                Some(s) => db.exhausted_retries(s).await.map_err(|_| Error::Storage)?,
+                None => BTreeSet::new(),
+            };
             let automated = db
                 .automation(run)
                 .await
                 .map_err(worker_error)?
                 .is_some_and(|stage| stage.active());
             Ok(Snapshot {
+                exhausted_retries,
                 automated,
                 review,
                 integration,
@@ -484,13 +490,21 @@ pub(crate) fn ScheduleControls(
                         button {id:"cancel-schedule",onclick:move |_|send.call(Command::Control(cancel.clone(),Control::Cancel)), {l.cancel} }
                     }
                     if s.state!=State::Cancelled && s.derived.is_empty() && snapshot.review.as_ref().is_some_and(|v| v.current.is_none()) && let Some(id)=failed {
-                        button {id:"retry-schedule",disabled:disabled||!online,onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))), {l.retry} }
+                        if snapshot.exhausted_retries.contains(&id) {
+                            span { role:"status", {language.schedule_error(Error::Limit)} }
+                        } else {
+                            button {id:"retry-schedule",disabled:disabled||!online,onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))), {l.retry} }
+                        }
                     }
                     for (id,owner) in checks {
                         {{
                             let retry_check=s.clone();
                             rsx!{
-                                button {key:"{id}",disabled,onclick:move |_|send.call(Command::Control(retry_check.clone(),Control::Retry(id.clone()))), "{l.retry} · {owner}" }
+                                if snapshot.exhausted_retries.contains(&id) {
+                                    span { key:"{id}", role:"status", "{owner} · ", {language.schedule_error(Error::Limit)} }
+                                } else {
+                                    button {key:"{id}",disabled,onclick:move |_|send.call(Command::Control(retry_check.clone(),Control::Retry(id.clone()))), "{l.retry} · {owner}" }
+                                }
                             }
                         }}
                     }
