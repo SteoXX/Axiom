@@ -82,7 +82,7 @@ async fn contributions(
     Ok(all)
 }
 
-pub(super) async fn current(
+pub(crate) async fn current(
     db: &SqliteJournal,
     g: &Generation,
     record: &Record,
@@ -140,6 +140,46 @@ async fn transition(
     Ok(())
 }
 
+/// A failed verifier is historical, not a successful dependency. Recheck
+/// its saved copy after queueing and before any corrective provider effect.
+pub(super) async fn check_replacement(
+    db: &SqliteJournal,
+    launch: &Launch,
+    record: &Record,
+) -> Result<(), Error> {
+    let g = &launch.generation;
+    let Some(plan) = g.plan().filter(|p| p.repair.is_some()) else {
+        return Ok(());
+    };
+    if execution::writer(&launch.task).is_none() || plan.tasks[0].id == launch.task.id {
+        return Ok(());
+    }
+    let mut tx = db.pool.begin().await.map_err(|_| Error::Storage)?;
+    let (schedule, _) = crate::scheduler::load(&mut tx, g.input.run)
+        .await
+        .map_err(super::journal_error)?
+        .ok_or(Error::Stale)?;
+    tx.commit().await.map_err(|_| Error::Storage)?;
+    let prior = schedule
+        .tasks
+        .windows(2)
+        .find(|pair| pair[1].id == launch.task.id)
+        .ok_or(Error::Stale)?;
+    if prior[0].state == axiom_engine::scheduler::TaskState::Superseded {
+        let failed = db
+            .integration(prior[0].operation.ok_or(Error::Stale)?)
+            .await?
+            .ok_or(Error::Stale)?;
+        if failed.phase != Phase::Failed
+            || failed.inputs != record.inputs
+            || !current(db, g, &failed).await?
+        {
+            return Err(Error::InvalidCandidate);
+        }
+    }
+    Ok(())
+}
+
 async fn prepare(
     db: &SqliteJournal,
     launch: &Launch,
@@ -147,6 +187,7 @@ async fn prepare(
     root: &Path,
     pins: &Pins,
 ) -> Result<(), Failure> {
+    check_replacement(db, launch, record).await?;
     let items = contributions(db, &launch.generation, record, pins).await?;
     let vector = parallel::compose(pins, &items).await?;
     let writer = execution::writer(&launch.task).is_some();
@@ -178,25 +219,25 @@ async fn prepare(
             return Ok(());
         }
         let done = suite.evidence.len() == suite.commands.len();
-        // A generated assertion is evaluated on the integrated candidate.
-        // Preserve the real exit and output even on a semantic failure.
-        let assertion = suite
-            .evidence
-            .len()
-            .checked_sub(1)
-            .and_then(|i| suite.commands.get(i))
-            .and_then(|check| launch.generation.plan()?.assertions.get(&check.command));
-        let phase = if result.is_err()
-            || suite.evidence.last().is_none_or(|e| {
-                e.exit != Some(0)
-                    || e.checkout_changed
-                    || assertion.is_some_and(|a| !a.accepts(&e.output))
-            }) {
+        let plan = launch.generation.plan().ok_or(Error::Stale)?;
+        let fixed = plan.repair.is_some();
+        if fixed && suite.evidence.len() > suite.verdicts.len() {
+            suite
+                .verdicts
+                .push(suite.accepted(suite.verdicts.len(), plan));
+        }
+        // An assertion failure must not hide a second regression.
+        let safe = suite.evidence.last().is_some_and(|e| {
+            e.exit.is_some() && !e.checkout_changed && (fixed || e.exit == Some(0))
+        });
+        let phase = if result.is_err() || !safe {
             Phase::Failed
-        } else if done && suite.passed() {
+        } else if !done {
+            Phase::Preparing
+        } else if suite.passed() {
             Phase::Passed
         } else {
-            Phase::Preparing
+            Phase::Failed
         };
         let saved = transition(db, launch, record, phase, Some(suite.clone())).await;
         if saved == Err(Error::Stale) {

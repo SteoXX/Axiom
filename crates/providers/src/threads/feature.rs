@@ -463,6 +463,11 @@ impl WorkerCli {
         self.check_grant(&self.qualified().await?)
     }
 
+    /// Preserve the provider diagnostic for an interactive admission check.
+    pub async fn check_pool(&self) -> Result<(), Error> {
+        self.qualified().await.map(drop)
+    }
+
     /// The caller has separately authorized the approved plan, its commands
     /// and subscription route. No additional paid route can be selected here.
     pub async fn pool(

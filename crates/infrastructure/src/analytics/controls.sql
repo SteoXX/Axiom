@@ -44,6 +44,9 @@ WITH scope AS (
     UNION ALL
     SELECT b.run,1,0,0,0 FROM plans b JOIN schedules s ON s.run_id=b.run WHERE s.kind='Retry'
     UNION ALL
+    SELECT b.run,1,0,0,0 FROM plans b JOIN run_inputs i ON i.run_id=b.run
+    WHERE i.origin='Operator' AND i.action='RecoverVerification'
+    UNION ALL
     SELECT run,0,0,1,0 FROM grants WHERE attempt>1
     UNION ALL
     SELECT b.run,count(*)-1,0,count(*)-1,0 FROM plans b JOIN review_events r ON r.run_id=b.run

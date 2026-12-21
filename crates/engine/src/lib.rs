@@ -38,3 +38,4 @@ pub mod quality;
 pub mod routing;
 pub mod scheduler;
 pub mod settings;
+pub mod verification;

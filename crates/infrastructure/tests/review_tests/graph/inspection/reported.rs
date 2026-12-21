@@ -371,7 +371,9 @@ async fn reported_output_assertion_rejects_a_false_green_and_checks_the_same_com
         assert_eq!(suite.commands[0].command, probe.command);
         assert_eq!(suite.evidence[0].exit, Some(0));
         assert_eq!(suite.evidence[0].output, value);
-        assert_eq!(suite.evidence.len(), if success { 2 } else { 1 });
+        assert_eq!(suite.evidence.len(), 2);
+        assert_eq!(suite.verdicts, vec![success, success]);
+        assert_eq!(suite.passed(), success);
         if !success {
             assert!(
                 db.start_review(run, &Reviewer::reporting("clean"))

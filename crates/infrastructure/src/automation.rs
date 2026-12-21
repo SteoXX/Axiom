@@ -54,11 +54,68 @@ impl Grant {
             .remove(&(self.run, self.command));
     }
 
-    fn live(&self) -> bool {
+    pub(super) fn live(&self) -> bool {
         self.owners
             .lock()
             .unwrap()
             .contains(&(self.run, self.command))
+    }
+
+    pub(super) async fn bind_verification(
+        &self,
+        db: &mut SqliteConnection,
+        g: &Generation,
+        origin: Option<axiom_engine::ids::OperationId>,
+    ) -> Result<(), Error> {
+        if self.run != g.input.run
+            || self.live()
+            || !g.plan().is_some_and(|p| {
+                p.repair.is_some()
+                    && (p.disposition == Disposition::Automatic
+                        || (origin.is_some() && p.disposition == Disposition::Approved))
+            })
+        {
+            return Err(Error::Stale);
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO feature_automation(run_id,command_id,state)
+          VALUES(?,?,'Executing') ON CONFLICT DO NOTHING",
+        )
+        .bind(self.run.to_string())
+        .bind(self.command.to_string())
+        .execute(&mut *db)
+        .await
+        .map_err(|_| Error::Storage)?;
+        if inserted.rows_affected() != 1 {
+            return Err(Error::Stale);
+        }
+        sqlx::query("INSERT INTO verification_grants(run_id,failed_operation) VALUES(?,?)")
+            .bind(self.run.to_string())
+            .bind(origin.map(|id| id.to_string()))
+            .execute(db)
+            .await
+            .map_err(|_| Error::Storage)?;
+        self.owners.lock().unwrap().insert((self.run, self.command));
+        Ok(())
+    }
+
+    pub(super) async fn owns_verification(
+        &self,
+        db: &mut SqliteConnection,
+        run: RunId,
+    ) -> Result<bool, Error> {
+        if self.run != run || !self.live() {
+            return Ok(false);
+        }
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM verification_grants JOIN feature_automation
+            USING(run_id) WHERE run_id=? AND command_id=? AND state='Executing')",
+        )
+        .bind(run.to_string())
+        .bind(self.command.to_string())
+        .fetch_one(db)
+        .await
+        .map_err(|_| Error::Storage)
     }
 
     pub(super) async fn record(
@@ -101,6 +158,20 @@ pub(super) async fn enqueue(
         // A manual enqueue must never be adopted by a planning observer.
         return interrupt(db, g.input.run).await;
     };
+    if g.plan().is_some_and(|p| p.repair.is_some()) {
+        if grant.command != command
+            || crate::verification::policy(db, g)
+                .await
+                .map_err(|_| ScheduleError::Storage)?
+                .is_some()
+        {
+            return Err(ScheduleError::Unapproved);
+        }
+        return grant
+            .bind_verification(db, g, None)
+            .await
+            .map_err(|_| ScheduleError::Unapproved);
+    }
     if !grant.live()
         || grant.run != g.input.run
         || g.state != planning::State::Review

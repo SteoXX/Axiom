@@ -73,7 +73,7 @@ Choose **Run missing checks** before delivery to fill gaps in the integrated tes
 
 ## Functional repair admission
 
-[Defect promotion](journeys.md#repair-confirmed-defects) is a one-shot grant on an explicit list of saved observations. Recheck both original receipts, stable identity, registration, base and evidence freshness before committing the plan and all its links together. Refuse superseded, duplicate, low-confidence or incompatible selections. A later unresolved check for the same journey or report blocks use of the older result. Protect registered commands and test scripts from the proposed write scope. Indirect test dependencies still require human inspection.
+[Defect promotion](journeys.md#repair-confirmed-defects) defaults to a one-shot grant on an explicit list of saved observations. Recheck both original receipts, stable identity, registration, base and evidence freshness before committing the plan and all its links together. Refuse superseded, duplicate, low-confidence or incompatible selections. A later unresolved check for the same journey or report blocks use of the older result. Protect registered commands and test scripts from the proposed write scope. Indirect test dependencies still require human inspection.
 
 One scoped writer lets overlapping fixes share the same checkout and candidate. The existing scheduler serializes conflicting work across runs. Its read-only verifier checks every selected assertion and the complete registered suite. A positive command exit, incomplete assertion, changed copy or incorrect value stops the candidate. A reviewer must be independent of the worker. A profile change, invalid grant or incomplete result cannot grant a fallback.
 
@@ -82,3 +82,11 @@ Automatic repair requires at least Medium severity and an explicit impact declar
 ## Task retry display on Ubuntu
 
 In the [M12D trial](https://github.com/SteoXX/Axiom/issues/91), one failed worker spent the only authorized attempt. The [original desktop](images/m12d/task-stop.png) offered Retry despite the recorded stop. Following Inbox → View affected run → Plan review by keyboard on an offline copy of that stopped profile now shows the limit in [English](images/m12d/after-stop-en.png) and [Italian](images/m12d/after-stop-it.png). The trial supplied no feature candidate. Reopening the copy for inspection also leaves starts paused.
+
+## Recovery after failed integrated checks
+
+[ADR 031](adr/031-verification-recovery.md) permits a separately authorized correction on a fixed local repair. The initial worker check, integrated checks and independent review are distinct gates. A task failure or lost result cannot start a corrective worker. For a settled verification failure, preserve the original run, revision, accepted scope, diagnostics, passing constraints and all checks. Recheck each candidate, including the complete registered suite. A narrower success cannot clear a wider failure.
+
+A valid journey failure, exact regression mismatch or recognizable build, lint or test failure can qualify for correction. A trusted check can signal a temporary failure with exit 75 or identify a code diagnostic with a nonzero exit and a line beginning with `AXIOM_BUILD_FAILURE ` followed by details. Treat environmental errors, ambiguous results and inconclusive assertions as stops. Never use a worker statement to override a check. The engine classifies locally without a provider turn.
+
+The existing **Repair cycles** and **Attempts per problem** settings apply, with defaults of three and two. A batch charges one cycle and one attempt to each failing problem. Earlier verified passes remain mandatory. Applicable lower ceilings, frozen worker and reviewer profiles, the remaining worker budget, concurrent leases and the original scope still apply. The effective consent expires on restart or applicable settings changes. A clean independent review still requires separate permission for delivery.

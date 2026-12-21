@@ -28,6 +28,7 @@ mod routing;
 mod scheduler;
 mod settings;
 pub mod timeline;
+pub mod verification;
 pub mod worker;
 pub use git::Git;
 
@@ -115,7 +116,7 @@ pub struct SqliteJournal {
     input: Option<analytics::Receipt>,
 }
 
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 28;
 
 impl SqliteJournal {
     /// The profile lock holder and all its journal clones share this identity.
@@ -366,6 +367,12 @@ impl SqliteJournal {
                     .map_err(|_| Error::Storage)?;
             }
             sqlx::query("PRAGMA user_version = 27")
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 28 {
+            sqlx::raw_sql(include_str!("../migrations/0028_verification.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;

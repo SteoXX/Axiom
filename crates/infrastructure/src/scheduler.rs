@@ -180,7 +180,12 @@ pub(super) async fn load(
 
 /// Called inside the same write transaction as expiry or revocation.
 pub(super) async fn pause_automated(db: &mut SqliteConnection, run: RunId) -> Result<(), Error> {
-    if let Some((mut schedule, _)) = load(db, run).await?
+    if let Some((mut schedule, g)) = load(db, run).await?
+        // A settled, terminal verification has no queued effects. Preserve
+        // its diagnosis and allow a safe, explicit transient recheck.
+        && !(g.plan().is_some_and(|p| p.repair.is_some())
+            && schedule.tasks.last().is_some_and(|t|t.state==TaskState::Failed)
+            && schedule.status()==axiom_engine::history::Status::Failed)
         && schedule.state == axiom_engine::scheduler::State::Running
         && schedule.status() != axiom_engine::history::Status::Finished
     {
@@ -320,6 +325,14 @@ async fn project_queue(
     for (run, rank) in queued(db).await? {
         let (schedule, g) = load(db, run).await?.ok_or(Error::Storage)?;
         let mut a = admission(db, &g, provider, &held).await?;
+        if g.plan().is_some_and(|p| p.repair.is_some())
+            && crate::verification::needs_grant(&schedule, &g)
+            && crate::verification::fenced(db, run)
+                .await
+                .map_err(storage)?
+        {
+            a.current_grants = false;
+        }
         // A temporary settings edit expires the initial automatic grant,
         // even after restoring the old values. Never suppress inspection or
         // an already-authorized candidate's deterministic verifier.
@@ -862,12 +875,29 @@ impl SqliteJournal {
         expected: &Schedule,
         command: Control,
     ) -> Result<(), Error> {
+        if let Control::Retry(id) = &command
+            && let Some(view) = self.verification(expected.run).await.map_err(storage)?
+            && view.task.as_ref() == Some(id)
+            && (view.sequence != expected.sequence || !view.can_retry)
+        {
+            return Err(Error::Limit);
+        }
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
         let mut schedule = checked_snapshot(&mut tx, expected).await?;
+        if command == Control::Resume
+            && crate::verification::fenced(&mut tx, schedule.run)
+                .await
+                .map_err(storage)?
+        {
+            let (_, g) = load(&mut tx, schedule.run).await?.ok_or(Error::Stale)?;
+            if crate::verification::needs_grant(&schedule, &g) {
+                return Err(Error::Unapproved);
+            }
+        }
         // An invalidated original writer cannot restart the plan while a
         // review is pending or bypass the reviewer's repair reservation.
         if matches!(command, Control::Retry(_))
@@ -929,7 +959,20 @@ impl SqliteJournal {
         let before = schedule.tasks.clone();
         let outcome =
             integration::settle(&mut tx, &schedule, &generation, operation, observation).await?;
-        let stop = !matches!(outcome, Observation::Running | Observation::Succeeded);
+        // The observer may examine a settled failed verifier. No writer
+        // failure or unknown operation inherits that permission.
+        let verifier = outcome == Observation::Failed
+            && generation.plan().is_some_and(|p| {
+                p.repair.is_some()
+                    && p.tasks
+                        .last()
+                        .is_some_and(|t| axiom_engine::execution::writer(t).is_none())
+            })
+            && schedule
+                .tasks
+                .last()
+                .is_some_and(|t| t.operation == Some(operation));
+        let stop = !verifier && !matches!(outcome, Observation::Running | Observation::Succeeded);
         if stop {
             self.fence_automation(run);
         }

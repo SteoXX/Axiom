@@ -172,3 +172,7 @@ The [assisted M10 recovery](m12d3.md) retained the generated commits locally. Ad
 ## Closing a milestone
 
 Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.
+
+### M12F.1 · Reliable autonomous repair and complete acceptance criteria
+
+Improve Axiom after [M12D.3](m12d3.md). Bind all selected [criteria](https://github.com/SteoXX/Axiom/issues/97) to their checks, support [bounded recovery](https://github.com/SteoXX/Axiom/issues/98), expose [consent and evidence](https://github.com/SteoXX/Axiom/issues/99) and [qualify offline](https://github.com/SteoXX/Axiom/issues/100). The [recovery decision](adr/031-verification-recovery.md) keeps existing grants one-shot. No live AI turns, changes to the Projects feature, release decision or change to the M9 hold. Suite selection and general token optimization remain separate future work.
