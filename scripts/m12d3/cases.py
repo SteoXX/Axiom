@@ -75,11 +75,49 @@ def typing(ui):
     return "lost" if failures else "pass"
 
 
+def seed_clarification(profile, phase):
+    run = dict(profile="local/t3@0.1.16/codex/gpt-6.2-sol/medium", revision=1,
+               id="41000000-0000-4000-8000-000000000250", project="0e21221e-aae3-4022-a976-3df0b6842371",
+               thread="41000000-0000-4000-8000-000000000251", first="41000000-0000-4000-8000-000000000252",
+               answer_key=None, second=None, phase=phase)
+    with sqlite3.connect(profile / "clarifications.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM clarifications").fetchone() == (0,)
+        db.execute("INSERT INTO clarifications(revision,state) VALUES(1,?)", (json.dumps(run),))
+    return run["project"]
+
+
+def clarification(ui, project, phase):
+    app = ui.app
+    app.activate("^New project$")
+    time.sleep(0.5)
+    ui.replace(ui.draft(), "Clarification")
+    field = app.find("T3", lambda n: n.get_role_name() == "entry" and "T3 project ID" in name(n))
+    ui.replace(field, project)
+    app.activate("^Save$")
+    app.button("^Clarification Active work$")
+    time.sleep(0.5)
+    ui.prefix = phase
+    assert ui.visible() == {"Clarification"}
+    ui.filter("", "running")
+    time.sleep(1)
+    app.screenshot(phase)
+    actual = ui.visible()
+    print("settled", phase, actual, flush=True)
+    if phase == "Asking":
+        assert actual == {"Clarification"}
+    elif actual:
+        assert actual == {"Clarification"}
+        return "waiting"
+    return "pass"
+
+
 def main(folder, binary, case):
     profile = folder / "profile"
     profile.mkdir()
     (folder / "config").mkdir()
     activity_fixture(profile)
+    if case in ("Waiting", "Asking"):
+        project = seed_clarification(profile, case)
     app = Desktop(binary, profile, folder / "config", folder / "images")
     try:
         app.start((1440, 900))
@@ -87,7 +125,10 @@ def main(folder, binary, case):
         app.activate("^Projects$")
         time.sleep(0.8)
         wait_for("ready", lambda: state(app.button("^New project$"), Atspi.StateType.SENSITIVE))
-        outcome = {"running": running, "typing": typing}[case](Projects(app))
+        if case in ("Waiting", "Asking"):
+            outcome = clarification(Projects(app), project, case)
+        else:
+            outcome = {"running": running, "typing": typing}[case](Projects(app))
     finally:
         try:
             if app.process and app.process.poll() is None:

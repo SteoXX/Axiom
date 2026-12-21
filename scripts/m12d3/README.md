@@ -22,3 +22,7 @@ Run the frozen [full matrix and key-delay probe](../m12d2/README.md#desktop-bind
 ## Second registration
 
 After the first repair, retain the original commands and add `python3 -B DRIVER/verify.py reset`. On the new revision analyze `running` and `reset`. The latter runs the native smoke separately and reports only the observed Projects reset failure. The first grant did not cover this new finding. The second selection needs its own confirmation, scope and authorization under the same ledger.
+
+## Third registration
+
+The second repair restored reset and passed the original activity fixture. Keyboard input regressed and review identified a distinct standalone clarification case. Preserve the earlier checks and add `python3 -B DRIVER/verify.py clarification`. Compare a provider turn in Asking with a clarification in Waiting, each in a separate synthetic desktop profile with a matching project binding and no service. The command confirms a defect only after the positive control passes. Analyze clarification and typing at this revision. The typing report also includes the independent review requirements and the strict Clippy failure. No check receives an AI credential.

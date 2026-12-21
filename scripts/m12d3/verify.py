@@ -12,6 +12,14 @@ import time
 HERE = Path(__file__).resolve().parent
 SRC = Path("apps/desktop/src")
 REPORTS = {
+    "clarification": (
+        "Waiting clarification shown as running", "Medium",
+        "A project with only a standalone clarification waiting for the user remains in Running work. Independent review also found that failed or pending journal reads classify unknown work as running. The check for waiting plans tests unused code and strict Clippy fails on waiting_without_running.",
+        "Filter a project bound to a synthetic clarification in Asking and then Waiting. Compare the settled rows. Run strict workspace Clippy.",
+        "Include real execution and mixed work, exclude user-only waiting and do not infer running from unknown or failed reads. Preserve Catalog::busy, concurrent guards and persistence. Test the actual production classification, handle errors explicitly, no warning suppression. Also resolve the grouped typing regression, preserve visible reset and pass native smoke.",
+        "Both Asking and Waiting appear in Running work.",
+        "The filter wrongly indicates that work is still in progress.",
+        "The waiting clarification remains visible after the positive control passed."),
     "reset": (
         "Reset leaves stale search text and breaks native smoke", "High",
         "Reset restores rows but leaves the typed query visible. Reproduced via the desktop keyboard and the WebView smoke. This second repair must complete BOTH reset and the separately confirmed Running defect. The previous grouped repair omitted Running.",
@@ -38,9 +46,9 @@ REPORTS = {
         "The waiting-only project appears alongside both positive controls."),
     "typing": (
         "Search drops fast keystrokes", "Medium",
-        "The Projects search field loses real keyboard input while the draft control preserves it. Keep Unicode case folding correct without embedding a large mapping table in the view.",
+        "The Projects search field loses real keyboard input while the draft control preserves it. Real X11 events expose stale whole-value replacements. The earlier repair fixed typing but broke visible reset. The next fixed reset but reintroduced lost keys. Native smoke alone has passed with this defect.",
         "Type Atlas Project Test via X11 at 18 and 12 ms delays. Compare search and project name after settling.",
-        "Retain the complete query and filter results while typing and after reset. Preserve the draft, selection and stored data. Keep Unicode matching including sharp S, sigma and ligatures, isolate case folding from the view and add regression coverage. No new dependencies, delegation or external actions.",
+        "BOTH grouped defects mandatory. Retain every real keystroke at 12 ms before and after reset. Clear the visible input, status and results restriction on reset. Preserve draft, selection, storage, Unicode and localization. Strengthen smoke to observe rendered draft and results dependent on final input, without arbitrary timing or duplicated checks. Preserve assertions. Exclude waiting-only clarifications and plans and do not assume unknown activity runs. Cover production logic. Fix strict Clippy dead_code on waiting_without_running, no suppressed warnings. No delegation, dependencies or external actions.",
         "At least one settled search string differs while identical control input succeeds.",
         "Results reflect a corrupted query.",
         "Search mismatch after keyboard input with matching draft controls."),
@@ -110,6 +118,17 @@ def check(case, scratch, target):
         smoke = run(display + ["scripts/smoke_desktop.py", desktop, "linux/x86_64"])
         assert "AXIOM_SMOKE_RENDERED" in smoke
         print("Native WebView reset passed")
+        return
+    if case == "clarification":
+        for phase in ("Asking", "Waiting"):
+            folder = Path(scratch) / phase
+            folder.mkdir()
+            out = run(display + [str(HERE / "cases.py"), str(folder), desktop, phase])
+            observations = re.findall(r"^OBSERVATION (\w+)$", out, re.M)
+            if phase == "Waiting" and observations == ["waiting"]:
+                failure(case)
+            assert observations == ["pass"], observations
+        print("clarification passed")
         return
     out = run(display + [str(HERE / "cases.py"), scratch, desktop, case])
     observations = re.findall(r"^OBSERVATION (\w+)$", out, re.M)
