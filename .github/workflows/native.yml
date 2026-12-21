@@ -105,6 +105,9 @@ jobs:
       - name: Test the independent M12D desktop qualification gate
         if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
         run: python3 -B scripts/m12d/test_qualify_t3.py
+      - name: Test the independent M12D.2 gate and review reservation
+        if: runner.os == 'Linux'
+        run: python3 -B scripts/m12d2/test_qualify_t3.py
       - name: Verify the scheduled qualification profiles
         if: github.event_name != 'workflow_dispatch'
         run: cargo test --locked -p axiom-infrastructure --example schedule

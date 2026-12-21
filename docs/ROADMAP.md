@@ -159,6 +159,10 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 
 [Projects search and filters](https://github.com/SteoXX/Axiom/issues/90) remains open. The [installed trial](m12d.md) stopped before any feature edit. [Retry guidance](https://github.com/SteoXX/Axiom/issues/91) is separate factory work. Keep the existing release gates and M9 hold in effect.
 
+### M12D.2 · Second self-development exercise
+
+The [second installed trial](m12d2.md) completed local automation. Independent validation blocked delivery of [#90](https://github.com/SteoXX/Axiom/issues/90). The original M12D result and budget remain unchanged.
+
 ### M12E · Native cross-platform AI execution
 
 [P0 #89](https://github.com/SteoXX/Axiom/issues/89) extends the [native worker boundary](adr/030-native-workers.md) on Windows 11 x64 and Apple Silicon while preserving the Linux x64 path. Track [conditional capabilities and outstanding upstream requirements](m12e-native.md) separately from packaging, M12D and live qualification. The P0 remains open for machines without compatible policy and for real native interoperability. M9 stays on hold.
