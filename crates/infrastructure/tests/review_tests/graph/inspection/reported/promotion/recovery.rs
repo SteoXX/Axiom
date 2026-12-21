@@ -877,3 +877,116 @@ async fn simultaneous_failures_keep_distinct_receipts_and_attempt_counts() {
     assert!(t.correct(&last).await.is_err());
     assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 2);
 }
+
+// Inject a grant mismatch inside the same transaction, after staging and
+// before admission. The fault rolls back with the intent. This is separate
+// from dropping a live process owner before the transaction.
+async fn inject_after_staging(path: &Path, trigger: &'static str) {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(path.join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(trigger).execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn staged_extension_losing_authority_rolls_back_charge_and_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, failed) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    let before = t.db.analytics(failed.project).await.unwrap().runs[0].inputs;
+    inject_after_staging(
+        dir.path(),
+        "CREATE TRIGGER lose_owner AFTER INSERT ON schedule_extensions
+        BEGIN UPDATE feature_automation SET state='Revoked' WHERE run_id=NEW.run_id; END",
+    )
+    .await;
+    assert_eq!(t.correct(&failed).await, Err(feature::Error::Stale));
+    assert_eq!(
+        t.db.verification(failed.run).await.unwrap().unwrap(),
+        failed
+    );
+    assert_eq!(t.db.repair_budget(failed.run).await.unwrap().cycles, 0);
+    assert_eq!(
+        t.db.analytics(failed.project).await.unwrap().runs[0].inputs,
+        before
+    );
+    assert!(t.db.reserve(&provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn staged_task_check_losing_authority_preserves_commit_without_running_test() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, failed) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert_eq!(t.correct(&failed).await, Ok(true));
+    let writer = t.db.reserve(&provider()).await.unwrap().unwrap();
+    let mut threads = Threads::new(Some(FILE), None);
+    threads.value = COMPLETE;
+    assert_eq!(
+        drive(&t.db, &writer, &threads, Step::Start(&t.root)).await,
+        Ok(Observation::Running)
+    );
+    inject_after_staging(
+        dir.path(),
+        "CREATE TRIGGER lose_owner AFTER INSERT ON worker_steps
+        WHEN json_extract(NEW.state,'$.implementation.stage')='Testing'
+        BEGIN UPDATE feature_automation SET state='Revoked'; END",
+    )
+    .await;
+    threads.completed.set(true);
+    assert_eq!(
+        drive(&t.db, &writer, &threads, Step::Inspect).await,
+        Err(feature::Error::Stale)
+    );
+    let run =
+        t.db.worker_run(writer.lease.operation)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(!run.check_path().exists());
+    let task = run.implementation.unwrap();
+    assert_eq!(task.stage, axiom_engine::implementation::Stage::Committed);
+    assert!(task.candidate.is_some() && task.evidence.is_none());
+    assert_eq!(threads.starts.get(), 1);
+    assert_eq!(t.db.repair_budget(failed.run).await.unwrap().cycles, 1);
+}
+
+#[tokio::test]
+async fn staged_verifier_losing_authority_cannot_start_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let writer = t.db.reserve(&provider()).await.unwrap().unwrap();
+    let mut threads = Threads::new(Some(FILE), None);
+    threads.value = PARTIAL;
+    assert_eq!(
+        drive(&t.db, &writer, &threads, Step::Start(&t.root)).await,
+        Ok(Observation::Running)
+    );
+    finish(&t.db, &writer, &threads).await;
+    let check = t.db.reserve(&provider()).await.unwrap().unwrap();
+    inject_after_staging(
+        dir.path(),
+        "CREATE TRIGGER lose_owner AFTER INSERT ON integration_steps
+        WHEN json_extract(NEW.state,'$.phase')='Checking'
+        BEGIN UPDATE feature_automation SET state='Revoked'; END",
+    )
+    .await;
+    let verifier = Threads::new(None, None);
+    assert_eq!(
+        drive(&t.db, &check, &verifier, Step::Start(&t.root)).await,
+        Err(feature::Error::Stale)
+    );
+    let record =
+        t.db.integration(check.lease.operation)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(record.phase, Phase::Failed);
+    assert!(record.suite.unwrap().evidence.is_empty());
+    assert_eq!(verifier.starts.get(), 0);
+    assert_eq!(t.db.repair_budget(t.g.input.run).await.unwrap().cycles, 0);
+}
