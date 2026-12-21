@@ -469,11 +469,10 @@ pub(crate) fn ScheduleControls(
             let paused=s.state==State::Paused;
             let cancel=s.clone();
             let action=s.clone();
-            let retry=s.clone();
-            let failed=s.tasks.iter().find(|t|t.state==TaskState::Failed && t.operation==snapshot.operation).map(|t|t.id.clone());
-            let checks=if s.state!=State::Cancelled && snapshot.review.as_ref().is_some_and(|v|v.current.is_none()){
-                s.tasks.iter().filter(|t|t.state==TaskState::Failed && s.standalone_check(&t.id))
-                    .map(|t|(t.id.clone(),s.derived[&t.id].clone())).collect::<Vec<_>>()
+            let retries=if s.state!=State::Cancelled && snapshot.review.as_ref().is_some_and(|v|v.current.is_none()){
+                s.tasks.iter().filter(|t|t.state==TaskState::Failed && (
+                    (s.derived.is_empty() && t.operation==snapshot.operation) || s.standalone_check(&t.id)
+                )).map(|t|(t.id.clone(),s.derived.get(&t.id).cloned())).collect::<Vec<_>>()
             }else{vec![]};
             let inspect=s.clone();
             rsx!{
@@ -489,21 +488,19 @@ pub(crate) fn ScheduleControls(
                         }
                         button {id:"cancel-schedule",onclick:move |_|send.call(Command::Control(cancel.clone(),Control::Cancel)), {l.cancel} }
                     }
-                    if s.state!=State::Cancelled && s.derived.is_empty() && snapshot.review.as_ref().is_some_and(|v| v.current.is_none()) && let Some(id)=failed {
-                        if snapshot.exhausted_retries.contains(&id) {
-                            span { role:"status", {language.schedule_error(Error::Limit)} }
-                        } else {
-                            button {id:"retry-schedule",disabled:disabled||!online,onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))), {l.retry} }
-                        }
-                    }
-                    for (id,owner) in checks {
+                    for (id,owner) in retries {
                         {{
-                            let retry_check=s.clone();
+                            let retry=s.clone();
+                            let writer=owner.is_none();
+                            let suffix=owner.map(|task|format!(" · {task}")).unwrap_or_default();
                             rsx!{
                                 if snapshot.exhausted_retries.contains(&id) {
-                                    span { key:"{id}", role:"status", "{owner} · ", {language.schedule_error(Error::Limit)} }
+                                    span { key:"{id}", role:"status", {language.schedule_error(Error::Limit)}, "{suffix}" }
                                 } else {
-                                    button {key:"{id}",disabled,onclick:move |_|send.call(Command::Control(retry_check.clone(),Control::Retry(id.clone()))), "{l.retry} · {owner}" }
+                                    button {key:"{id}",id:writer.then_some("retry-schedule"),disabled:disabled||(writer&&!online),
+                                        onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))),
+                                        "{l.retry}{suffix}"
+                                    }
                                 }
                             }
                         }}
