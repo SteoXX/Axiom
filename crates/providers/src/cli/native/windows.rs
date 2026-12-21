@@ -71,9 +71,13 @@ impl Owned {
         matches!(self.child.0.inner_mut().try_wait(), Ok(None))
     }
 
-    pub(super) async fn stop(mut self) {
+    pub(super) async fn stop(mut self) -> Result<(), ServiceFailure> {
         let _ = self.child.0.start_kill();
-        let _ = timeout(Duration::from_secs(10), self.child.0.wait()).await;
+        timeout(Duration::from_secs(10), self.child.0.wait())
+            .await
+            .map_err(|_| DiscoveryError::Timeout)?
+            .map_err(|_| DiscoveryError::Failed)?;
+        Ok(())
     }
 }
 

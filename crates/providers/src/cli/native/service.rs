@@ -86,6 +86,11 @@ impl Runtime {
     fn new(t3: PathBuf, directory: PathBuf, trust: Trust) -> Result<(Self, File), Failure> {
         let paths = WorkerPaths::effective()?;
         let codex = paths.codex_path().map_err(|_| Failure::Codex)?;
+        // An environment override is temporary. Never persist one in T3
+        // settings, even if the override happens to point at a valid binary.
+        if env::var_os("AXIOM_CODEX_PATH").is_some() {
+            return Err(Failure::Configuration);
+        }
         let home = paths.home;
         if WorkerPaths::saved()?.is_none() || !regular(&home.join(".axiom-worker-home")) {
             return Err(Failure::InvalidHome);
@@ -185,10 +190,10 @@ impl Runtime {
         let trust = self.trust;
         let home = self.home.clone();
         let directory = self.directory.clone();
-        let expected = policy::settings(&self.codex).ok_or(Failure::Codex)?;
         tokio::task::spawn_blocking(move || {
-            let path = Path::new(REQUIREMENTS);
-            if !trust(&directory, &home) || !policy::exact(path) || !regular(&home.join(".axiom-worker-home")) {
+            if !trust(&directory, &home)
+                || !policy::exact(Path::new(REQUIREMENTS))
+                || !regular(&home.join(".axiom-worker-home")) {
                 return Err(Failure::Policy);
             }
             // Native platforms cannot bind a linked login target read-only.
@@ -200,27 +205,7 @@ impl Runtime {
                     && !regular(&auth)) {
                 return Err(Failure::Login);
             }
-            let data = home.join("userdata");
-            match data.symlink_metadata() {
-                Ok(m) if m.is_dir() && !reparse(&m) => (),
-                _ => return Err(Failure::Configuration),
-            }
-            let settings = data.join("settings.json");
-            if preparing && matches!(settings.symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
-                use std::io::Write;
-                let mut options = File::options();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                options.create_new(true).write(true).open(&settings)
-                    .and_then(|mut file| file.write_all(&expected).and_then(|_|file.sync_all()))
-                    .map_err(|_|Failure::Configuration)?;
-            }
-            if regular(&settings) && settings.metadata().is_ok_and(|m| m.len()==expected.len() as u64)
-                && fs::read(&settings).is_ok_and(|b| b==expected) {Ok(())}
-            else {Err(Failure::Configuration)}
+            Ok(())
         }).await.map_err(|_| Failure::Policy)??;
         let t3_version = self.probe(&self.t3, &["--version"]).await?;
         if t3_version.trim().strip_prefix("t3 v") != Some(T3::VERSION) {
@@ -250,14 +235,79 @@ impl Runtime {
                 &[&policy::FLAGS[..], &["features", "list"]].concat(),
             )
             .await?;
-        if !policy::mcp_denied(&deny) || !policy::delegation_off(&features) {
+        let requirements = self
+            .probe(
+                &self.codex,
+                &[
+                    &policy::FLAGS[..],
+                    &["app-server", "--print-startup-config"],
+                ]
+                .concat(),
+            )
+            .await?;
+        if !policy::mcp_denied(&deny)
+            || !policy::features_off(&features)
+            || !policy::requirements_match(&requirements)
+        {
             return Err(Failure::Policy);
         }
-        Ok(())
+        let home = self.home.clone();
+        let expected = policy::settings(&self.codex).ok_or(Failure::Codex)?;
+        tokio::task::spawn_blocking(move || check_settings(&home, &expected, preparing))
+            .await
+            .map_err(|_| Failure::Configuration)?
+    }
+
+    async fn endpoint(&self, report: &str, pid: u32) -> Result<policy::Endpoint, Failure> {
+        let file = self.home.join("userdata/server-runtime.json");
+        if !tokio::fs::symlink_metadata(&file)
+            .await
+            .is_ok_and(|m| m.is_file() && !reparse(&m) && m.len() <= 4096)
+        {
+            return Err(Failure::Policy);
+        }
+        let bytes = tokio::fs::read(file).await.map_err(|_| Failure::Policy)?;
+        policy::Endpoint::parse(&bytes, report, pid).ok_or(Failure::Policy)
     }
 
     async fn policy(&self) -> Result<String, Failure> {
         self.probe(&self.t3, &["policy", "show"]).await
+    }
+}
+
+fn check_settings(home: &Path, expected: &[u8], preparing: bool) -> Result<(), Failure> {
+    let data = home.join("userdata");
+    match data.symlink_metadata() {
+        Ok(m) if m.is_dir() && !reparse(&m) => (),
+        _ => return Err(Failure::Configuration),
+    }
+    let settings = data.join("settings.json");
+    if preparing
+        && matches!(settings.symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+    {
+        use std::io::Write;
+        let mut options = File::options();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .create_new(true)
+            .write(true)
+            .open(&settings)
+            .and_then(|mut file| file.write_all(expected).and_then(|_| file.sync_all()))
+            .map_err(|_| Failure::Configuration)?;
+    }
+    if regular(&settings)
+        && settings
+            .metadata()
+            .is_ok_and(|m| m.len() == expected.len() as u64)
+        && fs::read(&settings).is_ok_and(|b| b == expected)
+    {
+        Ok(())
+    } else {
+        Err(Failure::Configuration)
     }
 }
 
@@ -271,10 +321,19 @@ struct Session {
     _lock: File,
     owned: Mutex<Option<Owned>>,
     policy: String,
+    pid: u32,
+    endpoint: policy::Endpoint,
     slots: u16,
 }
 
 impl Session {
+    async fn endpoint_matches(&self) -> bool {
+        self.runtime
+            .endpoint(&self.policy, self.pid)
+            .await
+            .is_ok_and(|e| e == self.endpoint)
+    }
+
     fn running(&self) -> bool {
         self.owned
             .lock()
@@ -314,8 +373,9 @@ impl WorkerService {
                 let report = runtime.policy().await?;
                 if policy::matches_server(&report, owned.pid()) {
                     runtime.verify(false).await?;
+                    let endpoint = runtime.endpoint(&report, owned.pid()).await?;
                     if owned.running() {
-                        return Ok(report);
+                        return Ok((report, endpoint));
                     }
                     break;
                 }
@@ -328,16 +388,18 @@ impl WorkerService {
         })
         .await
         .unwrap_or(Err(DiscoveryError::Timeout.into()));
-        let policy = match ready {
+        let (policy, endpoint) = match ready {
             Ok(text) => text,
             Err(error) => {
-                owned.stop().await;
+                owned.stop().await?;
                 return Err(error);
             }
         };
         let session = Arc::new(Session {
             runtime,
             _lock: lock,
+            endpoint,
+            pid: owned.pid(),
             owned: Mutex::new(Some(owned)),
             policy,
             slots,
@@ -350,11 +412,15 @@ impl WorkerService {
         self.0.running()
     }
 
-    pub async fn stop(self) {
-        let child = self.0.owned.lock().ok().and_then(|mut c| c.take());
-        if let Some(owned) = child {
-            owned.stop().await;
-        }
+    pub async fn stop(self) -> Result<(), Failure> {
+        let owned = self
+            .0
+            .owned
+            .lock()
+            .map_err(|_| Failure::Busy)?
+            .take()
+            .ok_or(Failure::Stale)?;
+        owned.stop().await
     }
 }
 
@@ -371,24 +437,11 @@ fn current(t3: &Path) -> Result<Arc<Session>, DiscoveryError> {
         .ok_or(DiscoveryError::Denied)
 }
 
-pub(crate) async fn attest(t3: &Path, policy: &str) -> Result<u16, DiscoveryError> {
+async fn recheck(t3: &Path, prior: Option<&str>) -> Result<u16, DiscoveryError> {
     let session = current(t3)?;
-    if session.policy.trim_end() != policy.trim_end() {
+    if prior.is_some_and(|p| p.trim_end() != session.policy.trim_end()) {
         return Err(DiscoveryError::Denied);
     }
-    session
-        .runtime
-        .verify(false)
-        .await
-        .map_err(|_| DiscoveryError::Denied)?;
-    if !session.running() {
-        return Err(DiscoveryError::Denied);
-    }
-    Ok(session.slots)
-}
-
-pub(crate) async fn before_effect(t3: &Path) -> Result<(), DiscoveryError> {
-    let session = current(t3)?;
     session
         .runtime
         .verify(false)
@@ -399,7 +452,34 @@ pub(crate) async fn before_effect(t3: &Path) -> Result<(), DiscoveryError> {
         .policy()
         .await
         .map_err(|_| DiscoveryError::Denied)?;
-    if policy != session.policy || !session.running() {
+    if policy.trim_end() != session.policy.trim_end()
+        || !session.endpoint_matches().await
+        || !session.running()
+    {
+        return Err(DiscoveryError::Denied);
+    }
+    Ok(session.slots)
+}
+
+pub(crate) async fn attest(t3: &Path, policy: &str) -> Result<u16, DiscoveryError> {
+    recheck(t3, Some(policy)).await
+}
+
+pub(crate) async fn before_effect(t3: &Path) -> Result<(), DiscoveryError> {
+    recheck(t3, None).await.map(|_| ())
+}
+
+// An existing engine-owned service must still have its original endpoint
+// before even a discovery query can present T3's short-lived CLI token.
+pub(crate) async fn check_query(t3: &Path) -> Result<(), DiscoveryError> {
+    let owner = CURRENT
+        .lock()
+        .map_err(|_| DiscoveryError::Denied)?
+        .upgrade();
+    if let Some(owner) = owner
+        && owner.running()
+        && (owner.runtime.t3 != t3 || !owner.endpoint_matches().await)
+    {
         return Err(DiscoveryError::Denied);
     }
     Ok(())

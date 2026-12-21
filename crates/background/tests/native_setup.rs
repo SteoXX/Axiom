@@ -4,9 +4,14 @@ mod common;
 use axiom_background::{
     Client,
     setup::{Action, Diagnostics, Service, ServiceFailure as Failure, WorkerPaths},
-    workflows::{Command, Reply},
+    workflows::{Clarify, Command, Reply},
 };
-use axiom_engine::ids::RequestId;
+use axiom_engine::{
+    catalog::Change,
+    clarification::{Journal, Phase, ProjectId},
+    ids::RequestId,
+};
+use axiom_infrastructure::SqliteJournal;
 use common::{Host, connect};
 use std::{fs, path::Path, process::Command as Process};
 
@@ -68,6 +73,11 @@ async fn save_reopen_and_reject_unverified_policy() {
         .tempdir()
         .unwrap();
     let root = temp.path().canonicalize().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let profile = root.join("Axiom");
     let host = start(&profile);
     let client = connect(&profile).await;
@@ -91,8 +101,16 @@ async fn save_reopen_and_reject_unverified_policy() {
     let client = connect(&profile).await;
     let checks = inspect(&client).await;
     assert!(checks.configuration.saved);
-    assert_eq!(checks.configuration.paths, saved);
+    assert_eq!(checks.configuration.paths.home, saved.home);
+    assert_eq!(checks.configuration.paths.t3, profile.join("missing-t3"));
+    let record: WorkerPaths =
+        serde_json::from_slice(&fs::read(profile.join("worker-v1.json")).unwrap()).unwrap();
+    assert_eq!(record, saved);
     assert_eq!(checks.worker_slots, None);
+    let status = client.status().await.unwrap();
+    if status.paused {
+        client.pause(&status, false).await.unwrap();
+    }
     assert!(
         apply(&client, checks.revision, Action::Start)
             .await
@@ -110,6 +128,11 @@ async fn native_policy_and_owned_session() {
         .tempdir()
         .unwrap();
     let root = temp.path().canonicalize().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let profile = root.join("Axiom");
     let home = root.join("private");
     let t3 = root.join(format!("t3{}", std::env::consts::EXE_SUFFIX));
@@ -142,12 +165,14 @@ async fn native_policy_and_owned_session() {
     for (flag, reason) in [
         ("logged-out", Failure::Login),
         ("unverified", Failure::Policy),
+        ("alternate-route", Failure::Policy),
     ] {
         fs::write(home.join(flag), "").unwrap();
         let d = inspect(&client).await;
         assert_eq!(d.service, Service::CanStart);
         assert_eq!(apply(&client, d.revision, Action::Start).await, Err(reason));
         assert!(!home.join("pid").exists());
+        assert!(!home.join("userdata/settings.json").exists());
         fs::remove_file(home.join(flag)).unwrap();
     }
     let fresh = inspect(&client).await;
@@ -168,6 +193,11 @@ async fn native_policy_and_owned_session() {
         assert_eq!(d.service, Service::Owned);
         fs::remove_file(home.join(flag)).unwrap();
     }
+    let state = home.join("userdata/server-runtime.json");
+    let original = fs::read_to_string(&state).unwrap();
+    fs::write(&state, original.replace("3773", "3774")).unwrap();
+    assert_eq!(inspect(&client).await.worker_slots, None);
+    fs::write(state, original).unwrap();
     let marker = home.join(".axiom-worker-home");
     let original = fs::read(&marker).unwrap();
     fs::write(&marker, "wrong marker").unwrap();
@@ -178,6 +208,61 @@ async fn native_policy_and_owned_session() {
         .await
         .unwrap();
     assert_eq!(inspect(&client).await.service, Service::CanStart);
+    let d = inspect(&client).await;
+    apply(&client, d.revision, Action::Start).await.unwrap();
+    let client = lost_receipt(client, &profile, &home).await;
     assert!(!home.join("unexpected").exists());
     quit(client, host).await;
+}
+
+// Lose a T3 acknowledgement after exactly one synthetic external effect.
+// Reattach and inspect through the real engine even after launch authority
+// has disappeared. Pending work must protect the original server from stop.
+async fn lost_receipt(client: Client, profile: &Path, home: &Path) -> Client {
+    let project = ProjectId::parse("01111111-2222-4333-a444-555555555555").unwrap();
+    assert!(matches!(
+        client
+            .workflow(Command::Catalog(
+                0,
+                Change::Create("Fixture".into(), Some(project))
+            ))
+            .await,
+        Ok(Reply::Catalog(Ok(())))
+    ));
+    let launch = Command::Clarify(0, Clarify::Start(project, "Choose a date".into()));
+    assert!(
+        matches!(client.workflow(launch).await, Ok(Reply::Clarification(result)) if result.is_err())
+    );
+    drop(client);
+    let db = SqliteJournal::open_read_only(profile).await.unwrap();
+    let original = Journal::current(&db).await.unwrap().unwrap();
+    assert_eq!(original.phase, Phase::Launching);
+    fs::write(home.join("unverified"), "").unwrap();
+    let client = connect(profile).await;
+    let d = inspect(&client).await;
+    assert_eq!(d.worker_slots, None);
+    assert_eq!(
+        apply(&client, d.revision, Action::Stop).await,
+        Err(Failure::Pending)
+    );
+    let Reply::Clarification(result) = client
+        .workflow(Command::Clarify(original.revision, Clarify::Inspect))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a recovered clarification")
+    };
+    let (waiting, question) = result.unwrap().unwrap();
+    assert_eq!(waiting.id, original.id);
+    assert_eq!(waiting.phase, Phase::Waiting);
+    assert_eq!(question.as_deref(), Some("Fixture?"));
+    assert_eq!(
+        fs::read_to_string(home.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    db.close().await;
+    client
 }

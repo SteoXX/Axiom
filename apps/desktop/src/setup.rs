@@ -373,7 +373,9 @@ fn WorkerSetup(
         } else {
             p {{tr("For a new workspace, choose an unused private folder. Enter trusted absolute executable paths or leave them blank. Saving fixes these paths for recovery. No software is installed.","Per una nuova area, scegli una cartella privata inutilizzata. Inserisci percorsi assoluti di eseguibili attendibili o lasciali vuoti. Il salvataggio fissa i percorsi per il ripristino. Nessun programma verrà installato.")}}
         }
-        if overridden {
+        if !cfg!(target_os="linux") && !config.overrides.codex.as_os_str().is_empty() {
+            p {{tr("Quit the engine and remove AXIOM_CODEX_PATH before setup. A temporary override cannot be saved as the worker’s executable.","Esci dal motore e rimuovi AXIOM_CODEX_PATH prima della configurazione. Il percorso temporaneo non può essere salvato come eseguibile del profilo.")}}
+        } else if overridden {
             p {{tr("Environment overrides take priority. Quit the engine to change them.","Le variabili d’ambiente hanno la precedenza. Esci dal motore per modificarle.")}}
         }
         div {class:"worker-paths",

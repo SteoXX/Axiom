@@ -37,7 +37,7 @@ fn main() {
         let flags = env::var("T3CODE_CODEX_LAUNCH_ARGS").unwrap();
         assert_eq!(
             flags,
-            "-c agents.enabled=false -c features.multi_agent=false -c features.multi_agent_v2=false -c model_provider=openai"
+            "-c agents.enabled=false -c features.multi_agent=false -c features.multi_agent_v2=false -c features.apps=false -c features.plugins=false -c model_provider=openai -c forced_login_method=chatgpt -c chatgpt_base_url=https://chatgpt.com/backend-api/ -c openai_base_url="
         );
         assert_eq!(env::var("T3CODE_LAN").unwrap(), "false");
         assert_eq!(env::var("T3CODE_TAILSCALE_SERVE").unwrap(), "false");
@@ -61,8 +61,19 @@ fn main() {
             println!(
                 r#"{{"name":"axiom-deny-check","enabled":false,"disabled_reason":"requirements ({source})"}}"#
             );
+        } else if command.ends_with("app-server --print-startup-config") {
+            if home.join("alternate-route").exists() {
+                println!("{{}}");
+            } else {
+                println!(
+                    "{}",
+                    r#"{"appServerVersion":"0.178.0","configRequirements":{"requirements":{"allowedLoginMethods":["chatgpt"],"modelProvider":null,"modelProviders":null,"allowedModelProviders":null,"chatgptBaseUrl":null,"featureRequirements":{"apps":false,"plugins":false,"multi_agent":false,"multi_agent_v2":false}}}}"#
+                );
+            }
         } else if command.ends_with("features list") {
-            println!("multi_agent deprecated false\nmulti_agent_v2 stable false");
+            println!(
+                "apps stable false\nplugins stable false\nmulti_agent deprecated false\nmulti_agent_v2 stable false"
+            );
         } else {
             std::process::exit(2);
         }
@@ -100,14 +111,50 @@ fn main() {
             let settings = fs::read_to_string(home.join("userdata/settings.json")).unwrap();
             assert!(settings.contains("binaryPath") && settings.contains("agents.enabled=false"));
             fs::write(home.join("userdata/environment-id"), "fixture").unwrap();
+            let state = r#"{"version":1,"pid":PID,"host":"127.0.0.1","port":3773,"origin":"http://127.0.0.1:3773","startedAt":"2026-12-21T11:04:21.001Z","serverVersion":"0.1.16","managedPolicy":null,"ownerId":"fixture"}"#.replace("PID",&std::process::id().to_string());
+            fs::write(home.join("userdata/server-runtime.json"), state).unwrap();
             fs::write(home.join("pid"), std::process::id().to_string()).unwrap();
             loop {
                 thread::sleep(Duration::from_millis(100));
             }
         }
+        _ if command.starts_with("thread start ") => {
+            use std::io::Write;
+            let title = &args[args.iter().position(|v| v == "--title").unwrap() + 1];
+            let mut file = File::options()
+                .create(true)
+                .append(true)
+                .open(home.join("starts"))
+                .unwrap();
+            writeln!(file, "{title}").unwrap();
+            std::process::exit(1);
+        }
+        _ if command.starts_with("thread show ") => {
+            assert!(live(&home));
+            println!("{}", report(&home));
+        }
         _ if command.starts_with("thread list ") => {
             if live(&home) {
-                println!("[]")
+                let key = &args[3];
+                if key.starts_with("./") {
+                    eprintln!(
+                        "No T3 Code project matches '{key}'. Pass a project id or a path inside a project."
+                    );
+                    std::process::exit(1);
+                }
+                if key.starts_with("01111111") && home.join("starts").exists() {
+                    let report = report(&home);
+                    let thread = report
+                        .split_once("\"thread\": ")
+                        .unwrap()
+                        .1
+                        .split_once(",\n  \"messages\"")
+                        .unwrap()
+                        .0;
+                    println!("[{thread}]");
+                } else {
+                    println!("[]");
+                }
             } else {
                 eprintln!("No running T3 Code server uses test. Start T3 Code, then retry.");
                 std::process::exit(1);
@@ -123,4 +170,11 @@ fn main() {
 fn live(home: &Path) -> bool {
     home.join("pid").exists()
         && File::open(home.join("running")).is_ok_and(|f| f.try_lock().is_err())
+}
+
+fn report(home: &Path) -> String {
+    let starts = fs::read_to_string(home.join("starts")).unwrap();
+    include_str!("../../../providers/tests/fixtures/clarification-0.1.16.json")
+        .replace("\r\n", "\n")
+        .replace("Axiom e286e9b4-9a65-448c-ad64-49564c133c76", starts.trim())
 }

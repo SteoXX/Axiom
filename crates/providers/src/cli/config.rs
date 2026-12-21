@@ -161,6 +161,8 @@ pub struct WorkerTools {
     pub codex: Option<String>,
     pub python: Option<String>,
     pub overlay: bool,
+    /// Linux must leave the global file absent. Native workers on the
+    /// other hosts require an exact administrator-supplied file.
     pub system_policy: bool,
 }
 
@@ -208,9 +210,13 @@ impl WorkerTools {
     }
 
     pub fn problem(&self) -> Option<ServiceFailure> {
+        #[cfg(target_os = "linux")]
+        let policy_blocked = self.system_policy;
+        #[cfg(not(target_os = "linux"))]
+        let policy_blocked = !self.system_policy;
         if self.codex.as_deref() != Some("0.178.0") {
             Some(ServiceFailure::Codex)
-        } else if cfg!(target_os = "linux") == self.system_policy {
+        } else if policy_blocked {
             Some(ServiceFailure::Policy)
         } else if cfg!(target_os = "linux")
             && (!self.overlay

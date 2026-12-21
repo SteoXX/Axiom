@@ -8,8 +8,8 @@ pub const REQUIREMENTS: &str = r"C:\ProgramData\OpenAI\Codex\requirements.toml";
 #[cfg(unix)]
 pub const REQUIREMENTS: &str = "/etc/codex/requirements.toml";
 
-const POLICY: &str = "[mcp_servers]\n[features]\nmulti_agent=false\nmulti_agent_v2=false\n";
-pub(super) const FLAGS: [&str; 8] = [
+const POLICY: &str = "[mcp_servers]\n[features]\nmulti_agent=false\nmulti_agent_v2=false\napps=false\nplugins=false\n";
+pub(super) const FLAGS: [&str; 18] = [
     "-c",
     "agents.enabled=false",
     "-c",
@@ -17,7 +17,17 @@ pub(super) const FLAGS: [&str; 8] = [
     "-c",
     "features.multi_agent_v2=false",
     "-c",
+    "features.apps=false",
+    "-c",
+    "features.plugins=false",
+    "-c",
     "model_provider=openai",
+    "-c",
+    "forced_login_method=chatgpt",
+    "-c",
+    "chatgpt_base_url=https://chatgpt.com/backend-api/",
+    "-c",
+    "openai_base_url=",
 ];
 pub(super) const PROBE: [&str; 6] = [
     "-c",
@@ -48,14 +58,42 @@ pub(super) fn mcp_denied(text: &str) -> bool {
     })
 }
 
-pub(super) fn delegation_off(text: &str) -> bool {
-    ["multi_agent", "multi_agent_v2"].iter().all(|key| {
-        let mut rows = text
-            .lines()
-            .map(str::split_whitespace)
-            .filter(|row| row.clone().next() == Some(*key));
-        rows.next().is_some_and(|row| row.last() == Some("false")) && rows.next().is_none()
-    })
+// Read the projection emitted before app-server initialization. Never open
+// a provider connection. Only an unambiguous ChatGPT route is supported.
+pub(super) fn requirements_match(text: &str) -> bool {
+    use serde_json::{Value, json};
+    let Ok(data) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let Some(req) = data.pointer("/configRequirements/requirements") else {
+        return false;
+    };
+    data["appServerVersion"] == "0.178.0"
+        && req["allowedLoginMethods"] == json!(["chatgpt"])
+        && req["featureRequirements"]
+            == json!({
+                "multi_agent":false, "multi_agent_v2":false, "apps":false, "plugins":false
+            })
+        && [
+            "modelProvider",
+            "modelProviders",
+            "allowedModelProviders",
+            "chatgptBaseUrl",
+        ]
+        .iter()
+        .all(|key| req.get(key).is_some_and(Value::is_null))
+}
+
+pub(super) fn features_off(text: &str) -> bool {
+    ["multi_agent", "multi_agent_v2", "apps", "plugins"]
+        .iter()
+        .all(|key| {
+            let mut rows = text
+                .lines()
+                .map(str::split_whitespace)
+                .filter(|row| row.clone().next() == Some(*key));
+            rows.next().is_some_and(|row| row.last() == Some("false")) && rows.next().is_none()
+        })
 }
 
 const UNMANAGED: &str = "No managed policy on this machine. Every setting belongs to the user.";
@@ -94,6 +132,38 @@ pub(super) fn matches_server(text: &str, pid: u32) -> bool {
             })
 }
 
+// T3's CLI takes the MCP origin from this separate file. Its policy
+// report alone would miss an origin change with the same PID and timestamp.
+#[derive(serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Endpoint {
+    version: u8,
+    pid: u32,
+    port: u16,
+    host: String,
+    origin: String,
+    owner_id: String,
+    server_version: String,
+    started_at: String,
+    managed_policy: (),
+}
+
+impl Endpoint {
+    pub(super) fn parse(bytes: &[u8], policy: &str, pid: u32) -> Option<Self> {
+        let record: Self = serde_json::from_slice(bytes).ok()?;
+        (record.version == 1
+            && record.pid == pid
+            && record.port > 0
+            && record.host == "127.0.0.1"
+            && record.origin == format!("http://127.0.0.1:{}", record.port)
+            && !record.owner_id.is_empty()
+            && record.server_version == crate::T3::VERSION
+            && matches_server(policy, pid)
+            && policy.contains(&format!("started {})", record.started_at)))
+        .then_some(record)
+    }
+}
+
 // T3 refreshes PATH from the user's login shell. Pin the existing CLI
 // explicitly in the private instance, including for automatic discovery.
 pub(super) fn settings(codex: &Path) -> Option<Vec<u8>> {
@@ -124,6 +194,71 @@ pub fn native_settings(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    #[ignore = "manual discovery of pinned binaries on a fresh hosted runner only"]
+    fn pinned_discovery() {
+        use std::{
+            env, fs,
+            process::{Command, Stdio},
+        };
+        assert_eq!(
+            env::var("RUNNER_ENVIRONMENT").as_deref(),
+            Ok("github-hosted")
+        );
+        assert!(exact(Path::new(REQUIREMENTS)));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["codex", "t3"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        let run = |tool: &str, args: &[&str]| {
+            let mut cmd = Command::new(env::var_os(tool).unwrap());
+            cmd.env_clear();
+            for key in [
+                "SystemRoot",
+                "SystemDrive",
+                "ComSpec",
+                "ProgramData",
+                "PATH",
+                "TMPDIR",
+                "TEMP",
+                "TMP",
+            ] {
+                if let Some(value) = env::var_os(key) {
+                    cmd.env(key, value);
+                }
+            }
+            let child = cmd
+                .current_dir(root)
+                .env("HOME", root)
+                .env("USERPROFILE", root)
+                .env("T3CODE_HOME", root.join("t3"))
+                .env("CODEX_HOME", root.join("codex"))
+                .env("DO_NOT_TRACK", "1")
+                .env("NO_COLOR", "1")
+                .stdin(Stdio::null())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(child.status.success(), "unsuccessful {tool} command");
+            String::from_utf8(child.stdout).unwrap()
+        };
+        let cli = |args: &[&str]| run("AXIOM_FIXTURE_CODEX", &[&FLAGS[..], args].concat());
+        assert_eq!(
+            run("AXIOM_FIXTURE_CODEX", &["--version"]).trim(),
+            "codex-cli 0.178.0"
+        );
+        assert!(mcp_denied(&cli(&PROBE)));
+        assert!(features_off(&cli(&["features", "list"])));
+        assert!(requirements_match(&cli(&[
+            "app-server",
+            "--print-startup-config"
+        ])));
+        assert_eq!(run("AXIOM_FIXTURE_T3", &["--version"]).trim(), "t3 v0.1.16");
+        assert!(offline(&run("AXIOM_FIXTURE_T3", &["policy", "show"])));
+    }
+
     #[test]
     fn exact_requirements_and_unique_effective_source_are_both_required() {
         let root = tempfile::tempdir().unwrap();
@@ -157,13 +292,32 @@ mod tests {
         ] {
             assert!(!mcp_denied(&bad));
         }
-        let features = "multi_agent deprecated false\nmulti_agent_v2 stable false\n";
-        assert!(delegation_off(features));
-        assert!(!delegation_off("multi_agent_v2 stable false"));
-        assert!(!delegation_off(&features.repeat(2)));
-        assert!(!delegation_off(
+        let features = "apps stable false\nplugins stable false\nmulti_agent deprecated false\nmulti_agent_v2 stable false\n";
+        assert!(features_off(features));
+        assert!(!features_off("multi_agent_v2 stable false"));
+        assert!(!features_off(&features.repeat(2)));
+        assert!(!features_off(
             &features.replace("stable false", "stable true")
         ));
+    }
+
+    #[test]
+    fn reject_other_routes_and_implicit_app_connections() {
+        let data = serde_json::json!({"appServerVersion":"0.178.0","configRequirements":{"requirements":{
+            "allowedLoginMethods":["chatgpt"],"modelProvider":null, "modelProviders":null,
+            "allowedModelProviders":null,"chatgptBaseUrl":null,
+            "featureRequirements":{"apps":false,"plugins":false,"multi_agent":false,"multi_agent_v2":false}
+        }}}).to_string();
+        assert!(requirements_match(&data));
+        for change in [
+            data.replace("chatgpt\"", "api\""),
+            data.replace("\"apps\":false", "\"apps\":true"),
+            data.replace("\"chatgptBaseUrl\":null", "\"chatgptBaseUrl\":\"other\""),
+            data.replace("\"modelProvider\":null", "\"modelProvider\":\"custom\""),
+            data.replace("plugins", "missing"),
+        ] {
+            assert!(!requirements_match(&change));
+        }
     }
 
     #[test]
@@ -185,6 +339,21 @@ mod tests {
             "{UNMANAGED}\n\nThe running server (pid 42, started 2026-12-21T11:04:21.001Z) runs without a policy, as installed.\n"
         );
         assert!(matches_server(&live, 42));
+        let state = serde_json::json!({"version":1,"pid":42,"host":"127.0.0.1","port":3773,"origin":"http://127.0.0.1:3773","startedAt":"2026-12-21T11:04:21.001Z","serverVersion":"0.1.16","managedPolicy":null,"ownerId":"original"}).to_string();
+        let original = Endpoint::parse(state.as_bytes(), &live, 42).unwrap();
+        assert!(
+            Endpoint::parse(
+                state.replace("http://127.0.0.1", "http://other").as_bytes(),
+                &live,
+                42
+            )
+            .is_none()
+        );
+        assert!(Endpoint::parse(state.replace(".001Z", ".002Z").as_bytes(), &live, 42).is_none());
+        assert!(
+            Endpoint::parse(state.replace("3773", "3774").as_bytes(), &live, 42).unwrap()
+                != original
+        );
         assert!(!offline(&live));
         assert!(!matches_server(&down, 42));
         assert!(!matches_server(&live, 4));

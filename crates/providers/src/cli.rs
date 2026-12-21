@@ -290,10 +290,8 @@ async fn execute_bounded(
         .parent()
         .filter(|dir| dir.is_absolute())
         .ok_or(InvocationError::NotStarted(DiscoveryError::InvalidPath))?;
-    // The original default home is available only for bounded queries.
-    // Keep the entire filesystem read-only inside this CLI child. Never
-    // initialize the user's profile or fall back if isolation is unavailable.
-    #[cfg(target_os = "linux")]
+    // A default home is reserved for bounded reconciliation of a previously
+    // initialized environment. A fresh home must not be initialized by a read.
     let mut command =
         if config::unconfigured() && args != ["--version"] && !args.ends_with(&["--help"]) {
             if !matches!(
@@ -313,46 +311,56 @@ async fn execute_bounded(
             if !initialized_home(&home).await {
                 return Err(InvocationError::NotStarted(DiscoveryError::Denied));
             }
-            let mut query = Command::new("/usr/bin/bwrap");
-            query
-                .args([
-                    "--die-with-parent",
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "--dev",
-                    "/dev",
-                    "--proc",
-                    "/proc",
-                    "--",
-                ])
-                .arg(path)
-                .env("T3CODE_HOME", home);
+            #[cfg(target_os = "linux")]
+            let mut query = {
+                let mut query = Command::new("/usr/bin/bwrap");
+                query
+                    .args([
+                        "--die-with-parent",
+                        "--ro-bind",
+                        "/",
+                        "/",
+                        "--dev",
+                        "/dev",
+                        "--proc",
+                        "/proc",
+                        "--",
+                    ])
+                    .arg(path);
+                query
+            };
+            #[cfg(not(target_os = "linux"))]
+            let mut query = {
+                if !tokio::fs::symlink_metadata(home.join("userdata/server-runtime.json"))
+                    .await
+                    .is_ok_and(|m| m.is_file() && m.len() <= 4096)
+                {
+                    return Err(InvocationError::NotStarted(DiscoveryError::Denied));
+                }
+                Command::new(path)
+            };
+            query.env("T3CODE_HOME", home);
             query
         } else {
             Command::new(path)
         };
     #[cfg(not(target_os = "linux"))]
-    let mut command = {
-        if config::unconfigured() && args != ["--version"] && !args.ends_with(&["--help"]) {
-            return Err(InvocationError::NotStarted(DiscoveryError::Denied));
+    if config::WorkerPaths::saved().is_ok_and(|saved| saved.is_some()) {
+        native::clean_environment(&mut command);
+        if !args.ends_with(&["--help"]) {
+            match args {
+                ["thread", "start" | "send", ..] | ["project", "add", ..] => {
+                    native::before_effect(path)
+                        .await
+                        .map_err(InvocationError::NotStarted)?
+                }
+                ["thread" | "project" | "environment" | "status", ..] => native::check_query(path)
+                    .await
+                    .map_err(InvocationError::NotStarted)?,
+                _ => (),
+            }
         }
-        if matches!(
-            args,
-            ["thread", "start" | "send", ..] | ["project", "add", ..]
-        ) && !args.ends_with(&["--help"])
-            && config::WorkerPaths::saved().is_ok_and(|v| v.is_some())
-        {
-            native::before_effect(path)
-                .await
-                .map_err(InvocationError::NotStarted)?;
-        }
-        let mut command = Command::new(path);
-        if config::WorkerPaths::saved().is_ok_and(|saved| saved.is_some()) {
-            native::clean_environment(&mut command);
-        }
-        command
-    };
+    }
     if let Some(home) = config::home() {
         command.env("T3CODE_HOME", home);
     }

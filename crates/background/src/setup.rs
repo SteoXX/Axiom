@@ -38,6 +38,12 @@ pub struct Configuration {
     pub advertised: Option<AdvertisedModels>,
 }
 
+impl Configuration {
+    fn needs_profile(&self) -> bool {
+        !self.saved && (!cfg!(target_os = "linux") || self.overrides.home.as_os_str().is_empty())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
     Save(WorkerPaths),
@@ -81,10 +87,11 @@ impl Supervisor {
         Ok(Self::default())
     }
 
-    pub(crate) async fn stop(&self) {
+    pub(crate) async fn stop(&self) -> Result<(), ServiceFailure> {
         if let Some(child) = self.session.lock().await.child.take() {
-            child.stop().await;
+            stop_child(child).await?;
         }
+        Ok(())
     }
 
     fn snapshot(&self) -> (RequestId, Option<Service>) {
@@ -132,6 +139,10 @@ impl Context {
         });
         config.tools = tools;
         #[cfg(not(target_os = "linux"))]
+        if !config.overrides.codex.as_os_str().is_empty() {
+            config.problem.get_or_insert(ServiceFailure::Configuration);
+        }
+        #[cfg(not(target_os = "linux"))]
         if config.tools.system_policy {
             config.tools.system_policy = tokio::task::spawn_blocking(|| {
                 trusted_policy(std::path::Path::new(axiom_providers::REQUIREMENTS))
@@ -154,10 +165,7 @@ impl Context {
             _ => None,
         };
         let service = owned.unwrap_or_else(|| {
-            if !configuration.saved
-                && (!cfg!(target_os = "linux")
-                    || configuration.overrides.home.as_os_str().is_empty())
-            {
+            if configuration.needs_profile() {
                 Service::NeedProfile
             } else if configuration.problem.is_none()
                 && configuration.tools.problem().is_none()
@@ -224,7 +232,7 @@ impl Context {
         match action {
             Action::Stop if owned => {
                 let child = session.child.take().ok_or(Stale)?;
-                child.stop().await;
+                stop_child(child).await?;
             }
             Action::Stop => return Err(Stale),
             _ if owned => return Err(Busy),
@@ -241,9 +249,7 @@ impl Context {
             }
             Action::Start => {
                 let config = self.configuration().await;
-                if !config.saved
-                    && (!cfg!(target_os = "linux") || config.overrides.home.as_os_str().is_empty())
-                {
+                if config.needs_profile() {
                     return Err(InvalidHome);
                 }
                 if let Some(error) = config.problem.or_else(|| config.tools.problem()) {
@@ -289,4 +295,14 @@ fn trusted_policy(path: &std::path::Path) -> bool {
 fn trusted_worker(directory: &std::path::Path, home: &std::path::Path) -> bool {
     trusted_policy(std::path::Path::new(axiom_providers::REQUIREMENTS))
         && profile::check(directory, home, false).is_ok()
+}
+
+async fn stop_child(child: axiom_providers::WorkerService) -> Result<(), ServiceFailure> {
+    #[cfg(target_os = "linux")]
+    {
+        child.stop().await;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    child.stop().await
 }

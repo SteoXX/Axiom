@@ -74,9 +74,15 @@ impl Owned {
         matches!(self.guardian.try_wait(), Ok(None))
     }
 
-    pub(super) async fn stop(mut self) {
+    pub(super) async fn stop(mut self) -> Result<(), ServiceFailure> {
         self.guardian.stdin.take();
-        let _ = timeout(Duration::from_secs(5), self.guardian.wait()).await;
+        // The guardian bounds TERM itself, then kills and reaps the group
+        // leader. An IPC timeout must not release the home lock early.
+        if self.guardian.wait().await.is_ok_and(|s| s.success()) {
+            Ok(())
+        } else {
+            Err(DiscoveryError::Failed.into())
+        }
     }
 }
 
@@ -194,6 +200,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_abnormal_guardian_exit_cannot_confirm_stop() {
+        let guardian = Command::new("/usr/bin/false").spawn().unwrap();
+        assert!(Owned { guardian, pid: 2 }.stop().await.is_err());
+    }
+
+    #[tokio::test]
     async fn handshake_requires_a_launched_service() {
         assert!(guardian_entry().is_none());
         let root = tempfile::tempdir().unwrap();
@@ -265,7 +277,7 @@ while [ ! -e exit ]; do sleep 0.02; done
             assert!(service.running());
             drop(keeper);
             match action {
-                "stop" => service.stop().await,
+                "stop" => service.stop().await.unwrap(),
                 "drop" => drop(service),
                 "engine-killed" => service.guardian.kill().await.unwrap(),
                 _ => {
