@@ -35,7 +35,7 @@ An unmet required criterion still blocks regardless of a finding label. Treat pu
 
 A reviewer receives the brief, candidate diff and check results in a separate session. A finding records severity, affected behavior, evidence, stable identity, owner and disposition. Group repeats by behavior, affected area and reproduction rather than wording or line number. A new commit alone does not reset counters.
 
-One repair cycle starts when a reviewed candidate is sent for changes and ends with verification of the resulting candidate. The initial review is free of repair cycles. Multiple findings handled together use one cycle. If one problem persists after two consecutive attempts, stop auto-repair for that problem even if a third overall cycle remains. An unresolved blocker produces one decision. Ignore cosmetic churn and avoid requiring multiple empty reviews.
+One repair cycle starts when a reviewed candidate or an eligible [failed integration](#recovery-after-failed-integrated-checks) is sent for changes and ends with verification of the resulting candidate. The initial review is free of repair cycles. Multiple findings handled together use one cycle. If one problem persists after two consecutive attempts, stop auto-repair for that problem even if a third overall cycle remains. An unresolved blocker produces one decision. Ignore cosmetic churn and avoid requiring multiple empty reviews.
 
 ## Delivery predicate
 

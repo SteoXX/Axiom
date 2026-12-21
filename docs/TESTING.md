@@ -29,6 +29,20 @@ python3 scripts/check_docs.py
 
 Use Nextest for parallel suites once installed and retain doctest coverage separately. Tests that require live accounts must be explicit, isolated and excluded from routine PR jobs.
 
+## Offline repair qualification
+
+Use a normal development checkout with Git and Python 3 available. The [M12F.1 fixtures](m12f1.md) create disposable repositories and profiles. They require no account, service, provider launcher or live ledger.
+
+```sh
+cargo test --locked -p axiom-providers --lib criteria_tests
+cargo test --locked -p axiom-engine --lib verification
+cargo test --locked -p axiom-infrastructure --test planning reported
+cargo test --locked -p axiom-background --test reattach grouped_recovery
+cargo test --locked -p axiom-desktop contextual_consent
+```
+
+On Linux the synthetic adapter captures the actual worker input. The [journal fixtures](../crates/infrastructure/tests/review_tests/graph/inspection/reported/promotion/recovery.rs) check three successive Git revisions and an independent review response. Compare the failed receipts, cycle and attempt counts, and the final delivery preview. The [detached workflow](../crates/background/tests/reattach/automation.rs) expects three simulated worker starts and a separate review. Losing the first correction acknowledgement must leave only two starts after restart. A separate local command sentinel detects a check started without a committed intent.
+
 ## Live qualification budget
 
 For every new live qualification that launches agents through Axiom, including T3 Code, require GPT-6.2 Sol Medium (`gpt-6.2-sol`, `medium`) for planning and GPT-6.1 Terra High (`gpt-6.1-terra`, `high`) for implementation, review, fixes and every other role. Verify the exact pair in the available catalog without probe turns. Stop only the affected check on a mismatch, unsupported route or uncertain billing. Never substitute a model, effort or paid API. Keep product preferences, development agents and historical evidence independent of this test policy. Do not compare with direct Codex unless essential to diagnose a specific problem. Explain the need before starting.

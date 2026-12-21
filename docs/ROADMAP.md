@@ -167,10 +167,10 @@ The [second installed trial](m12d2.md) completed local automation. Independent v
 
 The [assisted M10 recovery](m12d3.md) retained the generated commits locally. Additional running-work regressions blocked delivery of [#90](https://github.com/SteoXX/Axiom/issues/90). The three trials remain separate. No change to release gates or the M9 hold.
 
+### M12F.1 · Reliable autonomous repair and complete acceptance criteria
+
+[Offline qualification](m12f1.md) covers [grouped acceptance](https://github.com/SteoXX/Axiom/issues/97), [bounded recovery](https://github.com/SteoXX/Axiom/issues/98), [desktop decisions and evidence](https://github.com/SteoXX/Axiom/issues/99) and [failure and restart checks](https://github.com/SteoXX/Axiom/issues/100). [ADR 030](adr/030-repair-criteria.md) separates acceptance from the worker check. [ADR 031](adr/031-verification-recovery.md) keeps existing grants one-shot. The [M12D.3 result](m12d3.md), Projects feature and M9 hold are unchanged. M12F.2 can use the full registered suite as a baseline for future selection work. General token optimization remains separate for M12F.3.
+
 ## Closing a milestone
 
 Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.
-
-### M12F.1 · Reliable autonomous repair and complete acceptance criteria
-
-Improve Axiom after [M12D.3](m12d3.md). Bind all selected [criteria](https://github.com/SteoXX/Axiom/issues/97) to their checks, support [bounded recovery](https://github.com/SteoXX/Axiom/issues/98), expose [consent and evidence](https://github.com/SteoXX/Axiom/issues/99) and [qualify offline](https://github.com/SteoXX/Axiom/issues/100). The [recovery decision](adr/031-verification-recovery.md) keeps existing grants one-shot. No live AI turns, changes to the Projects feature, release decision or change to the M9 hold. Suite selection and general token optimization remain separate future work.
