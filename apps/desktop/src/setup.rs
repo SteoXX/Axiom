@@ -156,12 +156,10 @@ pub(crate) fn Checks(language: Language) -> Element {
                         p { class:"notice",{tr("Check the profile permissions and reconnect from Settings.","Verifica i permessi del profilo e riconnettiti da Impostazioni.")} }
                     } else if checks.is_some() && git.is_none() {
                         p {class:"notice",{tr("Install Git or add it to PATH. Quit Axiom and reopen it to enable repository checks.","Installa Git o aggiungilo al PATH. Esci da Axiom e riaprilo per abilitare le verifiche dei repository.")}}
-                    } else {
-                        p { {tr("You can save drafts and browse projects offline. Git enables local repository checks.","Puoi salvare bozze e consultare progetti offline. Git abilita le verifiche locali dei repository.")} }
                     }
                 }
                 section {class:"workspace-block",
-                    h3 {"T3 Code" small {{tr("Optional","Facoltativo")}} }
+                    h3 {"T3 Code" small {{tr("Required for agents","Necessario per gli agenti")}} }
                     dl {
                         dt {"CLI"} dd { id:"setup-cli",
                             match current {
@@ -226,22 +224,6 @@ pub(crate) fn Checks(language: Language) -> Element {
                         }}
                     }
                 }
-                if let Some(check)=checks {
-                    p {{tr("Local Codex model cache (last 24 hours). Confirm access and remaining quota in T3 Code.","Cache locale dei modelli Codex (ultime 24 ore). Conferma accesso e quota residua in T3 Code.")}}
-                    dl {id:"setup-models",
-                        for (name,available) in [
-                            ("GPT-6.2 Sol · Medium",check.configuration.advertised.map(|a|a.sol_medium)),
-                            ("GPT-6.1 Terra · High",check.configuration.advertised.map(|a|a.terra_high)),
-                        ] {
-                            dt {"{name}"}
-                            dd {{match available {
-                                Some(true)=>tr("Listed","In elenco"),
-                                Some(_)=>tr("Pair unavailable in cache","Combinazione assente nella cache"),
-                                None=>unknown
-                            }}}
-                        }
-                    }
-                }
                 details { id:"setup-guide",
                     summary { {tr("Connect T3 Code", "Collega T3 Code")} }
                     p {{tr("Verify account, billing and quota in T3 Code. Axiom cannot send turns to linked environments. There is no local fallback.","Verifica account, costi e quota in T3 Code. Axiom non può inviare turni agli ambienti collegati. Non è previsto il ripiego locale.")}}
@@ -249,6 +231,25 @@ pub(crate) fn Checks(language: Language) -> Element {
                         if cfg!(target_os="linux") {
                             WorkerSetup { language, config:check.configuration.as_ref().clone(), revision:check.revision,
                                 service:check.service, pending, can_start }
+                        }
+                    }
+                }
+                if let Some(check)=checks {
+                    details {
+                        summary {{tr("Local Codex model cache (last 24 hours)", "Cache locale dei modelli Codex (ultime 24 ore)")}}
+                        p {{tr("Confirm access and remaining quota in T3 Code.", "Conferma accesso e quota residua in T3 Code.")}}
+                        dl {id:"setup-models",
+                            for (name,available) in [
+                                ("GPT-6.2 Sol · Medium",check.configuration.advertised.map(|a|a.sol_medium)),
+                                ("GPT-6.1 Terra · High",check.configuration.advertised.map(|a|a.terra_high)),
+                            ] {
+                                dt {"{name}"}
+                                dd {{match available {
+                                    Some(true)=>tr("Listed","In elenco"),
+                                    Some(_)=>tr("Pair unavailable in cache","Combinazione assente nella cache"),
+                                    None=>unknown
+                                }}}
+                            }
                         }
                     }
                 }

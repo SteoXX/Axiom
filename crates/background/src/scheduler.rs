@@ -102,6 +102,10 @@ impl Driver {
         self.state.lock().unwrap().worker_result(run, op, result);
     }
 
+    pub(crate) fn storage_failure(&self) {
+        self.state.lock().unwrap().error = Some(Error::Storage);
+    }
+
     pub(crate) fn wake(&self) {
         let mut state = self.state.lock().unwrap();
         state.requested = true;

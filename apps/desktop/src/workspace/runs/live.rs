@@ -94,6 +94,9 @@ pub(super) fn Pipeline(
                         .filter(|f| f.disposition==axiom_engine::inspection::Disposition::Disputed)
                         .map(|f|Some(f.owner.clone()))).collect::<Vec<_>>();
                 rsx!{
+                    if plan.is_some() {
+                        crate::planning::automation::Receipt {key:"{run}",run,language}
+                    }
                     if let Some(g)=plan && !tasks(g).is_empty(){
                         Execution { key:"{run}", language, discovery, focus, viewport, generation:g.clone(), decision:decision.cloned(), stops,
                             seconds:data.durations.get(&run).copied(), changes:current==WorkspaceView::Changes, navigate }
@@ -103,6 +106,7 @@ pub(super) fn Pipeline(
                             if let Some(g)=plan {
                                 p {"{language.inbox().plan} v{g.revision.0} · T3 Code · Codex · {language.model(g.model)}"}
                                 if g.state.pending(){p {"{language.workspace().pending}"}}
+                                {planning_thread(language,g)}
                             }
                             if let Some(d)=decision { DecisionLink {language, decision:d.clone(),focus,navigate} }
                             if let Some(e)=&entry.evidence {
@@ -118,6 +122,20 @@ pub(super) fn Pipeline(
                 }
             }}
         }else{p {"{language.history().empty}"}}
+    }
+}
+
+fn planning_thread(language: Language, generation: &Generation) -> Element {
+    let Some(binding) = &generation.binding else {
+        return rsx! {};
+    };
+    rsx! {
+        details {class:"thread-receipt",
+            summary {{language.translated("Planning thread","Thread di pianificazione")}}
+            code {"{generation.thread_title()}"}
+            code {"{language.messages().project_id} · {generation.t3_project}"}
+            code {"Thread · {binding.thread}"}
+        }
     }
 }
 
@@ -266,6 +284,7 @@ fn Execution(
                     focus.write().select_task(run,counterpart.clone());
                     navigate.call(other);
                 },"{language.view(other)} →"}
+                {planning_thread(language,&generation)}
                 crate::agents::Recorded {key:"{run}",run,language,planning:Some(generation.model)}
                 for selected in [task] {Facts {key:"{run}-{selected.id}-{operation:?}",language,details,task:selected.clone(),view:controls.clone(),scheduled:schedule.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
             }
@@ -366,26 +385,57 @@ fn Facts(
         })
         .unwrap_or_default();
     rsx! {
-        dl {
-            dt {"{l.agent}"} dd {"{language.graph_role(task.role)}"}
-            dt {"{l.machine}"} dd {"{machine}"}
-            dt {"{l.provider}"} dd {"{provider}"}
-            if writer {dt {"{l.profile}"} dd {
-                if let Some(worker)=worker {
-                    {language.model(match worker.profile {
-                        axiom_engine::clarification::Profile::LocalCodex=>axiom_engine::planning::Model::SolMedium,
-                        axiom_engine::clarification::Profile::TerraHigh=>axiom_engine::planning::Model::TerraHigh,
-                    })}
-                }else{"{unknown}"}
-            }}
-            else if !scheduled {dt {"{l.model}"} dd {"{unknown}"} dt {"{l.effort}"} dd {"{unknown}"}}
-            dt {"{l.usage}"} dd {"{unknown}"}
-            dt {"{l.cost}"} dd {"{unknown}"}
-            dt {"{l.attempts}"} dd {if let Some(t)=scheduled_task {"{t.attempts}"}else if let Some(d)=meta && d.attempts>0 {"{d.attempts}"}else{"{unknown}"}}
-            dt {"{l.duration}"} dd {code {"{elapsed(meta.and_then(|d|d.seconds),language)}"}}
-            dt {"{language.workspace().depends}"} dd {
-                if task.dependencies.is_empty() {"{language.graph().first}"}
-                else {{task.dependencies.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")}}
+        details {class:"thread-receipt task-evidence",
+            summary {"{language.history().evidence} · {language.workspace().checks}"}
+            div {class:"fact-section",
+                small {"{language.inbox().outputs}"}
+                for output in &task.outputs {p {"{output}"}}
+                small {"{language.workspace().checks}"}
+                for check in &task.checks {code {"#{check.criterion} · {check.command}"}}
+                small {"{language.history().evidence}"}
+                if status!=Some(TaskState::Succeeded) && (worker.is_some()||suite.is_some()){strong {class:"notice","{language.history().unverified}"}}
+                if let Some(e)=worker.and_then(|w|w.implementation.as_ref()?.evidence.as_ref()) {
+                    {crate::planning::check_evidence(language,e)}
+                }else if suite.is_none(){p {"{l.unavailable}"}}
+                if let Some(s)=suite{
+                    for (repo,sha) in &s.vector {code {"{repo} · {sha}"}}
+                    for (command,e) in s.commands.iter().zip(&s.evidence){
+                        code {"{command.command}"}
+                        {crate::planning::check_evidence(language,e)}
+                    }
+                }
+            }
+        }
+        if let Some(binding)=worker.and_then(|w|w.binding.as_ref()) {
+            details {class:"thread-receipt",
+                summary {{language.translated("Worker thread","Thread di sviluppo")}}
+                code {"{language.messages().project_id} · {binding.project}"}
+                code {"Thread · {binding.thread}"}
+            }
+        }
+        details {class:"thread-receipt",
+            summary {{language.translated("Agent, usage and dependencies","Agente, utilizzo e dipendenze")}}
+            dl {
+                dt {"{l.agent}"} dd {"{language.graph_role(task.role)}"}
+                dt {"{l.machine}"} dd {"{machine}"}
+                dt {"{l.provider}"} dd {"{provider}"}
+                if writer {dt {"{l.profile}"} dd {
+                    if let Some(worker)=worker {
+                        {language.model(match worker.profile {
+                            axiom_engine::clarification::Profile::LocalCodex=>axiom_engine::planning::Model::SolMedium,
+                            axiom_engine::clarification::Profile::TerraHigh=>axiom_engine::planning::Model::TerraHigh,
+                        })}
+                    }else{"{unknown}"}
+                }}
+                else if !scheduled {dt {"{l.model}"} dd {"{unknown}"} dt {"{l.effort}"} dd {"{unknown}"}}
+                dt {"{l.usage}"} dd {"{unknown}"}
+                dt {"{l.cost}"} dd {"{unknown}"}
+                dt {"{l.attempts}"} dd {if let Some(t)=scheduled_task {"{t.attempts}"}else if let Some(d)=meta && d.attempts>0 {"{d.attempts}"}else{"{unknown}"}}
+                dt {"{l.duration}"} dd {code {"{elapsed(meta.and_then(|d|d.seconds),language)}"}}
+                dt {"{language.workspace().depends}"} dd {
+                    if task.dependencies.is_empty() {"{language.graph().first}"}
+                    else {{task.dependencies.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")}}
+                }
             }
         }
         if let Some(Err(error))=source.as_ref(){p {role:"alert","{language.history_error(*error)}"}}
@@ -403,24 +453,6 @@ fn Facts(
             div {class:"fact-section",
                 small {"{checks.changed_files}"}
                 for file in &d.files {code {"{file}"}}
-            }
-        }
-        div {class:"fact-section",
-            small {"{language.inbox().outputs}"}
-            for output in &task.outputs {p {"{output}"}}
-            small {"{language.workspace().checks}"}
-            for check in &task.checks {code {"#{check.criterion} · {check.command}"}}
-            small {"{language.history().evidence}"}
-            if status!=Some(TaskState::Succeeded) && (worker.is_some()||suite.is_some()){strong {class:"notice","{language.history().unverified}"}}
-            if let Some(e)=worker.and_then(|w|w.implementation.as_ref()?.evidence.as_ref()) {
-                {crate::planning::check_evidence(language,e)}
-            }else if suite.is_none(){p {"{l.unavailable}"}}
-            if let Some(s)=suite{
-                for (repo,sha) in &s.vector {code {"{repo} · {sha}"}}
-                for (command,e) in s.commands.iter().zip(&s.evidence){
-                    code {"{command.command}"}
-                    {crate::planning::check_evidence(language,e)}
-                }
             }
         }
         if !findings.is_empty(){

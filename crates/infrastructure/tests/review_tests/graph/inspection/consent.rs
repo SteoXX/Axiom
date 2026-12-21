@@ -184,7 +184,32 @@ async fn only_proven_unsent_review_can_be_explicitly_requested_again_on_the_same
     let before = db.analytics(owner).await.unwrap().totals();
     assert_eq!((before.retries, before.interventions), (0, 0));
     reviewer.unsent = false;
-    let second = db.start_review(run, &reviewer).await.unwrap().unwrap();
+    let retry_id = RequestId::new();
+    let retry = db
+        .clone()
+        .with_input(retry_id, axiom_engine::analytics::Input::Review, false);
+    let second = retry.start_review(run, &reviewer).await.unwrap().unwrap();
+    let history = db.history(owner).await.unwrap();
+    assert_eq!(
+        history.entries[0].status,
+        axiom_engine::history::Status::Active
+    );
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let mut audit = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(dir.path().join("clarifications.sqlite3"))
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let receipt: (String, bool) =
+        sqlx::query_as("SELECT action, review_retry FROM run_inputs WHERE command_id=?")
+            .bind(retry_id.to_string())
+            .fetch_one(&mut audit)
+            .await
+            .unwrap();
+    assert_eq!(receipt, ("Review".into(), true));
+    audit.close().await.unwrap();
     assert_eq!(second.job.packet, first.job.packet);
     assert_ne!(second.job.id, first.job.id);
     assert!(!second.can_start(second.candidate().sequence));

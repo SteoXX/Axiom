@@ -232,6 +232,21 @@ pub async fn drive(
     threads: impl WorkerThreads,
     step: Step<'_>,
 ) -> Result<Observation, Error> {
+    let result = drive_step(db, launch, threads, step).await;
+    // Some errors precede settlement, including failure to open its
+    // transaction. Withdraw the grant even when no observation was written.
+    if result.is_err() {
+        db.interrupt_automation(launch.generation.input.run).await?;
+    }
+    result
+}
+
+async fn drive_step(
+    db: &SqliteJournal,
+    launch: &Launch,
+    threads: impl WorkerThreads,
+    step: Step<'_>,
+) -> Result<Observation, Error> {
     if matches!(step, Step::Start(_)) && !launch.may_start() {
         return Err(Error::Stale);
     }
@@ -399,9 +414,7 @@ async fn settle(
     observed: Observation,
     problem: Option<Error>,
 ) -> Result<Observation, Error> {
-    if !matches!(observed, Observation::Unknown if launch.lease.unknown)
-        && !matches!(observed, Observation::Running if !launch.lease.unknown)
-    {
+    if !matches!(observed, Observation::Running if !launch.lease.unknown) {
         db.observe(launch.lease.operation, observed)
             .await
             .map_err(journal_error)?;

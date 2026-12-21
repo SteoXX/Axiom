@@ -51,9 +51,9 @@ fn Summary(language: Language, totals: Totals) -> Element {
                 small {{l.translated("Runs without time","Esecuzioni senza tempo")}" · {t.active_missing}"}
             }
             div {
-                small {{l.translated("Interventions","Interventi")}}
-                strong {"{t.interventions}"}
-                small {{l.translated("Policy approvals","Approvazioni richieste")}" · {t.approvals}"}
+                small {{l.translated("Operator actions","Azioni utente")}}
+                strong {{l.amount(t.operator_actions,"")}}
+                small {{l.translated("Test actions","Azioni di test")}" · "{l.amount(t.test_actions,"")}}
             }
             div {
                 small {{l.translated("Retries","Nuovi tentativi")}}
@@ -138,10 +138,37 @@ fn Detail(
             code {"{id}"}
             div {class:"analytics-facts",
                 span {small {{l.translated("Elapsed","Tempo trascorso")}} {l.amount(run.elapsed_secs,"s")}}
-                span {small {{l.translated("Interventions / approvals","Interventi / approvazioni")}} "{run.interventions} / {run.approvals}"}
+                span {small {{l.translated("Operator actions","Azioni utente")}} {l.amount(run.inputs.map(|i|i.operator_actions),"")}}
                 span {small {{l.translated("Retries / fixes","Tentativi ripetuti / correzioni")}} "{run.retries} / {run.fixes}"}
                 span {small {{l.translated("Checks passed / failed","Verifiche superate / fallite")}} "{run.checks_passed} / {run.checks_failed}"}
                 span {small {{l.translated("Independent acceptance","Accettazione indipendente")}} "{accepted}"}
+            }
+            details {class:"run-usage",
+                summary {{l.translated("Decisions and permissions","Decisioni e autorizzazioni")}}
+                if let Some(i)=run.inputs {
+                    small {{l.translated("One action may grant several permissions. Do not add these counts together.","Una singola azione può concedere più autorizzazioni. Non sommare questi conteggi.")}}
+                    div {class:"analytics-facts",
+                        for (label, count) in [
+                            (l.translated("Steering interventions","Interventi di guida"), i.interventions),
+                            (l.translated("Plan approvals","Approvazioni del piano"),i.policy_approvals),
+                            (l.translated("Execution consents","Consensi di esecuzione"),i.execution_consents),
+                            (l.translated("Review consents","Consensi di revisione"),i.review_consents),
+                            (l.translated("Repair consents","Consensi di correzione"),i.correction_consents),
+                            (l.translated("Clarification answers","Risposte ai chiarimenti"),i.clarification_answers),
+                            (l.translated("Manual plan edits","Modifiche manuali al piano"),i.plan_edits),
+                            (l.translated("Manual retry requests","Richieste di ripetizione manuali"),i.manual_retry_requests),
+                            (l.translated("Automatic retries","Ripetizioni automatiche"),i.automatic_retries),
+                            (l.translated("Automatic repair batches","Cicli di correzione automatici"),i.automatic_correction_batches),
+                            (l.translated("Automatic plan approvals","Approvazioni automatiche del piano"),i.automatic_plan_approvals),
+                            (l.translated("Test actions","Azioni di test"),i.test_actions)
+                        ] {
+                            span {small {"{label}"} "{count}"}
+                        }
+                    }
+                } else {
+                    small {{l.translated("Unknown. This run lacks a complete record of who authorized each action.","Sconosciuto. Manca una registrazione completa di chi ha autorizzato ogni azione.")}}
+                    small {{l.translated("Recorded interventions / approvals (all sources)","Interventi / approvazioni registrati (tutte le fonti)")}" · {run.interventions} / {run.approvals}"}
+                }
             }
             details {class:"run-usage",
                 summary {{l.translated("Usage for this run","Consumi dell’esecuzione")}}

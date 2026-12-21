@@ -7,6 +7,19 @@ const MODELS: [Model; 4] = [
     Model::AstraHigh,
 ];
 
+pub(super) fn model_key(model: Option<Model>) -> String {
+    model.map_or_else(|| "Inherit".into(), |m| format!("{m:?}"))
+}
+
+fn copy_profile(profile: &Profile, preferred: Option<Model>) -> Change {
+    let Some(model) = preferred else {
+        return Change::Duplicate(profile.id);
+    };
+    let mut definition = profile.definition.clone();
+    definition.preferred = Some(model);
+    Change::Create(profile.role, definition)
+}
+
 #[component]
 fn ModelChoice(language: Language, fallback: bool, mut draft: Signal<Definition>) -> Element {
     let (label, empty, current) = if fallback {
@@ -145,6 +158,7 @@ pub(super) fn Editor(
     let l = language;
     let id = profile.id;
     let original = &profile.definition;
+    let mut copy_model = use_signal(|| None);
     let draft = use_signal(|| original.clone());
     let numbers = use_signal(|| {
         [
@@ -160,6 +174,7 @@ pub(super) fn Editor(
         .is_some_and(|d| Slot::ALL.into_iter().any(|slot| d.supported(slot)));
     let name = l.agent_name(&profile);
     let role = l.agent_role(profile.role);
+    let template = profile.clone();
     rsx! {
         div {class:"agent-panel","data-profile-id":"{id}","data-profile-version":"{profile.revision}",
             div {class:"agent-toolbar",
@@ -171,11 +186,44 @@ pub(super) fn Editor(
                         " · v{profile.revision}"
                     }}
                 }
-                button { id:"agent-duplicate", disabled:locked||dirty,onclick:move |_|submit.call(Change::Duplicate(id)),{l.translated("Duplicate","Duplica")}}
+                if !profile.builtin {
+                    button { id:"agent-duplicate", disabled:locked||dirty,onclick:move |_|submit.call(Change::Duplicate(id)),{l.translated("Duplicate","Duplica")}}
+                }
+            }
+            div {class:"agent-use",
+                h3 {{l.translated("Use for new runs","Usa per le prossime esecuzioni")}}
+                div {class:"agent-actions",
+                    for slot in Slot::ALL {
+                        button {id:"agent-select-{slot:?}",disabled:locked||dirty||selected.contains(&slot),aria_pressed:selected.contains(&slot),
+                            onclick:move |_|submit.call(Change::Select(slot,id)),
+                            if selected.contains(&slot) {"✓ "}"{l.slot(slot)}"
+                        }
+                    }
+                }
+                if dirty {
+                    small {{l.translated("Save the revision before assigning a role.", "Salva la revisione prima di assegnare un ruolo.")}}
+                } else if !profile.builtin {
+                    small {{l.translated("Custom planning needs a dedicated T3 worker profile. An unsupported selection blocks launch.","La pianificazione personalizzata richiede un profilo T3 dedicato. Una scelta non supportata blocca l’avvio.")}}
+                }
             }
             if profile.builtin {
                 p {"{role.1}"}
                 p {{l.translated("Duplicate this profile to customize it. Its original settings stay available.","Duplica il profilo per personalizzarlo. Le impostazioni originali restano disponibili.")}}
+                div {class:"agent-copy",
+                    label {r#for:"agent-copy-model",{l.translated("Model for the project copy","Modello della copia del progetto")}}
+                    select {id:"agent-copy-model",disabled:locked,onchange:move |event| {
+                        copy_model.set(event.value().parse::<usize>().ok().and_then(|i|MODELS.get(i).copied()));
+                    },
+                        option {value:"",selected:copy_model().is_none(),{l.translated("Use run selection","Usa la scelta della richiesta")}}
+                        for (i,model) in MODELS.into_iter().enumerate() {
+                            option {value:"{i}",selected:Some(model)==copy_model(),"{l.model(model)}"}
+                        }
+                    }
+                    button { id:"agent-duplicate",class:"primary", "data-model":model_key(copy_model()), disabled:locked,
+                        onclick:move |_|submit.call(copy_profile(&template, copy_model())),
+                        {l.translated("Duplicate","Duplica")}
+                    }
+                }
                 div { class:"agent-baseline",
                     h3 {{l.translated("Execution defaults","Impostazioni di esecuzione")}}
                     dl {
@@ -202,20 +250,7 @@ pub(super) fn Editor(
                     button {id:"agent-reset",disabled:locked,onclick:move |_|submit.call(Change::Reset(id)),{l.translated("Reset to built-in","Ripristina predefinito")}}
                 }
             }
-            div {class:"agent-use",
-                h3 {{l.translated("Use for new runs","Usa per le prossime esecuzioni")}}
-                div {class:"agent-actions",
-                    for slot in Slot::ALL {
-                        button {id:"agent-select-{slot:?}",disabled:locked||dirty||selected.contains(&slot),aria_pressed:selected.contains(&slot),
-                            onclick:move |_|submit.call(Change::Select(slot,id)),
-                            if selected.contains(&slot) {"✓ "}"{l.slot(slot)}"
-                        }
-                    }
-                }
-                if !profile.builtin {
-                    small {{l.translated("Custom planning needs a dedicated T3 worker profile. An unsupported selection blocks launch.","La pianificazione personalizzata richiede un profilo T3 dedicato. Una scelta non supportata blocca l’avvio.")}}
-                }
-            }
+
         }
     }
 }
@@ -234,6 +269,34 @@ pub(super) fn tool_names(l: Language, d: &Definition) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_copies_preserve_grants_and_need_independent_assignment() {
+        let mut catalog = Catalog::default();
+        for slot in [Slot::Worker, Slot::Reviewer] {
+            let original = catalog.selected(slot).clone();
+            let change = copy_profile(&original, Some(Model::TerraHigh));
+            catalog = catalog.changed(change).unwrap();
+            assert_eq!(catalog.selected(slot), &original);
+            let copy = catalog.profiles.last().unwrap();
+            let mut expected = original.definition;
+            expected.preferred = Some(Model::TerraHigh);
+            assert_eq!(copy.definition, expected);
+            let id = copy.id;
+            catalog = catalog.changed(Change::Select(slot, id)).unwrap();
+        }
+        let pins = catalog.pins();
+        assert_ne!(
+            pins.agents[&Slot::Worker].profile.id,
+            pins.agents[&Slot::Reviewer].profile.id
+        );
+        for slot in Slot::ALL {
+            assert_eq!(
+                pins.agents[&slot].profile.definition.preferred,
+                (slot != Slot::Planner).then_some(Model::TerraHigh)
+            );
+        }
+    }
+
     #[test]
     fn invalid_numbers_do_not_reuse_the_last_valid_ceiling() {
         let d = Role::Developer.definition();

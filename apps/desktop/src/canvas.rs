@@ -195,6 +195,7 @@ pub fn Canvas(
 ) -> Element {
     let sessions = use_context_provider(workspace::Sessions::default);
     let mut catalog = use_signal(catalog::State::default);
+    use_context_provider(|| catalog);
     crate::pipeline::provide_driver(catalog, count);
     use_effect(move || catalog::dispatch(catalog, count, None));
     catalog::observe(catalog, count);
@@ -259,6 +260,13 @@ pub fn Canvas(
         .as_ref()
         .is_some_and(|p| (sessions.for_project(p).planning)());
     let navigate = EventHandler::new(select);
+    if current == WorkspaceView::Overview {
+        // Monitor links can change project and focus together. Only Canvas
+        // allocates project signals so they outlive both screens.
+        for project in &catalog.read().data.projects {
+            sessions.for_project(project);
+        }
+    }
     let content = match current {
         WorkspaceView::Inbox => {
             let focus = active.as_ref().map(|p| sessions.for_project(p).focus);

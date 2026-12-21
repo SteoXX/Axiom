@@ -141,10 +141,18 @@ fn Library(project: ProjectId, language: Language, initial: Catalog) -> Element 
                     let agent=current.selected(slot);
                     let key=agent.id;
                     rsx!{
-                        button { key:"{slot:?}", disabled:locked, "data-slot":"{slot:?}", aria_pressed:key==id,
+                        button { key:"{slot:?}", disabled:locked, "data-slot":"{slot:?}", "data-model":editor::model_key(agent.definition.preferred), aria_pressed:key==id,
                             onclick:move |_| choose(key),
                             span {class:"agent-symbol","{agent.definition.icon}"}
-                            div {small {"{lang.slot(slot)}"} strong {"{lang.agent_name(agent)}"}}
+                            div {
+                                small {"{lang.slot(slot)}"}
+                                strong {"{lang.agent_name(agent)}"}
+                                if !agent.definition.supported(slot) {
+                                    small {class:"notice",{lang.translated("Launch blocked","Avvio bloccato")}}
+                                } else {
+                                    small {{agent.definition.preferred.map(|m|lang.model(m)).unwrap_or_else(||lang.translated("Run selection","Scelta della richiesta"))}}
+                                }
+                            }
                             code {"v{agent.revision}"}
                         }
                     }
@@ -176,7 +184,7 @@ fn Library(project: ProjectId, language: Language, initial: Catalog) -> Element 
                                         onclick: move |_|choose(key),
                                         span {class:"agent-symbol","{entry.definition.icon}"}
                                         strong {"{lang.agent_name(entry)}"}
-                                        if !entry.builtin {code {"v{entry.revision}"}}
+                                        if !entry.builtin {code {"v{entry.revision} · " {key.to_string()[..6].to_owned()}}}
                                     }
                                 }
                             }}

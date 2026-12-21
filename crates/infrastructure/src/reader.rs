@@ -24,6 +24,9 @@ impl SqliteJournal {
             .map_err(|_| Error::Storage)?
         {
             SCHEMA_VERSION => Ok(Self {
+                automation: None,
+                input: None,
+                automation_owners: Default::default(),
                 instance: axiom_engine::ids::RequestId::new(),
                 pool,
                 start_profile: || Box::pin(async { Provider::default() }),

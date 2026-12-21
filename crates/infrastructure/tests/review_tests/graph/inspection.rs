@@ -1,4 +1,5 @@
 //! Real worktrees, process checks and SQLite. Only model replies are scripted.
+mod automation;
 mod consent;
 mod context;
 mod failure;

@@ -20,7 +20,7 @@ use axiom_engine::{
     product::{Action, Brief, Error, Field, Product, Proposal, Status},
 };
 use dioxus::prelude::*;
-pub(crate) use questions::{Decisions, pending_count, use_pending};
+pub(crate) use questions::{Decisions, needs_decision, pending_count, use_pending};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Editor {

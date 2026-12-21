@@ -238,6 +238,13 @@ impl Context {
         if self.stopping() {
             return Err(Error::Stopping);
         }
+        let mut scoped = self.clone();
+        if let Some(input) = request.command.input() {
+            let test = ["AXIOM_DESKTOP_SMOKE", "AXIOM_TEST_AUTOMATION"]
+                .iter()
+                .any(|key| std::env::var_os(key).is_some_and(|v| v == "1"));
+            scoped.db = scoped.db.with_input(request.id, input, test);
+        }
         match request.command {
             Command::Status => unreachable!(),
             Command::Pause { revision, paused } => {
@@ -255,12 +262,12 @@ impl Context {
                 Ok(Answer::Done)
             }
             Command::Schedule(command) => {
-                scheduler::dispatch(self, request.id, *command).await?;
+                scheduler::dispatch(&scoped, request.id, *command).await?;
                 Ok(Answer::Done)
             }
             Command::Workflow(command) => {
                 let _activity = changes.then(|| self.activity());
-                let result = workflows::dispatch(self, request.id, *command).await;
+                let result = workflows::dispatch(&scoped, request.id, *command).await;
                 Ok(Answer::Workflow(Box::new(result)))
             }
         }
@@ -297,6 +304,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
         .await
         .map_err(|_| Error::Storage)?
         .with_start_profile(|| Box::pin(WorkerCli::start_profile()));
+    db.expire_automation().await?;
     let mut listener = transport::Listener::bind(&profile)?;
     let instance = db.instance();
     let ctx = Context {

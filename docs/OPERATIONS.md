@@ -23,11 +23,15 @@ Each row describes the implementation. A package, successful native launch and a
 
 Intel Mac has no candidate. It needs a separate native build and installation campaign. The worker restriction also applies there. A Windows Server run does not qualify Windows 11.
 
+## Local feature automation
+
+An [optional grant](GETTING_STARTED.md#authorize-the-first-plan-to-continue) follows one eligible request through local checks and independent review. Inspect the current grant and choose **Revoke automation** in Pipeline, Plan review or Changes & delivery. Closing a window leaves the owner running. Quitting the engine ends the grant. After restart reconcile uncertain tasks in Inbox before choosing a manual continuation. A pause or expired grant does not refund any attempt. If storage is full, stop new work and free space outside the profile. A stale active label after a failed write cannot restore the lost owner.
+
 ## Troubleshooting
 
 Open **Settings → Setup and diagnostics**. On a new profile these checks also appear in Overview. Record the displayed versions, platform, engine state, most recent failure category and the operation that failed. Do not send profile files, paths, command output, conversations, receipts or credentials. **Check again** repeats discovery without sending a turn.
 
-- **Engine unavailable**. Check free space and owner access to the profile. A second client must speak IPC version 9. If an earlier owner is running, quit it from its original installation and environment. Do not delete the lock, force a restart or switch profiles to retry work.
+- **Engine unavailable**. Check free space and owner access to the profile. A second client must speak IPC version 10. If an earlier owner is running, quit it from its original installation and environment. Do not delete the lock, force a restart or switch profiles to retry work.
 - **Git unavailable**. Install Git separately and ensure the graphical session can find it. Repository checks also need the project's own toolchain. **Run missing checks** on a completed local candidate can run an authorized verifier offline. It cannot start a writer, reviewer or correction.
 - **CLI missing**. Choose the absolute T3 Code 0.1.16 executable in Setup, make it available on PATH or override it with an absolute `AXIOM_T3_PATH`. After changing the environment quit the engine and reopen Axiom. A running service does not establish authentication. Confirm the provider, model and billing in T3.
 - **Policy blocked**. Public T3 service controls cannot attest restrictions on the provider's nested delegation on Windows or macOS. Linux requires Python 3.10+, Bubblewrap with temporary overlay support, no existing system Codex policy, Codex CLI 0.178.0 with an existing ChatGPT login and a private, dedicated T3 home. Some Ubuntu environments restrict unprivileged user namespaces or lack the required overlay feature. Keep OS protections in place.
@@ -41,7 +45,7 @@ For an existing repository, create a project, attach the local checkout and regi
 
 Before updating, stop the engine and back up the entire profile privately, including associated files. Back up the independent T3 state using its own procedure. Do not move checkouts as part of installation. Axiom keeps prior snapshots until the owner removes them. Budget free space for a full database copy and migration work.
 
-The current SQLite schema is 24. When migrating an existing older journal, the engine takes a writer reservation, snapshots the committed database including WAL state, checks the schema and integrity and renames the verified copy to `backups/v<schema>-<id>/clarifications.sqlite3`. A snapshot can contain sensitive history. A partial file cannot be used for recovery. A failed backup or migration blocks startup and leaves the prior schema intact.
+The current SQLite schema is 27. When migrating an existing older journal, the engine takes a writer reservation, snapshots the committed database including WAL state, checks the schema and integrity and renames the verified copy to `backups/v<schema>-<id>/clarifications.sqlite3`. A snapshot can contain sensitive history. A partial file cannot be used for recovery. A failed backup or migration blocks startup and leaves the prior schema intact.
 
 1. Keep the failed profile and any WAL files together. Record the error category and version. Resolve storage or permission errors, then retry with the same installation. Never edit the schema version manually.
 2. If recovery is required, stop all owners. Restore the complete verified pre-update profile to a separate private location with the matching executable. A snapshot only covers SQLite. If using a verified snapshot for the database, put it into a fresh recovery copy with the matching ancillary files and no stale WAL or shared-memory files.

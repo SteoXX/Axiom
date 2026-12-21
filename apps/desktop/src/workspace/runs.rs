@@ -1,4 +1,5 @@
 mod live;
+mod monitor;
 use super::navigation::Icon;
 use super::*;
 use axiom_engine::{
@@ -46,6 +47,7 @@ pub(super) fn Dashboard(
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
     let id = project.id;
+    let mut refreshed = use_signal(|| 0u64);
     let mut snapshot = use_resource(move || {
         crate::lifecycle::epoch();
         load(id)
@@ -62,6 +64,7 @@ pub(super) fn Dashboard(
                 div { class: "implementation-actions",
                     button { id: "refresh-project", disabled: snapshot.read().is_none(), onclick: move |_| {
                         snapshot.restart();
+                        refreshed += 1;
                     }, "{copy.refresh}" }
                     if !project.archived {
                         if current == WorkspaceView::Overview {
@@ -83,7 +86,7 @@ pub(super) fn Dashboard(
                 None => rsx! { p { role: "status", "{language.catalog().loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.history_error(*error)}" } },
                 Some(Ok(data)) if current == WorkspaceView::Overview => rsx! {
-                    Overview { project: project.clone(), language, data: data.clone(), focus, navigate }
+                    Overview { project: project.clone(), language, data: data.clone(), focus, navigate, discovery, refreshed }
                 },
                 Some(Ok(data)) if live => rsx! {
                     live::Pipeline { language, data:data.clone(), discovery, focus, viewport, navigate, current, refresh:move |_|snapshot.restart() }
@@ -112,6 +115,7 @@ fn RunButton(
     language: Language,
     selected: bool,
     duration: Option<u64>,
+    #[props(default)] recovery: bool,
     onclick: EventHandler<()>,
 ) -> Element {
     let title = entry
@@ -123,7 +127,11 @@ fn RunButton(
         button { class: "run-row", "data-run": "{entry.run}", aria_pressed: selected, onclick: move |_| onclick.call(()),
             code { "{short(entry.run)}" }
             strong { "{title}" }
-            span { class: "run-status status-{entry.status:?}", "{language.run_status(entry.status)}" }
+            if recovery {
+                span {class:"run-status status-Waiting","{language.recovery().check}"}
+            } else {
+                span { class: "run-status status-{entry.status:?}", "{language.run_status(entry.status)}" }
+            }
             code { class:"elapsed", title:language.live().duration, "{elapsed(duration,language)}" }
         }
     }
@@ -131,6 +139,8 @@ fn RunButton(
 
 #[component]
 fn Overview(
+    discovery: Report,
+    refreshed: Signal<u64>,
     project: Project,
     language: Language,
     data: Snapshot,
@@ -138,6 +148,8 @@ fn Overview(
     navigate: EventHandler<WorkspaceView>,
 ) -> Element {
     let copy = language.workspace();
+    let products = crate::product::use_pending(Some(project.id));
+    let product_count = crate::product::pending_count(products);
     let recovering = crate::recovery::use_items(Some(project.id));
     let rows = recovering.read();
     let recovery = rows
@@ -160,7 +172,8 @@ fn Overview(
         })
         .take(5)
         .collect();
-    let pending = data.decisions.len()
+    let pending = product_count
+        + data.decisions.len()
         + data.stops.len()
         + recovery.len()
         + data
@@ -173,6 +186,13 @@ fn Overview(
         if pending > 0 {
             h2 { "{copy.waiting}" small { class: "badge", "{pending}" } }
             div { class: "decision-cards",
+                if product_count>0 {
+                    button {class:"decision-card",onclick:move |_|navigate.call(WorkspaceView::Product),
+                        Icon {view:WorkspaceView::Product}
+                        span {strong {"{language.view(WorkspaceView::Product)}"} small {"{copy.waiting}"}}
+                        span {aria_hidden:"true","→"}
+                    }
+                }
                 for notice in recovery {
                     button { key: "{notice.target:?}", class: "decision-card", "data-recovery-overview": "{notice.target.run()}",
                         onclick: move |_| {
@@ -257,6 +277,7 @@ fn Overview(
                 }
             }
         }
+        monitor::Monitor {language,discovery,navigate,refreshed}
         div { class: "overview-grid",
             div {
                 h2 { "{copy.open}" small { class: "badge", "{open.len()}" } }
@@ -266,7 +287,7 @@ fn Overview(
                         {{
                             let id = entry.run;
                             rsx! {
-                                RunButton { key: "{id}", language, selected: false, entry: entry.clone(), duration:data.durations.get(&entry.run).copied(),
+                                RunButton { key: "{id}", language, selected: false, recovery:recovery.iter().any(|r|r.target.run()==id && !r.terminal), entry: entry.clone(), duration:data.durations.get(&entry.run).copied(),
                                     onclick: move |_| {
                                         focus.write().run = Some(id);
                                         navigate.call(WorkspaceView::Runs);
@@ -459,7 +480,7 @@ fn Runs(
                         }}
                         {{
                             let id=g.input.run;
-                            rsx! { button { id:"open-review", class:"primary", onclick:move |_|{
+                            rsx! { button { id:"open-review", onclick:move |_|{
                                 focus.write().run=Some(id); navigate.call(WorkspaceView::Review);
                             }, "{language.plan().review} →" } }
                         }}

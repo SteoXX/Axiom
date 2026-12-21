@@ -19,6 +19,8 @@ To test just the engine without desktop libraries, run `cargo test --locked -p a
 
 Axiom will coordinate existing coding agents. A small bug may need one agent and a regression test. A feature spanning an API and a client can start with one shared contract, branch into independent worktrees and converge on a single tested candidate.
 
+[Get started on Ubuntu](docs/GETTING_STARTED.md) · [M12C workflow audit](docs/m12c.md)
+
 ## First delivery workflow
 
 1. Give the desktop a scoped change in an existing repository.

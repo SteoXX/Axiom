@@ -178,6 +178,25 @@ pub(super) async fn load(
     Ok(Some((s, g)))
 }
 
+/// Called inside the same write transaction as expiry or revocation.
+pub(super) async fn pause_automated(db: &mut SqliteConnection, run: RunId) -> Result<(), Error> {
+    if let Some((mut schedule, _)) = load(db, run).await?
+        && schedule.state == axiom_engine::scheduler::State::Running
+        && schedule.status() != axiom_engine::history::Status::Finished
+    {
+        let budget = history::capacity(db, run).await.map_err(storage)?;
+        schedule.control(Control::Pause, budget)?;
+        append(
+            db,
+            &schedule,
+            RequestId::new(),
+            Event::Control(Control::Pause),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn checked_snapshot(
     db: &mut SqliteConnection,
     expected: &Schedule,
@@ -515,7 +534,11 @@ impl SqliteJournal {
                 return Err(Error::Stale);
             }
         }
+        crate::automation::enqueue(&mut tx, self.automation.as_deref(), expected, request).await?;
         enqueue_pinned(&mut tx, request, &schedule, pins).await?;
+        self.record_input(&mut tx, schedule.run)
+            .await
+            .map_err(storage)?;
         tx.commit().await.map_err(storage)?;
         Ok(schedule)
     }
@@ -604,6 +627,7 @@ impl SqliteJournal {
             tx.commit().await.map_err(storage)?;
             return Ok(None);
         }
+        self.pause_orphaned_automation(&mut tx).await?;
         let mut queue = project_queue(&mut tx, provider, Scan::Current).await?;
         if checks_only {
             queue.retain(|row| {
@@ -876,7 +900,11 @@ impl SqliteJournal {
             return Err(Error::Limit);
         }
         schedule.control(command.clone(), budget)?;
+        crate::automation::interrupt(&mut tx, schedule.run).await?;
         append(&mut tx, &schedule, request, Event::Control(command)).await?;
+        self.record_input(&mut tx, schedule.run)
+            .await
+            .map_err(storage)?;
         tx.commit().await.map_err(storage)
     }
 
@@ -901,6 +929,10 @@ impl SqliteJournal {
         let before = schedule.tasks.clone();
         let outcome =
             integration::settle(&mut tx, &schedule, &generation, operation, observation).await?;
+        let stop = !matches!(outcome, Observation::Running | Observation::Succeeded);
+        if stop {
+            self.fence_automation(run);
+        }
         schedule.observe(operation, outcome)?;
         if before != schedule.tasks {
             append(
@@ -910,6 +942,11 @@ impl SqliteJournal {
                 Event::Observe(operation, outcome),
             )
             .await?;
+        }
+        // A newly reserved lease already reads as unknown. Even if its
+        // task snapshot is unchanged, end automation under this write lock.
+        if stop {
+            self.pause_orphaned_automation(&mut tx).await?;
         }
         tx.commit().await.map_err(storage)?;
         if outcome != observation {

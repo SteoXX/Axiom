@@ -418,6 +418,9 @@ if (Array.from(shell.querySelectorAll(".catalog-repo code")).map(e => e.textCont
 (await waitFor("#catalog-remove:enabled")).click();
 (await waitFor("#catalog-confirm:enabled")).click();
 await waitFor("#catalog-new[aria-pressed=true]:enabled");
+if (shell.querySelectorAll('[data-recover="41000000-0000-4000-8000-000000000001"]').length !== 1) {
+    throw new Error("Unassigned runs must share a single project recovery action");
+}
 
 // Only the visible question owns the draft. Changing language keeps it,
 // while switching questions must detach both the text and the submit action.
@@ -534,15 +537,35 @@ for (const index of [3, 4]) {
 dioxus.send("drafts");
 (await waitFor("#new-request:enabled")).click();
 await waitFor(`[data-draft="${projectId(4)}"]`);
-await enterDraft("#request-brief", "Draft 4");
+for (const [brief, hint] of [["Find bugs in checkout", "Journeys"], ["Il report non funziona", "Report"],
+    ["Build a new app", "Product"], ["Draft 4", "Feature"]]) {
+    await enterDraft("#request-brief", brief);
+    await waitFor(`[data-suggestion="${hint}"]`);
+    if (shell.querySelector(".request-repo input").checked) throw new Error("A suggestion selected a repository");
+}
+await enterDraft("#request-references", "docs/csv.md");
+const advanced = await waitFor(".request-editor details > summary");
+advanced.focus();
+if (document.activeElement !== advanced) throw new Error("Cannot reach advanced request fields");
+advanced.click();
+await waitFor(".request-editor details[open]");
+const mode = await waitFor("#request-mode:enabled");
+await waitFor("#authorize-automation:disabled");
+if (shell.querySelector("#authorize-automation").checked) throw new Error("Automation consent must start off");
+mode.value = "Supervised";
+mode.dispatchEvent(new Event("change", { bubbles: true }));
+(await waitFor("#request-save-mode:enabled")).click();
+await waitFor('#request-mode[data-saved="Supervised"]:enabled');
 await enterDraft("#request-criteria", "Criteria 4");
 await enterDraft("#request-conventions", "Conventions 4");
 // Wait for the settings-backed scope editor before toggling its repository.
 await waitFor("#planning-model:enabled");
+if (shell.querySelector("#authorize-automation")) throw new Error("Supervised mode offered automatic execution");
 (await waitFor(".request-repo input:enabled")).click();
 // The offline launch controls are disabled before and after selection.
 // The grant appears only once the project has processed the change.
 await waitFor(".request-scope .plan-grant");
+if ((await waitFor('[id^="plan-write-"]')).value !== "") throw new Error("Implicit write access");
 await waitFor("#generate-plan:disabled");
 await waitFor("#plan-consent:disabled");
 const model = await waitFor("#planning-model:enabled");
@@ -564,10 +587,14 @@ await switchTo(3, "draft");
 if ((await waitFor("#planning-model:enabled")).value !== "sol" || shell.querySelector("#request-brief").value || shell.querySelector(".request-repo input").checked) {
     throw new Error("Project inherited a previous request");
 }
+await waitFor('#request-mode[data-saved="Autonomous"]');
+if (shell.querySelector("#request-references").value) throw new Error("Shared request reference");
 await enterDraft("#request-brief", "Draft 3");
 await switchTo(4, "draft");
 if ((await waitFor("#planning-model:enabled")).value !== "sol-high" ||
     shell.querySelector("#request-brief").value !== "Draft 4" ||
+    shell.querySelector("#request-mode").value !== "Supervised" ||
+    shell.querySelector("#request-references").value !== "docs/csv.md" ||
     shell.querySelector("#request-criteria").value !== "Criteria 4" ||
     shell.querySelector("#request-conventions").value !== "Conventions 4" ||
     !shell.querySelector(".request-repo input").checked) {
@@ -593,6 +620,11 @@ if (!savedTask.textContent.includes("Project 4 task 2") || shell.querySelectorAl
 // a price. Refresh and switch presentation without replacing the graph.
 (await waitFor("#open-pipeline:enabled")).click();
 const currentTask = await waitFor('.live-inspector[data-task="step-2"]');
+const evidence = await waitFor(".live-inspector .task-evidence > summary");
+evidence.focus();
+if (document.activeElement !== evidence) throw new Error("Cannot focus task evidence");
+evidence.click();
+await waitFor(".live-inspector .task-evidence[open] .fact-section");
 const cost = shell.lang === "it" ? "Costo rilevato" : "Observed cost";
 const unknown = shell.lang === "it" ? "Sconosciuto" : "Unknown";
 if (!Array.from(currentTask.querySelectorAll("dt")).some(term =>
@@ -660,6 +692,20 @@ for (const index of [4, 3]) {
         throw new Error("Missing localized linked origin or offline notice");
     }
 }
+// Jump directly to a different project and verify both the picker and run.
+for (const index of [3, 4]) {
+    const row = await waitFor(`[data-monitor="${projectId(index)}"]`);
+    if (!row.textContent.includes(`Project ${index} running`) || !row.querySelector(".monitor-top button")
+        || !row.textContent.includes(initialLanguage === "it" ? "Controlla lo stato originale" : "Check original status")) {
+        throw new Error("Missing cross-project activity or Inbox");
+    }
+}
+const peerRun = "43000000-0000-4000-8000-000000000041";
+(await waitFor(`[data-monitor-run="${peerRun}"]`)).click();
+await waitFor(".live-workspace #run-switch");
+if (shell.querySelector("#project-switch").value !== projectId(4) ||
+    shell.querySelector("#run-switch").value !== peerRun) throw new Error("Monitor jump selected the wrong project or run");
+await switchTo(3, "dashboard");
 dioxus.send("agents");
 (await waitFor("#agents:enabled")).click();
 await waitFor('[data-agents-revision="0"]');
@@ -731,6 +777,31 @@ if (!shell.querySelector('.route-entry[data-chosen="true"] summary').textContent
 (await waitFor("#new-request:enabled")).click();
 await waitFor("#request-routing .route-log:nth-of-type(3)");
 if (!shell.querySelector("#request-routing").textContent.toLowerCase().includes("terra")) throw new Error("Lost project routing policy");
+// Save independent project copies through the same desktop controls as the
+// operator, then remount the library to verify the persisted assignments.
+(await waitFor("#agents:enabled")).click();
+for (const [role, slot, revision] of [["Developer", "Worker", 5], ["CodeReviewer", "Reviewer", 7]]) {
+    const template = `.agent-row[data-role="${role}"][data-template="true"]`;
+    (await waitFor(template + ":enabled")).click();
+    await waitFor(template + "[aria-pressed=true]");
+    const choice = await waitFor("#agent-copy-model:enabled");
+    choice.focus();
+    if (document.activeElement !== choice) throw new Error("Cannot focus project model choice");
+    choice.value = "2";
+    choice.dispatchEvent(new Event("change", { bubbles: true }));
+    (await waitFor('#agent-duplicate[data-model="TerraHigh"]:enabled')).click();
+    await waitFor(`[data-agents-revision="${revision}"]`);
+    (await waitFor(`#agent-select-${slot}:enabled`)).click();
+    await waitFor(`[data-agents-revision="${revision + 1}"] [data-slot="${slot}"][data-model="TerraHigh"]`);
+}
+(await waitFor("#new-request:enabled")).click();
+await waitFor(".agent-restrictions");
+(await waitFor("#agents:enabled")).click();
+await waitFor('[data-agents-revision="8"]');
+for (const slot of ["Worker", "Reviewer"]) {
+    await waitFor(`[data-slot="${slot}"][data-model="TerraHigh"]`);
+}
+await waitFor('[data-slot="Planner"][data-model="Inherit"]');
 dioxus.send("analytics");
 (await waitFor("#analytics:enabled")).click();
 await waitFor(".analytics-detail .route-history");

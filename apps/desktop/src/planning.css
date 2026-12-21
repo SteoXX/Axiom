@@ -64,3 +64,9 @@
 .publication-fields label { display:grid; gap:.3rem; min-width:0; font-size:.9rem; }
 .publication-fields input { min-width:0; background:#101113; border:1px solid #474b53; border-radius:.4rem; padding:.55rem; color:inherit; font:inherit; }
 .publication .plan-check span { color:inherit; }
+.plan-automation {border-top:1px solid var(--line);padding-top:.75rem;}
+.plan-automation span {color:inherit;}
+.automation-receipt {display:flex;flex-wrap:wrap;gap:.8rem;align-items:center;justify-content:space-between;margin-bottom:1.2rem;padding:.9rem 1rem;}
+.automation-receipt > div {flex:1 1 18rem;min-width:0;}
+.automation-receipt p {margin:.3rem 0;}
+#revoke-automation {color:#ffc66d;border-color:#715631;}

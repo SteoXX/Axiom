@@ -214,6 +214,7 @@ impl SqliteJournal {
             record.state = decision.into();
             record.remember(remote.clone());
             journal::append(&mut tx, &mut record, command).await?;
+            self.record_input(&mut tx, run).await.map_err(storage)?;
             tx.commit().await.map_err(storage)?;
             let Decision::Apply(effect) = decision else {
                 return Ok(record);

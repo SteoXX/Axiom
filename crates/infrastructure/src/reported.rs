@@ -149,6 +149,7 @@ impl SqliteJournal {
                 axiom_engine::planning::Error::Stale => Error::Stale,
                 _ => Error::Storage,
             })?;
+        self.record_input(&mut tx, run).await.map_err(storage)?;
         // A competing rescan, earlier promotion or interruption invalidates
         // the entire request. Dropping this transaction also restores overrides.
         for row in rows {

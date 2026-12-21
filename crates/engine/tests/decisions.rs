@@ -56,6 +56,10 @@ fn each_mode_distinguishes_plans_stages_publication_and_project_merge_opt_in() {
         ),
     ] {
         let frozen = settings(mode, true);
+        assert_eq!(frozen.permits_feature_automation(), simple == Continue);
+        let mut strict = frozen.clone();
+        strict.flags.get_mut(&Flag::ConfirmEveryPlan).unwrap().value = true;
+        assert!(!strict.permits_feature_automation());
         let p = policy(&frozen);
         assert_eq!(
             p.evaluate(Plan {

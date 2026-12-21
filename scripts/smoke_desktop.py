@@ -177,7 +177,8 @@ def main():
             raise SystemExit("Expected one local analytics export")
         data = exports[0].read_text(encoding="utf-8")
         report = json.loads(data)
-        if (report.get("schema_version") != 1
+        if (report.get("schema_version") != 2
+                or any(row["inputs"] is not None for row in report["runs"])
                 or report.get("units", {}).get("time") != "seconds"
                 or report["units"].get("money") != "millionths of USD"
                 or len(report.get("runs", [])) != 2

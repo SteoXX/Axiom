@@ -429,6 +429,7 @@ type Row = (
     Option<String>,
     Option<String>,
     Option<String>,
+    bool,
 );
 
 impl SqliteJournal {
@@ -445,7 +446,9 @@ impl SqliteJournal {
                     coalesce(s.status,progress.status), settings, summary,
                     (SELECT w.state FROM worker_steps w WHERE json_array_length(s.state,'$.tasks')=1
                      AND w.operation=json_extract(s.state,'$.tasks[0].operation')
-                     ORDER BY w.revision DESC LIMIT 1)
+                     ORDER BY w.revision DESC LIMIT 1),
+                    EXISTS(SELECT 1 FROM active_reviews WHERE run_id=runs.run_id)
+                    OR EXISTS(SELECT 1 FROM active_publications WHERE run_id=runs.run_id)
              FROM requests JOIN runs USING(request_id) JOIN progress USING(run_id)
              LEFT JOIN evidence USING(run_id,revision)
              LEFT JOIN current_schedules s USING(run_id)
@@ -457,7 +460,17 @@ impl SqliteJournal {
             let entries = rows
                 .into_iter()
                 .map(
-                    |(intent, run, created, revision, status, settings, evidence, worker)| {
+                    |(
+                        intent,
+                        run,
+                        created,
+                        revision,
+                        status,
+                        settings,
+                        evidence,
+                        worker,
+                        pending,
+                    )| {
                         let status = decode(&status)?;
                         let evidence = if let Some(worker) = worker {
                             let mut result = Event::feature(&decode(&worker)?)?.evidence;
@@ -474,7 +487,13 @@ impl SqliteJournal {
                                 .map_err(storage)?,
                             created,
                             revision,
-                            status,
+                            // A finished schedule can still be in review or delivery.
+                            // Keep the worker's own verification result above intact.
+                            status: if pending {
+                                axiom_engine::history::Status::Active
+                            } else {
+                                status
+                            },
                             settings: settings.as_deref().map(decode).transpose()?,
                             evidence,
                         })

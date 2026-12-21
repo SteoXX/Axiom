@@ -249,7 +249,7 @@ fn Effective(language: Language, settings: EffectiveSettings) -> Element {
     }
 }
 
-const MODES: [Autonomy; 4] = [
+pub(crate) const MODES: [Autonomy; 4] = [
     Autonomy::Assisted,
     Autonomy::Supervised,
     Autonomy::Autonomous,
@@ -300,6 +300,38 @@ impl Draft {
             flags: self.flags.clone(),
             autonomy: self.autonomy,
         })
+    }
+}
+
+pub(crate) async fn save_preferences(
+    project: ProjectId,
+    revision: i64,
+    scope: Scope,
+    patch: Overrides,
+    mut saved: Signal<Settings>,
+) -> Result<Settings, Error> {
+    match crate::lifecycle::submit(Command::Preferences(
+        project,
+        revision,
+        scope,
+        patch.clone(),
+    ))
+    .await
+    {
+        Ok(Reply::Preferences(result)) => *result,
+        _ => match journal().await {
+            Ok(db) => match db.settings(project).await {
+                Ok(settings) if settings.revision > revision && settings.layer(scope) == &patch => {
+                    Ok(settings)
+                }
+                Ok(settings) => {
+                    saved.set(settings);
+                    Err(Error::Unconfirmed)
+                }
+                Err(_) => Err(Error::Unconfirmed),
+            },
+            Err(_) => Err(Error::Unconfirmed),
+        },
     }
 }
 
@@ -420,20 +452,7 @@ fn SettingsPanel(
                         let revision = saved.peek().revision;
                         status.set(Save { busy:true, ..Save::default() });
                         spawn(async move {
-                            let result = match crate::lifecycle::submit(Command::Preferences(project,revision,current,patch.clone())).await {
-                                Ok(Reply::Preferences(result))=>*result,
-                                _=>match journal().await {
-                                    Ok(db)=>match db.settings(project).await {
-                                        Ok(settings) if settings.revision>revision && settings.layer(current)==&patch=>Ok(settings),
-                                        Ok(settings)=>{
-                                            saved.set(settings);
-                                            Err(Error::Unconfirmed)
-                                        }
-                                        Err(_)=>Err(Error::Unconfirmed),
-                                    },
-                                    Err(_)=>Err(Error::Unconfirmed),
-                                },
-                            };
+                            let result = save_preferences(project,revision,current,patch,saved).await;
                             match result {
                                 Ok(settings) => {
                                     draft.set(Draft::from(settings.layer(current)));

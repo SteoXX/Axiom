@@ -216,3 +216,127 @@ async fn v20_upgrade_preserves_run_and_does_not_infer_human_time_from_wall_time(
     assert!(report.runs[0].elapsed_secs.is_some());
     assert_eq!(report.runs[0].providers[0].confirmed_turns, 1);
 }
+
+#[tokio::test]
+async fn distinguish_a_single_operator_grant_from_its_writes_and_marked_test_commands() {
+    use axiom_engine::analytics::{Input, Inputs};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, a, mut request) = setup(dir.path()).await;
+    let db = p.journal.clone();
+    p.journal = db.clone().with_input(RequestId::new(), Input::Plan, false);
+    request.impacts.insert(Impact::SharedContract);
+    let g = scheduler::graph(&p, &a, &request, &["src"]).await;
+    let approve = db
+        .clone()
+        .with_input(RequestId::new(), Input::Approve, false);
+    let approved = edit(&approve, &g, Edit::Approve).await.unwrap();
+    let stale = db
+        .clone()
+        .with_input(RequestId::new(), Input::Approve, false);
+    assert!(edit(&stale, &g, Edit::Approve).await.is_err());
+    let launch = db
+        .clone()
+        .with_input(RequestId::new(), Input::Execute, false);
+    launch
+        .enqueue(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    let lease = db.reserve(&scheduler::provider()).await.unwrap().unwrap();
+    db.observe(lease.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    let current = scheduler::view(&db, &approved).await;
+    let retry = db.clone().with_input(RequestId::new(), Input::Retry, true);
+    retry
+        .control(RequestId::new(), &current, Control::Retry(lease.task.id))
+        .await
+        .unwrap();
+    let report = db.analytics(a.id).await.unwrap();
+    assert_eq!(
+        report.runs[0].inputs,
+        Some(Inputs {
+            operator_actions: 3,
+            policy_approvals: 1,
+            execution_consents: 1,
+            test_actions: 1,
+            ..Default::default()
+        })
+    );
+    assert_eq!(report.totals().interventions, 0);
+    assert_eq!(report.totals().operator_actions, Some(3));
+    assert_eq!(report.totals().test_actions, Some(1));
+    // A project containing an older run must not present a partial total.
+    p.journal = db.clone();
+    let old = scheduler::graph(&p, &a, &request, &["historical"]).await;
+    edit(&stale, &old, Edit::Approve).await.unwrap();
+    let mixed = db.analytics(a.id).await.unwrap();
+    assert!(
+        mixed
+            .runs
+            .iter()
+            .any(|r| r.run == old.input.run && r.inputs.is_none())
+    );
+    assert_eq!(mixed.totals().operator_actions, None);
+    assert_eq!(mixed.totals().test_actions, None);
+}
+
+#[tokio::test]
+async fn upgrade_early_v26_preserves_inputs_without_inventing_retry_coverage() {
+    use axiom_engine::analytics::Input;
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let g = scheduler::graph(&p, &project, &request, &["src"]).await;
+    p.journal.close().await;
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE run_inputs")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0026_interactions.sql"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO run_inputs(command_id,run_id,origin,action) VALUES (?,?,'Operator','Plan')",
+    )
+    .bind(RequestId::new().to_string())
+    .bind(g.input.run.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let old = db.analytics(project.id).await.unwrap();
+    assert_eq!(old.runs[0].inputs, None);
+    db.clone()
+        .with_input(RequestId::new(), Input::Execute, false)
+        .enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let mut audit = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(dir.path().join("clarifications.sqlite3"))
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let markers: Vec<Option<bool>> =
+        sqlx::query_scalar("SELECT review_retry FROM run_inputs ORDER BY rowid")
+            .fetch_all(&mut audit)
+            .await
+            .unwrap();
+    assert_eq!(markers, [None, Some(false)]);
+    audit.close().await.unwrap();
+    assert_eq!(
+        db.analytics(project.id)
+            .await
+            .unwrap()
+            .totals()
+            .operator_actions,
+        None
+    );
+}
