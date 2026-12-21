@@ -142,6 +142,10 @@ fn Detail(
                 span {small {{l.translated("Retries / fixes","Tentativi ripetuti / correzioni")}} "{run.retries} / {run.fixes}"}
                 span {small {{l.translated("Checks passed / failed","Verifiche superate / fallite")}} "{run.checks_passed} / {run.checks_failed}"}
                 span {small {{l.translated("Independent acceptance","Accettazione indipendente")}} "{accepted}"}
+                if let Some(inputs)=run.inputs {
+                    span {small {{l.translated("Steering interventions","Interventi di guida")}} "{inputs.interventions}"}
+                    span {small {{l.translated("Automatic repair batches","Cicli di correzione automatici")}} "{inputs.automatic_correction_batches}"}
+                }
             }
             details {class:"run-usage",
                 summary {{l.translated("Decisions and permissions","Decisioni e autorizzazioni")}}
@@ -149,7 +153,6 @@ fn Detail(
                     small {{l.translated("One action may grant several permissions. Do not add these counts together.","Una singola azione può concedere più autorizzazioni. Non sommare questi conteggi.")}}
                     div {class:"analytics-facts",
                         for (label, count) in [
-                            (l.translated("Steering interventions","Interventi di guida"), i.interventions),
                             (l.translated("Plan approvals","Approvazioni del piano"),i.policy_approvals),
                             (l.translated("Execution consents","Consensi di esecuzione"),i.execution_consents),
                             (l.translated("Review consents","Consensi di revisione"),i.review_consents),
@@ -158,7 +161,6 @@ fn Detail(
                             (l.translated("Manual plan edits","Modifiche manuali al piano"),i.plan_edits),
                             (l.translated("Manual retry requests","Richieste di ripetizione manuali"),i.manual_retry_requests),
                             (l.translated("Automatic retries","Ripetizioni automatiche"),i.automatic_retries),
-                            (l.translated("Automatic repair batches","Cicli di correzione automatici"),i.automatic_correction_batches),
                             (l.translated("Automatic plan approvals","Approvazioni automatiche del piano"),i.automatic_plan_approvals),
                             (l.translated("Test actions","Azioni di test"),i.test_actions)
                         ] {

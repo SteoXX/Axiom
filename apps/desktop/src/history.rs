@@ -523,6 +523,7 @@ fn SettingsPanel(
                 }
             }
             small { "{copy.guardrails}" }
+            small { "{language.verification().limits_help}" }
         }
     }
 }

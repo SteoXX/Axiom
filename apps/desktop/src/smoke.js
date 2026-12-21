@@ -834,6 +834,7 @@ for (const language of [nextLanguage, initialLanguage]) {
         !historical.textContent.includes("cart-check") ||
         !shell.querySelector(".defect-record[open] .notice")?.textContent.includes(missing) ||
         shell.querySelector("#journey-run") || shell.querySelector(".defect-record .bug-report") ||
+        shell.querySelector("#authorize-verification-recovery") ||
         !shell.querySelector(".defect-record .release-check:disabled") ||
         !shell.querySelector(".defect-evidence")?.textContent.includes("48000000-0000-4000-8000-000000000001")) {
         throw new Error("Linked project lost the offline observation or enabled local actions");
@@ -844,7 +845,7 @@ confirmedStop.click();
 (await waitFor(".defect-record .release-check:enabled")).click();
 await until(() => !shell.querySelector(".defect-record .release-check")
     && shell.querySelector('.defect-record [data-state="Inconclusive"]')
-    && !shell.querySelector(".defect-attempt,.defect-record .bug-report"),
+    && !shell.querySelector(".defect-attempt,.defect-record .bug-report,#authorize-verification-recovery"),
     () => "Acknowledging a lost check replayed it or exposed a repair");
 result = `${width}x${height}, Axiom, T3 setup, agent profiles, recovery, routing and analytics, offline projects and inbox, isolated tasks and drafts, blocked implementation, delivery and links, ${initialLanguage} -> ${nextLanguage}`;
 

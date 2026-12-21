@@ -94,8 +94,8 @@ pub(super) fn Pipeline(
                         .filter(|f| f.disposition==axiom_engine::inspection::Disposition::Disputed)
                         .map(|f|Some(f.owner.clone()))).collect::<Vec<_>>();
                 rsx!{
-                    if plan.is_some() {
-                        crate::planning::automation::Receipt {key:"{run}",run,language}
+                    if let Some(g)=plan {
+                        crate::planning::automation::Receipt {key:"{run}",run,language,repair:g.plan().is_some_and(|p|p.repair.is_some())}
                     }
                     if let Some(g)=plan && !tasks(g).is_empty(){
                         Execution { key:"{run}", language, discovery, focus, viewport, generation:g.clone(), decision:decision.cloned(), stops,
@@ -395,9 +395,13 @@ fn Facts(
                 small {"{language.history().evidence}"}
                 if status!=Some(TaskState::Succeeded) && (worker.is_some()||suite.is_some()){strong {class:"notice","{language.history().unverified}"}}
                 if let Some(e)=worker.and_then(|w|w.implementation.as_ref()?.evidence.as_ref()) {
+                    strong {{language.verification_stage(axiom_infrastructure::verification::Stage::TaskCheck)}}
                     {crate::planning::check_evidence(language,e)}
                 }else if suite.is_none(){p {"{l.unavailable}"}}
-                if let Some(s)=suite{
+                if let Some(s)=suite {
+                    if !s.commands.is_empty() {
+                        strong {{language.verification_stage(axiom_infrastructure::verification::Stage::Integrated)}}
+                    }
                     for (repo,sha) in &s.vector {code {"{repo} · {sha}"}}
                     for (command,e) in s.commands.iter().zip(&s.evidence){
                         code {"{command.command}"}

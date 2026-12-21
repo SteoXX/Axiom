@@ -68,6 +68,7 @@ fn Queue(
     let labels = language.inbox();
     let mut products = crate::product::use_pending(project);
     let mut recovery = crate::recovery::use_items(project);
+    let mut verification = crate::pipeline::verification::use_inbox(project);
     let mut items = use_resource(move || {
         crate::lifecycle::epoch();
         async move { journal().await?.inbox(project).await }
@@ -122,6 +123,7 @@ fn Queue(
         stops.restart();
         items.restart();
         recovery.restart();
+        verification.restart();
     };
     let mut submit = move |(context, answer): (Context, Option<Answer>)| {
         // A late event from a previously selected editor must never apply
@@ -183,10 +185,13 @@ fn Queue(
     let source = items.read();
     let recovering = recovery.read();
     let recovery_rows = recovering.as_ref().and_then(|r| r.as_ref().ok());
+    let verification_source = verification.read();
+    let verification_rows = verification_source.as_ref().and_then(|r| r.as_ref().ok());
     let entries = source.as_ref().and_then(|r| r.as_ref().ok());
     let count = crate::product::pending_count(products)
         + entries.map_or(0, Vec::len)
         + recovery_rows.map_or(0, Vec::len)
+        + verification_rows.map_or(0, Vec::len)
         + disputed
             .as_ref()
             .and_then(|r| r.as_ref().ok())
@@ -225,6 +230,18 @@ fn Queue(
                     crate::recovery::Items { language, notices: rows.clone(), open_run }
                 },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
+                None => rsx! {},
+            }
+            match verification_source.as_ref() {
+                Some(Ok(rows)) => rsx! {
+                    for row in rows {
+                        crate::pipeline::verification::Panel {
+                            key:"{row.run}-{row.sequence}-{row.operation:?}", language, view:row.clone(),
+                            disabled:cannot_submit, online:crate::workspace::ready(discovery), open_run
+                        }
+                    }
+                },
+                Some(Err(error)) => rsx! { p { role:"alert", class:"notice", "{language.review_error(*error)}" } },
                 None => rsx! {},
             }
             match disputed.as_ref() {
@@ -325,7 +342,7 @@ fn Queue(
                 None => rsx! { p { role: "status", "{labels.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
                 Some(Ok(rows)) if rows.is_empty() => rsx! {
-                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) && recovery_rows.is_some() {
+                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) && recovery_rows.is_some() && verification_rows.is_some() {
                         p { role: "status", "{labels.empty}" }
                     }
                 },

@@ -1,6 +1,7 @@
 //! Canvas projects journal snapshots and submits versioned scheduling commands.
 mod publication;
 pub(crate) mod review;
+pub(crate) mod verification;
 use crate::{
     canvas::{eligible, spawn_for_tool},
     discovery::Report,
@@ -91,6 +92,7 @@ pub(crate) struct Snapshot {
     pub automated: bool,
     exhausted_retries: BTreeSet<TaskId>,
     pub(crate) review: Option<review::View>,
+    pub(crate) verification: Option<axiom_infrastructure::verification::Recovery>,
     pub(crate) eligibility: Eligibility,
     pub operation: Option<axiom_engine::scheduler::OperationId>,
     pub worker: Option<Run>,
@@ -248,6 +250,11 @@ pub(crate) fn use_snapshot(
                 Some(_) => Some(review::View::load(&db, run).await.map_err(worker_error)?),
                 None => None,
             };
+            let verification = if schedule.is_some() {
+                db.verification(run).await.map_err(worker_error)?
+            } else {
+                None
+            };
             let exhausted_retries = match &schedule {
                 Some(s) => db.exhausted_retries(s).await.map_err(|_| Error::Storage)?,
                 None => BTreeSet::new(),
@@ -261,6 +268,7 @@ pub(crate) fn use_snapshot(
                 exhausted_retries,
                 automated,
                 review,
+                verification,
                 integration,
                 schedule,
                 operation,
@@ -467,31 +475,43 @@ pub(crate) fn ScheduleControls(
             let active=s.tasks.iter().any(|t|matches!(t.state,TaskState::Active(_)));
             let pending=s.tasks.iter().any(|t|matches!(t.state,TaskState::Queued(_)));
             let paused=s.state==State::Paused;
+            let fenced=snapshot.verification.as_ref().is_some_and(|v|matches!(v.blocked,
+                Some(axiom_infrastructure::verification::Block::Expired|axiom_infrastructure::verification::Block::Revoked)));
             let cancel=s.clone();
             let action=s.clone();
             let retries=if s.state!=State::Cancelled && snapshot.review.as_ref().is_some_and(|v|v.current.is_none()){
                 s.tasks.iter().filter(|t|t.state==TaskState::Failed && (
-                    (s.derived.is_empty() && t.operation==snapshot.operation) || s.standalone_check(&t.id)
-                )).map(|t|(t.id.clone(),s.derived.get(&t.id).cloned())).collect::<Vec<_>>()
+                    (s.derived.is_empty() && t.operation==snapshot.operation) || s.terminal_recheck(&t.id)
+                )).filter_map(|t| {
+                    let integrated = snapshot.verification.as_ref()
+                        .filter(|view| view.operation.is_some() && view.operation == t.operation);
+                    if integrated.is_some_and(|view| !view.can_retry) {
+                        return None;
+                    }
+                    Some((t.id.clone(),s.derived.get(&t.id).cloned(),integrated.is_some()))
+                }).collect::<Vec<_>>()
             }else{vec![]};
             let inspect=s.clone();
             rsx!{
                 div{class:"plan-actions pipeline-bar",
-                    strong {role:"status", {l.execution} " · " {s.tasks.iter().filter(|t|t.state==TaskState::Succeeded).count().to_string()} " / {s.tasks.len()}"}
+                    strong {role:"status", {l.execution} " · " {s.tasks.iter().filter(|t|t.state==TaskState::Succeeded).count().to_string()} " / {s.tasks.iter().filter(|t|t.state!=TaskState::Superseded).count()}"}
                     if (pending||active) && let Some(message)=snapshot.eligibility.message(language) {span {role:"status", "{message}"}}
                     if s.state==State::Cancelled && active {
                         span{ {l.cancel_requested} }
                     } else if paused {span{ {l.paused} }}
                     if (active||pending) && s.state!=State::Cancelled {
-                        button {id:"pause-schedule",onclick:move |_|send.call(Command::Control(action.clone(),if paused{Control::Resume}else{Control::Pause})),
-                            if paused {{l.resume}}else{{l.pause}}
+                        if !paused || !fenced {
+                            button {id:"pause-schedule",onclick:move |_|send.call(Command::Control(action.clone(),if paused{Control::Resume}else{Control::Pause})),
+                                if paused {{l.resume}}else{{l.pause}}
+                            }
                         }
                         button {id:"cancel-schedule",onclick:move |_|send.call(Command::Control(cancel.clone(),Control::Cancel)), {l.cancel} }
                     }
-                    for (id,owner) in retries {
+                    for (id,owner,integrated) in retries {
                         {{
                             let retry=s.clone();
-                            let writer=owner.is_none();
+                            let writer=owner.is_none()&&!integrated;
+                            let label=if integrated {language.verification().retry} else {l.retry};
                             let suffix=owner.map(|task|format!(" · {task}")).unwrap_or_default();
                             rsx!{
                                 if snapshot.exhausted_retries.contains(&id) {
@@ -499,7 +519,7 @@ pub(crate) fn ScheduleControls(
                                 } else {
                                     button {key:"{id}",id:writer.then_some("retry-schedule"),disabled:disabled||(writer&&!online),
                                         onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))),
-                                        "{l.retry}{suffix}"
+                                        "{label}{suffix}"
                                     }
                                 }
                             }
@@ -511,6 +531,11 @@ pub(crate) fn ScheduleControls(
                 }
             }
         }}
+        if let Some(view)=snapshot.verification {
+            verification::Panel {
+                key:"{view.run}-{view.sequence}-{view.operation:?}", language, view, disabled, online
+            }
+        }
     }
 }
 

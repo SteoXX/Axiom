@@ -4,6 +4,7 @@ use super::*;
 use axiom_engine::{
     defects::{Impact, Promotion, RepairState},
     ids::OperationId,
+    settings::{EffectiveSettings, Flag, Limit},
 };
 
 fn prompt(l: Language, problem: Error) -> &'static str {
@@ -14,6 +15,22 @@ fn prompt(l: Language, problem: Error) -> &'static str {
         Error::Stale=>l.translated("The selection or base changed. Refresh and check for an existing repair before continuing.", "La selezione o la base è cambiata. Aggiorna e verifica se esiste già una correzione prima di continuare."),
         Error::Uncertain|Error::Storage=>l.translated("The repair needs attention. Inspect the linked run and its checks before taking further action.", "La correzione richiede attenzione. Esamina l’esecuzione collegata e le verifiche prima di proseguire."),
     }
+}
+
+fn permits_recovery(settings: &EffectiveSettings) -> bool {
+    settings.permits_feature_automation()
+        && settings.flags[&Flag::IndependentReview].value
+        && settings.limits[&Limit::RepairCycles].value > 0
+        && settings.limits[&Limit::Attempts].value > 0
+}
+
+fn has_extended_consent(
+    automatic: bool,
+    consent: Option<&EffectiveSettings>,
+    current: Option<&EffectiveSettings>,
+) -> bool {
+    automatic
+        && current.is_some_and(|settings| permits_recovery(settings) && consent == Some(settings))
 }
 
 #[component]
@@ -29,6 +46,30 @@ pub(super) fn Choose(
     let mut selected = use_signal(BTreeSet::<OperationId>::new);
     let mut scope = use_signal(String::new);
     let mut automatic = use_signal(|| false);
+    let mut recovery_consent = use_signal(|| None::<EffectiveSettings>);
+    let settings = use_resource(move || {
+        crate::lifecycle::epoch();
+        async move {
+            journal()
+                .await
+                .ok()?
+                .settings(project)
+                .await
+                .ok()?
+                .effective()
+                .ok()
+        }
+    });
+    let config = settings.read();
+    let recovery_settings = config
+        .as_ref()
+        .and_then(Option::as_ref)
+        .filter(|s| permits_recovery(s));
+    let extended = has_extended_consent(
+        automatic(),
+        recovery_consent.read().as_ref(),
+        recovery_settings,
+    );
     let mut impact = use_signal(|| Impact::Uncertain);
     let mut busy = use_signal(|| false);
     let mut problem = use_signal(|| None);
@@ -65,10 +106,28 @@ pub(super) fn Choose(
             automatic: auto,
             impact: impact(),
         };
+        let current = settings.peek();
+        let still_extended = has_extended_consent(
+            auto,
+            recovery_consent.peek().as_ref(),
+            current.as_ref().and_then(Option::as_ref),
+        );
+        if extended != still_extended {
+            return;
+        }
+        let command = if still_extended {
+            let Some(consent) = recovery_consent.peek().clone() else {
+                return;
+            };
+            Command::PromoteRecovering(selection, Box::new(consent))
+        } else {
+            Command::Promote(selection)
+        };
+        recovery_consent.set(None);
         problem.set(None);
         busy.set(true);
         spawn(async move {
-            let result = match crate::lifecycle::submit(Command::Promote(selection)).await {
+            let result = match crate::lifecycle::submit(command).await {
                 Ok(Reply::RepairReport(reply)) => reply,
                 Err(axiom_background::Error::Paused | axiom_background::Error::Reconciling) => {
                     Err(Error::Denied)
@@ -110,7 +169,7 @@ pub(super) fn Choose(
                                             let id=row.operation;
                                             move |evt:FormEvent| {
                                                 if evt.checked(){selected.write().insert(id);}else{selected.write().remove(&id);}
-                                                automatic.set(false);impact.set(Impact::Uncertain);
+                                                automatic.set(false);recovery_consent.set(None);impact.set(Impact::Uncertain);
                                                 problem.set(None);
                                             }
                                         }
@@ -124,12 +183,13 @@ pub(super) fn Choose(
                         label {class:"repair-path",
                             {tr("Writable file or folder", "File o cartella in scrittura")} " · {repository_name(&head.probe.repository.registration.target)}"
                             input {id:"repair-prefix", placeholder:"src/checkout.rs",value:"{scope}",disabled:busy(),
-                                oninput:move |event|{scope.set(event.value());automatic.set(false);impact.set(Impact::Uncertain);problem.set(None);}}
+                                oninput:move |event|{scope.set(event.value());automatic.set(false);recovery_consent.set(None);impact.set(Impact::Uncertain);problem.set(None);}}
                         }
                         label {class:"repair-path",
                             {tr("Impact of the change","Impatto della modifica")}
                             select {id:"repair-impact",disabled:busy(),value:"{impact():?}",onchange:move |event|{
                                 automatic.set(false);
+                                recovery_consent.set(None);
                                 problem.set(None);
                                 impact.set(match event.value().as_str(){
                                     "Routine"=>Impact::Routine, "SharedContract"=>Impact::SharedContract,
@@ -150,14 +210,37 @@ pub(super) fn Choose(
                         p {{tr("T3 may have full access to the checkout. Axiom rejects changes outside this path and requires all registered checks and an independent review. This action never publishes or merges.", "T3 può avere accesso completo alla copia di lavoro. Axiom rifiuta modifiche esterne al percorso e richiede tutti i test registrati e una revisione indipendente. Questa azione non pubblica né integra le modifiche.")}}
                         if picked.iter().all(|r|r.automatic_severity()) {
                             label {class:"repair-auto",
-                                input {r#type:"checkbox",checked:automatic(),disabled:busy()||impact()==Impact::Uncertain,onchange:move |event|{automatic.set(event.checked());problem.set(None);}}
+                                input {r#type:"checkbox",checked:automatic(),disabled:busy()||impact()==Impact::Uncertain,onchange:move |event|{
+                                    automatic.set(event.checked());
+                                    recovery_consent.set(None);
+                                    problem.set(None);
+                                }}
                                 {tr("Authorize automatic repair and independent review via T3 Code, subject to project policy.", "Autorizza correzione automatica e revisione indipendente tramite T3 Code secondo le regole del progetto.")}
                             }
                         } else {
                             small {{tr("Low-severity selections require manual approval.", "Le selezioni con gravità bassa richiedono approvazione manuale.")}}
                         }
+                        if automatic() && let Some(s) = recovery_settings.cloned() {
+                            label {class:"repair-auto",
+                                input {r#type:"checkbox", id:"authorize-verification-recovery", checked:extended,
+                                    disabled:busy(), aria_describedby:"verification-recovery-limits",
+                                    onchange: {
+                                        let s = s.clone();
+                                        move |event: FormEvent| recovery_consent.set(event.checked().then(|| s.clone()))
+                                    }
+                                }
+                                {l.verification().opt_in}
+                            }
+                            small {id:"verification-recovery-limits",
+                                "{l.limit(Limit::RepairCycles)} · {s.limits[&Limit::RepairCycles].value} / "
+                                "{l.limit(Limit::Attempts)} · {s.limits[&Limit::Attempts].value}. "
+                                "{l.verification().revoke_help}"
+                            }
+                        }
                         button {class:"primary",id:"start-repair",disabled:!safe||busy(),onclick:start,
-                            {if automatic(){tr("Repair and review","Correggi e revisiona")}else{tr("Prepare plan for approval","Prepara piano da approvare")}} " · {n}"
+                            {if extended {tr("Repair with recovery","Correggi con recupero")}
+                            else if automatic(){tr("Repair and review","Correggi e revisiona")}
+                            else{tr("Prepare plan for approval","Prepara piano da approvare")}} " · {n}"
                         }
                     }
                 }
@@ -227,5 +310,36 @@ pub(super) fn Progress(
                 {if approval {l.translated("Open plan","Apri piano")}else{l.translated("Open run","Apri esecuzione")}} " →"
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_engine::settings::Settings;
+
+    #[test]
+    fn one_shot_and_changed_policy_require_fresh_recovery_consent() {
+        let baseline = Settings::default().effective().unwrap();
+        assert!(permits_recovery(&baseline));
+        assert!(!has_extended_consent(true, None, Some(&baseline)));
+        assert!(!has_extended_consent(
+            false,
+            Some(&baseline),
+            Some(&baseline)
+        ));
+        assert!(has_extended_consent(true, Some(&baseline), Some(&baseline)));
+        let mut changed = baseline.clone();
+        changed.revision += 1;
+        assert!(!has_extended_consent(true, Some(&baseline), Some(&changed)));
+        changed.limits.get_mut(&Limit::RepairCycles).unwrap().value = 0;
+        assert!(!has_extended_consent(true, Some(&changed), Some(&changed)));
+        changed = baseline.clone();
+        changed
+            .flags
+            .get_mut(&Flag::IndependentReview)
+            .unwrap()
+            .value = false;
+        assert!(!permits_recovery(&changed));
     }
 }

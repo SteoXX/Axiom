@@ -423,3 +423,40 @@ main {
   .overview-grid .run-row {grid-template-columns:minmax(0,1fr) auto;}
   .overview-grid .run-row strong {grid-column:1/-1;grid-row:2;white-space:normal;}
 }
+
+/* The same receipt opens in Inbox and Pipeline, including offline. */
+.verification-panel {
+  display: grid;
+  gap: .65rem;
+  padding: 1rem;
+  margin: .75rem 0 1.2rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.verification-panel .review-heading, .verification-panel .plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem 1.25rem;
+  align-items: baseline;
+}
+.verification-panel .review-heading > strong { font-size: 1.05rem; }
+.verification-panel .review-budget { font-variant-numeric: tabular-nums; }
+.verification-panel p, .verification-panel .notice { margin: 0; }
+.verification-panel p { display: flex; flex-wrap: wrap; gap: .3rem .6rem; }
+.verification-panel code { font-size: .85rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.verification-panel ul { margin: .45rem 0 0; padding: 0; list-style: none; }
+.verification-panel li {
+  margin: 0;
+  padding: .34rem 0;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .2rem .7rem;
+}
+.verification-panel li::before { display: none; }
+@media (min-width: 1050px) {
+  .verification-panel li { grid-template-columns: minmax(0, 1fr) minmax(0, 38%); }
+  .verification-panel li code { grid-area: 1 / 2 / span 2 / 3; align-self: center; }
+}

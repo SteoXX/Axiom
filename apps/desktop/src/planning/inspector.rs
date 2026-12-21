@@ -72,7 +72,7 @@ pub(super) fn Inspector(
                         }
                         if let Some(suite)=&record.suite {
                             if !suite.commands.is_empty() {
-                                strong {{language.pipeline().integrated}}
+                                strong {{language.verification_stage(axiom_infrastructure::verification::Stage::Integrated)}}
                                 if !suite.evidence.is_empty() && t.state!=axiom_engine::scheduler::TaskState::Succeeded {small {{language.pipeline().history}}}
                                 for (repo,sha) in &suite.vector {
                                     small {"{repo}"}
@@ -204,5 +204,11 @@ pub(crate) fn check_evidence(
 ) -> Element {
     rsx! {
         p {"{language.implementation_messages().exit_code} " {e.exit.map(|n|n.to_string()).unwrap_or_else(||"—".into())} " · {e.duration_ms} ms"}
+        if !e.output.trim().is_empty() {
+            details {
+                summary {"{language.verification().diagnostic}"}
+                pre {tabindex:"0", aria_label:language.verification().diagnostic, "{e.output}"}
+            }
+        }
     }
 }

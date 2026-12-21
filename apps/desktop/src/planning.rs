@@ -487,7 +487,9 @@ pub(crate) fn Review(
                     button {disabled:busy(), onclick:move |_|{feedback.set(None);reload();},"{language.workspace().refresh}"}
                 }
             }
-            automation::Receipt { key:"{run}",run,language }
+            automation::Receipt { key:"{run}",run,language,
+                repair:matches!(snapshot.read().as_ref(), Some(Ok((g,_))) if g.plan().is_some_and(|p|p.repair.is_some()))
+            }
             if let Some(e)=feedback.read().as_ref(){p {role:"alert",class:"notice","{language.plan_error(e)}"}}
             match snapshot.read().as_ref(){
                 None=>rsx!{ p {role:"status","{language.catalog().loading}"} },

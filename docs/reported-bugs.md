@@ -27,3 +27,7 @@ In **Plan review**, approve the plan and authorize execution separately. The T3 
 ## Offline verification
 
 Run `cargo test --locked -p axiom-infrastructure --test planning reported`. The [fixture](../crates/infrastructure/tests/review_tests/graph/inspection/reported.rs) compares a version file against a known good commit with Git. A two-path comparison such as `git diff --no-index` protects both operands because either could be the expected result. It checks a dirty source, exact and mismatched failures, a pass, duplicate requests, restart, stale input, scope limits, failed integration and a reviewed correction. Git, subprocess checks and SQLite are real. Worker edits and independent review responses are scripted. This test makes no live interoperability claim.
+
+## Continue a failed repair
+
+When a fixed local repair passes its worker check but fails integrated verification, inspect the candidate and independent results in Pipeline. [Recovery](journeys.md#inspect-a-failed-integration) can reuse an eligible revision with one explicit decision. Earlier authorizations keep their original one-shot scope. The recovery feature never changes the registered checks or makes an interrupted check count as evidence.
