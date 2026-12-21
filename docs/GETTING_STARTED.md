@@ -90,7 +90,7 @@ Open **Defects**. Select a repository and a registered check under **Analyze use
 
 ![Selecting trusted checks for an offline analysis](images/m12c/defects.png)
 
-For a known problem choose **Report a bug**. Give the steps, expected and actual result, environment and a reproducible assertion. Choose **Run regression**. An unconfirmed report needs more evidence. For confirmed defects choose a narrow write scope, a separate wider test suite and the correct impact. Use **Repair and review** for an eligible group, or prepare a plan and approve its scope first. See the [reported bug walkthrough](reported-bugs.md) for a generated assertion. Public filing is separate.
+For a known problem choose **Report a bug**. Give the steps, expected and actual result, environment and a reproducible assertion. Choose **Run regression**. An unconfirmed report needs more evidence. For confirmed defects choose a narrow write scope, a separate wider test suite and the correct impact. Use **Repair and review** for one eligible repair, or prepare a plan and approve its scope first. For automatic corrections after failed integrated checks, select the extra authorization and choose **Repair with recovery**. Check the [recovery limits and evidence](journeys.md#inspect-a-failed-integration) in Pipeline or Inbox. See the [reported bug walkthrough](reported-bugs.md) for a generated assertion. Public filing is separate.
 
 ## Start new software
 
