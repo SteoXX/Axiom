@@ -67,6 +67,11 @@ pub struct RepairCriterion {
     pub report: crate::defects::Report,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum RepairCriteriaVersion {
+    V1,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     /// A fixed repair has no planner turn. Its checks and scope cannot be edited.
@@ -74,6 +79,10 @@ pub struct Plan {
     pub repair: Option<crate::ids::OperationId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assertions: BTreeMap<String, crate::defects::Assertion>,
+    // Retain a separate marker so a missing selection cannot make a new plan
+    // look like a legacy plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repair_criteria_version: Option<RepairCriteriaVersion>,
     // Older runs have no structured selection. Preserve their original prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair_criteria: Option<Vec<RepairCriterion>>,
@@ -208,7 +217,7 @@ impl Plan {
     }
 
     pub(crate) fn validate(&self, input: &Input) -> Result<(), Error> {
-        if self.repair_criteria.is_some() {
+        if self.repair_criteria_version.is_some() || self.repair_criteria.is_some() {
             let [repository] = input.repositories.as_slice() else {
                 return Err(Error::Invalid(Invalid::Input));
             };
@@ -284,6 +293,7 @@ impl Generation {
             repair: None,
             assertions: BTreeMap::new(),
             repair_criteria: None,
+            repair_criteria_version: None,
             rationale,
             tasks,
             impacts,

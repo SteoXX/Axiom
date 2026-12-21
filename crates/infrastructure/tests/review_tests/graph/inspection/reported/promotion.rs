@@ -140,7 +140,7 @@ impl ReviewThreads for ShippingReview {
         let c = &job.packet.candidate;
         let binding = self.0.binding(job);
         assert_eq!(saved, Some(&binding));
-        let criteria = c
+        let criteria: Vec<_> = c
             .input
             .criteria
             .iter()
@@ -169,16 +169,20 @@ impl ReviewThreads for ShippingReview {
                 }
             })
             .collect();
-        Ok((
-            binding,
-            ReviewResult::Completed(Report {
-                coverage: coverage(job),
-                vector: c.vector.clone(),
-                criteria,
-                findings: vec![],
-                resolutions: vec![],
-            }),
-        ))
+        let report = Report {
+            coverage: coverage(job),
+            vector: c.vector.clone(),
+            criteria,
+            findings: vec![],
+            resolutions: vec![],
+        };
+        let mut swapped = report.clone();
+        let [first, second] = swapped.criteria.as_mut_slice() else {
+            panic!("The fixture selects two regressions");
+        };
+        std::mem::swap(&mut first.evidence, &mut second.evidence);
+        assert_eq!(job.assess(swapped), Err(feature::Error::InvalidInput));
+        Ok((binding, ReviewResult::Completed(report)))
     }
 }
 

@@ -96,7 +96,7 @@ pub(crate) fn check_worker_inputs(g: &Generation) -> Result<(), crate::planning:
     Ok(())
 }
 
-fn repair_criteria(
+fn render_repair_criteria(
     plan: &crate::planning::review::Plan,
     g: &Generation,
     repository: &crate::planning::Repository,
@@ -119,9 +119,20 @@ fn repair_criteria(
     let mut acceptance = String::new();
     for row in rows {
         let report = &row.report;
+        let (assertion, reproduction_exit) = match &plan.assertions[&row.check.command] {
+            Assertion::Output(_) => (
+                "Exits 0 and prints the expected output, ignoring one final line ending."
+                    .to_owned(),
+                0,
+            ),
+            Assertion::FailureLine(line) => {
+                (format!("Exits 0 without the diagnostic line {line:?}."), 1)
+            }
+            Assertion::Journey => ("Exits 0 without an AXIOM_JOURNEY marker.".to_owned(), 1),
+        };
         write!(
             brief,
-            "\nDefect {} · Observation {} · {:?}\nTitle: {:?}\nBehavior: {:?}\nSteps: {:?}\nEnvironment: {:?}\nImpact: {:?}\nEvidence: {:?}",
+            "\nDefect {} · Observation {} · {:?}\nTitle: {:?}\nBehavior: {:?}\nSteps: {:?}\nEnvironment: {:?}\nImpact: {:?}",
             row.defect,
             row.observation,
             report.severity,
@@ -130,16 +141,19 @@ fn repair_criteria(
             report.steps,
             report.environment,
             report.impact,
-            report.evidence,
         )
         .unwrap();
-        let assertion = match &plan.assertions[&row.check.command] {
-            Assertion::Output(_) => "Exits 0 and prints exactly the expected output.".to_owned(),
-            Assertion::FailureLine(line) => {
-                format!("Exits 0 without the diagnostic line {line:?}.")
-            }
-            Assertion::Journey => "Exits 0 without an AXIOM_JOURNEY marker.".to_owned(),
-        };
+        if report.evidence.trim().is_empty() {
+            // Fixed plans require two matching reproduction receipts. The
+            // assertion kind records which exit status confirmed the defect.
+            write!(
+                brief,
+                "\nEvidence: Confirmed twice on the original revision, exit {reproduction_exit} both times."
+            )
+            .unwrap();
+        } else {
+            write!(brief, "\nEvidence: {:?}", report.evidence).unwrap();
+        }
         if !acceptance.is_empty() {
             acceptance.push_str("\n\n");
         }
@@ -176,14 +190,17 @@ fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<R
         scope.read.join(", "),
         scope.write.join(", "),
     );
+    let legacy_repair = g
+        .plan()
+        .is_some_and(|plan| plan.repair.is_some() && plan.repair_criteria.is_none());
     let criteria = match g
         .plan()
-        .map(|plan| repair_criteria(plan, g, repo, &mut brief))
+        .map(|plan| render_repair_criteria(plan, g, repo, &mut brief))
         .transpose()?
         .flatten()
     {
         Some(criteria) => criteria,
-        None if g.plan().is_some_and(|plan| plan.repair.is_some()) => {
+        None if legacy_repair => {
             // Older runs have numbered criteria and still inspect the exact
             // prompt saved with any previously launched worker.
             let original = g
@@ -194,9 +211,6 @@ fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<R
                 brief.push_str("\nOriginal defect evidence:\n");
                 brief.push_str(&original.objective);
             }
-            brief.push_str(
-                "\nReport each numbered criterion as addressed, unresolved or unverified.",
-            );
             g.input
                 .criteria
                 .iter()
@@ -218,7 +232,7 @@ fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<R
             .collect::<Result<Vec<_>, _>>()?
             .join("\n"),
     };
-    let request = Request {
+    let mut request = Request {
         brief,
         criteria,
         command: task
@@ -245,7 +259,18 @@ fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<R
             path.to_str().ok_or(Error::InvalidInput)?,
         );
     }
-    scoped.fits().then_some(request).ok_or(Error::InvalidInput)
+    if !scoped.fits() {
+        return Err(Error::InvalidInput);
+    }
+    if legacy_repair {
+        const DISPOSITIONS: &str =
+            "\nReport each numbered criterion as addressed, unresolved or unverified.";
+        scoped.brief.push_str(DISPOSITIONS);
+        if scoped.fits() {
+            request.brief.push_str(DISPOSITIONS);
+        }
+    }
+    Ok(request)
 }
 
 fn prerequisite(request: &mut Request, read: &Scope, revision: &str, path: &str) {

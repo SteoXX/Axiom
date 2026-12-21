@@ -119,8 +119,13 @@ impl Plan {
         input: &Input,
         repository: &Repository,
     ) -> Result<Option<&[RepairCriterion]>, DefectError> {
-        let Some(criteria) = self.repair_criteria.as_deref() else {
-            return Ok(None);
+        let criteria = match (
+            self.repair_criteria_version,
+            self.repair_criteria.as_deref(),
+        ) {
+            (None, None) => return Ok(None),
+            (Some(RepairCriteriaVersion::V1), Some(criteria)) => criteria,
+            _ => return Err(DefectError::Invalid),
         };
         let first = criteria.first().ok_or(DefectError::Invalid)?;
         if self.repair != Some(first.observation)
@@ -242,9 +247,7 @@ impl Generation {
                 }
                 Source::Journey => Assertion::Journey,
             };
-            if assertions.insert(cmd.clone(), comparison).is_some() {
-                return Err(DefectError::Denied);
-            }
+            assertions.insert(cmd.clone(), comparison);
             criteria.push(RepairCriterion {
                 defect,
                 observation: row.operation,
@@ -388,6 +391,7 @@ impl Generation {
             .ok_or(DefectError::Invalid)?;
         plan.repair = Some(observation.operation);
         plan.assertions = assertions;
+        plan.repair_criteria_version = Some(RepairCriteriaVersion::V1);
         plan.repair_criteria = Some(criteria);
         if automatic {
             if plan.disposition != Disposition::Automatic {

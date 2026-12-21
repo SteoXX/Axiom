@@ -211,6 +211,21 @@ fn rejects_partial_duplicate_and_oversized_criteria_before_dispatch() {
         Err(Error::InvalidInput)
     );
 
+    for remove in [false, true] {
+        let mut saved = serde_json::to_value(plan(&project, &observations).unwrap()).unwrap();
+        let plan = saved["workspace"]["plan"].as_object_mut().unwrap();
+        if remove {
+            plan.remove("repair_criteria");
+        } else {
+            plan.insert("repair_criteria".into(), Value::Null);
+        }
+        let generation: Generation = serde_json::from_value(saved).unwrap();
+        assert_eq!(
+            execution::request(&generation, &worker),
+            Err(Error::InvalidInput)
+        );
+    }
+
     let mut duplicate = observations.clone();
     duplicate[1].defect = duplicate[0].defect;
     assert_eq!(plan(&project, &duplicate), Err(DefectError::Denied));
@@ -243,8 +258,9 @@ fn older_fixed_plans_keep_all_numbered_criteria_for_future_workers() {
     let mut generation = serde_json::to_value(plan(&project, &observations).unwrap()).unwrap();
     let saved = generation["workspace"]["plan"].as_object_mut().unwrap();
     saved.remove("repair_criteria");
+    saved.remove("repair_criteria_version");
     saved["tasks"][0]["objective"] = json!("Original reproduction instructions");
-    let generation: Generation = serde_json::from_value(generation).unwrap();
+    let mut generation: Generation = serde_json::from_value(generation).unwrap();
     let mut correction = generation.plan().unwrap().tasks[0].clone();
     correction.id = "correct".to_owned().try_into().unwrap();
     correction.objective = "Correct the current failure".into();
@@ -258,4 +274,59 @@ fn older_fixed_plans_keep_all_numbered_criteria_for_future_workers() {
             "3 · case.3 · expected-3",
         ]
     );
+    let shorter_brief = request
+        .brief
+        .split_once("\nReport each numbered criterion")
+        .unwrap()
+        .0;
+    let original = &mut generation
+        .workspace
+        .as_mut()
+        .unwrap()
+        .plan
+        .as_mut()
+        .unwrap()
+        .tasks[0];
+    let room = axiom_engine::clarification::MAX_INPUT - shorter_brief.len();
+    original.objective.push_str(&"x".repeat(room));
+    let full = execution::request(&generation, &correction).unwrap();
+    assert_eq!(full.brief.len(), axiom_engine::clarification::MAX_INPUT);
+    assert_eq!(full.criteria, request.criteria);
+    generation
+        .workspace
+        .as_mut()
+        .unwrap()
+        .plan
+        .as_mut()
+        .unwrap()
+        .tasks[0]
+        .objective
+        .push('x');
+    assert_eq!(
+        execution::request(&generation, &correction),
+        Err(Error::InvalidInput)
+    );
+}
+
+#[test]
+fn empty_evidence_still_points_to_confirmed_original_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_id = launch_fixture().0.project.unwrap();
+    let (project, mut observations) = selected(dir.path(), project_id, 1);
+    let observation = &mut observations[0];
+    observation.report.as_mut().unwrap().evidence.clear();
+    let Source::Reported { report, .. } = &mut observation.probe.source else {
+        unreachable!()
+    };
+    report.evidence.clear();
+    let generation = plan(&project, &observations).unwrap();
+    let worker = &generation.plan().unwrap().tasks[0];
+    let brief = execution::request(&generation, worker).unwrap().brief;
+
+    assert!(brief.contains(&format!(
+        "Original reproductions on {}",
+        observations[0].base
+    )));
+    assert!(brief.contains(&format!("Observation {}", observations[0].operation)));
+    assert!(brief.contains("Confirmed twice on the original revision, exit 0 both times."));
 }
