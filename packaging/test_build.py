@@ -28,6 +28,18 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(artifact.is_file())
         self.assertEqual(digest, build.sha256(payload))
 
+    def test_manifest_distinguishes_worker_prerequisites(self):
+        self.assertIn("Bubblewrap", build.profiled_starts("linux/x86_64"))
+        for target, path in [
+            ("windows/x86_64", r"C:\ProgramData\OpenAI\Codex\requirements.toml"),
+            ("macos/aarch64", "/etc/codex/requirements.toml"),
+        ]:
+            description = build.profiled_starts(target)
+            self.assertIn(path, description)
+            self.assertIn("administrator policy", description)
+            self.assertIn("personal ChatGPT", description)
+            self.assertNotIn("Bubblewrap", description)
+
     def test_mac_layout(self):
         app = self.work / "Axiom.app"
         binary = self.work / "desktop"

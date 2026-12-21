@@ -141,6 +141,19 @@ def revision():
     return output("git", "rev-parse", "HEAD")
 
 
+def profiled_starts(target):
+    if target == "linux/x86_64":
+        return ("Private worker home selected in Setup, Python 3.10+, Bubblewrap with temporary overlay, "
+                "no system Codex policy, Codex CLI 0.178.0 with an existing ChatGPT login")
+    policy = {
+        "windows/x86_64": r"C:\ProgramData\OpenAI\Codex\requirements.toml",
+        "macos/aarch64": "/etc/codex/requirements.toml",
+    }[target]
+    return (f"Conditional on an existing administrator policy at {policy}, "
+            "a private T3 worker in Setup, Codex CLI 0.178.0 and a fresh T3 report of a "
+            "personal ChatGPT login with available native quota. See m12e-native.md")
+
+
 def main():
     os.chdir(ROOT)
     commit = revision()
@@ -175,17 +188,13 @@ def main():
             "runtime": runtime,
             "repositories": "Git and project-specific check tools",
             "ai": "T3 Code 0.1.16 and an authorized provider",
-            "profiled_starts": (
-                "Private worker home selected in Setup, Python 3.10+, Bubblewrap with temporary overlay, "
-                "no system Codex policy, Codex CLI 0.178.0 with an existing ChatGPT login"
-                if target == "linux/x86_64" else "Unsupported worker isolation"
-            ),
+            "profiled_starts": profiled_starts(target),
         },
         "commit": commit, "version": version, "target": host, "signing": signing,
         "os": system, "toolchain": toolchain, "artifact": artifact.name,
         "sha256": sha256(artifact), "cargo_binary_sha256": sha256(binary),
     }
-    for name in ("INSTALL.md", "OPERATIONS.md"):
+    for name in ("INSTALL.md", "OPERATIONS.md", "m12b-setup.md", "m12e-native.md"):
         copy(ROOT / "docs" / name, DIST / name)
     (DIST / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (DIST / "SHA256SUMS").write_text(f"{manifest['sha256']}  {artifact.name}\n", encoding="ascii")
