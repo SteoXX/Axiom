@@ -791,3 +791,34 @@ async fn a_pause_after_display_blocks_contextual_consent_without_spending() {
     assert!(t.db.automation(v.run).await.unwrap().is_none());
     assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 0);
 }
+
+#[tokio::test]
+async fn loss_after_launch_allows_observation_but_no_commit_or_task_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert_eq!(t.correct(&v).await, Ok(true));
+    let writer = t.db.reserve(&provider()).await.unwrap().unwrap();
+    let mut threads = Threads::new(Some(FILE), None);
+    threads.value = COMPLETE;
+    assert_eq!(
+        drive(&t.db, &writer, &threads, Step::Start(&t.root)).await,
+        Ok(Observation::Running)
+    );
+    drop(t.owner);
+    threads.completed.set(true);
+    assert_eq!(
+        drive(&t.db, &writer, &threads, Step::Inspect).await,
+        Err(feature::Error::Stale)
+    );
+    let run =
+        t.db.worker_run(writer.lease.operation)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(run.completed());
+    let task = run.implementation.unwrap();
+    assert!(task.candidate.is_none() && task.evidence.is_none());
+    assert_eq!(threads.starts.get(), 1);
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 1);
+}

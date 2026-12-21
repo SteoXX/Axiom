@@ -213,7 +213,7 @@ impl Journal for Attempt<'_> {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
-        if preparing_provider
+        if intent
             && self
                 .launch
                 .generation
