@@ -307,11 +307,6 @@ async fn coordinate(ctx: &Context, cli: Option<&WorkerCli>) -> Result<(), Error>
                     .await
                 }
             };
-            if !matches!(result, Ok(Observation::Running | Observation::Succeeded)) {
-                db.interrupt_automation(owner.0)
-                    .await
-                    .map_err(worker_error)?;
-            }
             recovery::worker_result(&db, &launch, result).await?;
             result.map_err(worker_error)
         });

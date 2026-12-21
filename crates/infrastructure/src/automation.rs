@@ -32,7 +32,7 @@ impl State {
 
 /// Only a live continuation can admit queued tasks. This second check
 /// covers owner loss and a disk error while persisting a terminal state.
-pub(super) type Owners = Arc<Mutex<BTreeSet<RequestId>>>;
+pub(super) type Owners = Arc<Mutex<BTreeSet<(RunId, RequestId)>>>;
 
 pub(super) struct Grant {
     owners: Owners,
@@ -42,11 +42,25 @@ pub(super) struct Grant {
 
 impl Drop for Grant {
     fn drop(&mut self) {
-        self.owners.lock().unwrap().remove(&self.command);
+        self.retire();
     }
 }
 
 impl Grant {
+    fn retire(&self) {
+        self.owners
+            .lock()
+            .unwrap()
+            .remove(&(self.run, self.command));
+    }
+
+    fn live(&self) -> bool {
+        self.owners
+            .lock()
+            .unwrap()
+            .contains(&(self.run, self.command))
+    }
+
     pub(super) async fn record(
         &self,
         db: &mut SqliteConnection,
@@ -72,7 +86,7 @@ impl Grant {
         .execute(db)
         .await
         .map_err(|_| planning::Error::Storage)?;
-        self.owners.lock().unwrap().insert(self.command);
+        self.owners.lock().unwrap().insert((self.run, self.command));
         Ok(())
     }
 }
@@ -87,7 +101,7 @@ pub(super) async fn enqueue(
         // A manual enqueue must never be adopted by a planning observer.
         return interrupt(db, g.input.run).await;
     };
-    if !grant.owners.lock().unwrap().contains(&grant.command)
+    if !grant.live()
         || grant.run != g.input.run
         || g.state != planning::State::Review
         || g.revision != planning::Revision::FIRST
@@ -163,8 +177,8 @@ impl SqliteJournal {
             .fetch_all(&mut *db).await.map_err(|_| ScheduleError::Storage)?;
         for (run, command) in active {
             let id = RequestId::parse(&command).map_err(|_| ScheduleError::Storage)?;
-            if !self.automation_owners.lock().unwrap().contains(&id) {
-                let run = RunId::parse(&run).map_err(|_| ScheduleError::Storage)?;
+            let run = RunId::parse(&run).map_err(|_| ScheduleError::Storage)?;
+            if !self.automation_owners.lock().unwrap().contains(&(run, id)) {
                 interrupt(db, run).await?;
                 scheduler::pause_automated(db, run).await?;
             }
@@ -209,28 +223,38 @@ impl SqliteJournal {
         self.stop_automation(run, false).await.map(drop)
     }
 
-    async fn stop_automation(&self, run: RunId, revoked: bool) -> Result<bool, Error> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|_| Error::Storage)?;
-        let command: Option<String> = sqlx::query_scalar(
-            "UPDATE feature_automation SET state=CASE WHEN ? THEN 'Revoked' ELSE 'Stopped' END
-            WHERE run_id=? AND state IN ('Planning','Executing','Reviewing') RETURNING command_id",
-        )
-        .bind(revoked)
-        .bind(run.to_string())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|_| Error::Storage)?;
-        let Some(command) = command else {
-            return Ok(false);
-        };
+    /// Retire the live grant independently of SQLite. The next reservation
+    /// must persist a pause before it can consider a queue whose stop failed.
+    pub(super) fn fence_automation(&self, run: RunId) {
         self.automation_owners
             .lock()
             .unwrap()
-            .remove(&RequestId::parse(&command).map_err(|_| Error::Storage)?);
+            .retain(|(owner, _)| *owner != run);
+    }
+
+    async fn stop_automation(&self, run: RunId, revoked: bool) -> Result<bool, Error> {
+        // Preserve the operator's revocation receipt against a concurrent
+        // orphan scan. A failed worker has no reason to wait for the lock.
+        if !revoked {
+            self.fence_automation(run);
+        }
+        let tx = self.pool.begin_with("BEGIN IMMEDIATE").await;
+        if revoked {
+            self.fence_automation(run);
+        }
+        let mut tx = tx.map_err(|_| Error::Storage)?;
+        let stopped = sqlx::query(
+            "UPDATE feature_automation SET state=CASE WHEN ? THEN 'Revoked' ELSE 'Stopped' END
+            WHERE run_id=? AND state IN ('Planning','Executing','Reviewing')",
+        )
+        .bind(revoked)
+        .bind(run.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| Error::Storage)?;
+        if stopped.rows_affected() == 0 {
+            return Ok(false);
+        }
         scheduler::pause_automated(&mut tx, run)
             .await
             .map_err(|_| Error::Storage)?;
@@ -256,7 +280,7 @@ impl SqliteJournal {
         let Some(grant) = &self.automation else {
             return interrupt(db, run).await.map_err(|_| Error::Storage);
         };
-        if grant.run != run || !grant.owners.lock().unwrap().contains(&grant.command) {
+        if grant.run != run || !grant.live() {
             return Err(Error::Stale);
         }
         let written = sqlx::query(
@@ -280,7 +304,7 @@ impl SqliteJournal {
         let grant = self.automation.as_ref().ok_or(Error::Stale)?;
         let tx = self.pool.begin_with("BEGIN IMMEDIATE").await;
         // A failed lock acquisition must fence admission as well.
-        grant.owners.lock().unwrap().remove(&grant.command);
+        grant.retire();
         let mut tx = tx.map_err(|_| Error::Storage)?;
         let clear = crate::inspection::automation_complete(&mut tx, grant.run).await?;
         let written = sqlx::query(

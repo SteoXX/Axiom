@@ -929,6 +929,10 @@ impl SqliteJournal {
         let before = schedule.tasks.clone();
         let outcome =
             integration::settle(&mut tx, &schedule, &generation, operation, observation).await?;
+        let stop = !matches!(outcome, Observation::Running | Observation::Succeeded);
+        if stop {
+            self.fence_automation(run);
+        }
         schedule.observe(operation, outcome)?;
         if before != schedule.tasks {
             append(
@@ -938,6 +942,11 @@ impl SqliteJournal {
                 Event::Observe(operation, outcome),
             )
             .await?;
+        }
+        // A newly reserved lease already reads as unknown. Even if its
+        // task snapshot is unchanged, end automation under this write lock.
+        if stop {
+            self.pause_orphaned_automation(&mut tx).await?;
         }
         tx.commit().await.map_err(storage)?;
         if outcome != observation {

@@ -129,18 +129,7 @@ async fn storage_failure_during_stop_fences_the_unstarted_queue() {
     let dir = tempfile::tempdir().unwrap();
     let (db, owner, g) = plan(dir.path(), &[], Overrides::default()).await;
     enqueue(&owner, &g).await;
-    let mut fault = SqliteConnection::connect_with(
-        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
-    )
-    .await
-    .unwrap();
-    sqlx::query(
-        "CREATE TRIGGER reject_stop BEFORE UPDATE ON feature_automation
-        BEGIN SELECT RAISE(ABORT,'storage failure'); END",
-    )
-    .execute(&mut fault)
-    .await
-    .unwrap();
+    let mut fault = reject_stop(dir.path()).await;
     assert_eq!(
         owner.finish_automation().await,
         Err(feature::Error::Storage)
@@ -217,4 +206,118 @@ async fn zero_automatic_cycles_does_not_skip_the_independent_review() {
     assert_eq!(reviewer.starts.get(), 1);
     assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
     assert!(db.reserve(&provider()).await.unwrap().is_none());
+}
+
+async fn reject_stop(dir: &Path) -> SqliteConnection {
+    let mut fault = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_stop BEFORE UPDATE ON feature_automation
+        BEGIN SELECT RAISE(ABORT,'storage failure'); END",
+    )
+    .execute(&mut fault)
+    .await
+    .unwrap();
+    fault
+}
+
+async fn siblings(dir: &Path) -> (SqliteJournal, SqliteJournal, RunId, Launch) {
+    let (mut planner, project, request) = setup(dir).await;
+    let db = planner.journal.clone();
+    let run = request.run;
+    planner.journal = db.clone().with_feature_automation(run, RequestId::new());
+    let Target::Local(source) = &project.repositories[0].registration.target else {
+        unreachable!()
+    };
+    git(source, &["commit", "--allow-empty", "-m", "base"]);
+    let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+    let g = planner
+        .request(&project, request, Model::SolMedium, settings)
+        .await
+        .unwrap();
+    let tasks = vec![
+        task(&g, "first", &[]),
+        task(&g, "second", &[]),
+        task(&g, "join", &["first", "second"]),
+    ];
+    let g = propose(&planner, &g, tasks, &[]).await;
+    enqueue(&planner.journal, &g).await;
+    let launch = db.reserve(&provider()).await.unwrap().unwrap();
+    let remaining = db.schedule(run, &provider()).await.unwrap().unwrap();
+    assert!(
+        remaining
+            .tasks
+            .iter()
+            .any(|t| t.state == TaskState::Queued(None))
+    );
+    (db, planner.journal, run, launch)
+}
+
+#[tokio::test]
+async fn failed_and_uncertain_workers_stop_before_sibling_admission() {
+    for outcome in [Observation::Failed, Observation::Unknown] {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _owner, run, launch) = siblings(dir.path()).await;
+        assert!(launch.lease.unknown);
+        db.observe(launch.lease.operation, outcome).await.unwrap();
+        assert_eq!(db.automation(run).await.unwrap(), Some(Consent::Stopped));
+        assert_eq!(
+            db.schedule(run, &provider()).await.unwrap().unwrap().state,
+            Queue::Paused
+        );
+        assert!(db.reserve(&provider()).await.unwrap().is_none());
+        assert_eq!(
+            db.active().await.unwrap().len(),
+            usize::from(outcome == Observation::Unknown)
+        );
+    }
+}
+
+#[tokio::test]
+async fn rolled_back_worker_stop_cannot_launch_a_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _owner, run, launch) = siblings(dir.path()).await;
+    let mut fault = reject_stop(dir.path()).await;
+    assert!(
+        db.observe(launch.lease.operation, Observation::Failed)
+            .await
+            .is_err()
+    );
+    assert!(db.reserve(&provider()).await.is_err());
+    sqlx::query("DROP TRIGGER reject_stop")
+        .execute(&mut fault)
+        .await
+        .unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(db.automation(run).await.unwrap(), Some(Consent::Stopped));
+    let active = db.active().await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].lease.operation, launch.lease.operation);
+}
+
+#[tokio::test]
+async fn failed_preparation_lookup_fences_grant_even_when_stop_write_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _owner, run, launch) = siblings(dir.path()).await;
+    let mut fault = reject_stop(dir.path()).await;
+    // No integration has been recorded. This fails before settle() runs.
+    let threads = Threads::new(None, None);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Inspect).await,
+        Err(feature::Error::Storage)
+    );
+    assert!(db.reserve(&provider()).await.is_err());
+    sqlx::query("DROP TRIGGER reject_stop")
+        .execute(&mut fault)
+        .await
+        .unwrap();
+    assert!(db.reserve(&provider()).await.unwrap().is_none());
+    assert_eq!(db.automation(run).await.unwrap(), Some(Consent::Stopped));
+    assert_eq!(
+        db.active().await.unwrap()[0].lease.operation,
+        launch.lease.operation
+    );
 }
