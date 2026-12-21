@@ -31,5 +31,6 @@
 | [027 · Bind one dedicated worker home to the local engine](027-desktop-worker.md) | Proposed |
 | [028 · Authorize one local feature through independent review](028-feature-automation.md) | Proposed |
 | [029 · Attribute run controls at acceptance](029-run-inputs.md) | Proposed |
+| [030 · Verify native worker authority separately from process ownership](030-native-workers.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.

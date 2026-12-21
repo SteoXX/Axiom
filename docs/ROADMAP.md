@@ -155,6 +155,10 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 
 [Issue #86](https://github.com/SteoXX/Axiom/issues/86) follows the [completed M12B exercise](m12b.md#final-hosted-results). It covers explicit per-request automation, desktop project profiles and workflow suggestions, cross-project monitoring, interaction accounting, and offline interruption checks. See [getting started](GETTING_STARTED.md) and the [operational audit](m12c.md). This stage authorizes no live AI turn. M9 remains on hold. Internal candidates do not satisfy the remaining physical platform, paired benchmark or release gates above.
 
+### M12E · Native cross-platform AI execution
+
+[P0 #89](https://github.com/SteoXX/Axiom/issues/89) extends the [native worker boundary](adr/030-native-workers.md) on Windows 11 x64 and Apple Silicon while preserving the Linux x64 path. Track [conditional capabilities and outstanding upstream requirements](m12e-native.md) separately from packaging, M12D and live qualification. The P0 remains open for machines without compatible policy and for real native interoperability. M9 stays on hold.
+
 ## Closing a milestone
 
 Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.

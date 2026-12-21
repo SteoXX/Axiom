@@ -20,7 +20,9 @@ Save and start refuse worker directories under registered checkouts, symlink ali
 
 ## Windows and macOS
 
-Read-only discovery and offline local work remain available. The [T3 0.1.16 CLI](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/cli.md) provides service management and per-thread configuration. Its [managed policy](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/managed-policy.md) provides Windows GPO and macOS device configuration plus provider instance restrictions. It expressly leaves restrictions on underlying CLIs to their own controls. Neither the service interface nor launch argument locks attest an empty provider MCP allowlist after T3 injects its own servers. Linux uses a private requirements overlay and checks delegation restrictions on the service process. No equivalent scoped and verifiable mechanism was found for the two other targets. The engine rejects start there. No global policy edits, direct adapter, linked dispatch or substitute machine are available.
+Open **Connect T3 Code**. Follow the [native prerequisites and limits](m12e-native.md#native-prerequisites). Choose a new private sibling and trusted native executables. Leave AXIOM_CODEX_PATH unset. Create the profile once. Saving requires no administrator policy, login or server. Keep that folder and its permissions for recovery.
+
+Only an existing verified administrator policy enables the separate start action. Axiom checks the existing login, pins the selected Codex path in the private T3 instance and verifies the new loopback process. There is no system policy installer. Do not edit the private settings or switch homes. Reopen the window to reattach. Reconcile unresolved work before stopping the owned service. A new engine needs explicit start consent. An initialized default home with a runtime record supports bounded original-session queries without authorizing a start. No read-only filesystem overlay is available there.
 
 ## Deterministic verification
 
