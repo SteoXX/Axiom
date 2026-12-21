@@ -232,7 +232,7 @@ async fn one_shot_needs_one_contextual_grant_and_revocation_fences_the_queue() {
     let dir = tempfile::tempdir().unwrap();
     let t = Trial::start(dir.path(), false, 3).await;
     let (_, s) = t.revision(PARTIAL, Some(Failure::Functional)).await;
-    assert!(s.can_authorize && !s.can_retry);
+    assert!(s.can_authorize && !s.can_retry && s.needs_decision());
     assert_eq!(
         t.db.verification_inbox(Some(s.project)).await.unwrap(),
         vec![s.clone()]
@@ -307,7 +307,7 @@ async fn wider_check_owns_its_problem_and_cycles_never_reset() {
     let after = t.db.verification(s.run).await.unwrap().unwrap();
     assert_eq!(after.stage, StepName::Exhausted);
     assert_eq!(after.cycles, 1);
-    assert!(!after.can_authorize && !after.can_retry);
+    assert!(!after.needs_decision());
     assert!(t.db.reserve(&provider()).await.unwrap().is_none());
 }
 
@@ -323,6 +323,11 @@ async fn unchanged_problem_hits_attempt_cap_even_with_cycles_left() {
             )
             .await;
         assert_eq!((s.attempts, s.cycles), (n, n));
+        let failures: Vec<_> = s.checks.iter().filter(|c| c.attempts.is_some()).collect();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].attempts, Some(n));
+        let evidence = failures[0].evidence.as_ref().unwrap();
+        assert!(evidence.exit.is_some() && evidence.output.contains("shipping.premium"));
         assert_eq!(t.correct(&s).await, Ok(n < 2));
         if n == 2 {
             assert_eq!(s.stage, StepName::Exhausted);
@@ -371,7 +376,7 @@ async fn insufficient_profile_budget_stops_before_charging_a_cycle() {
     let (_, s) = t.revision(PARTIAL, Some(Failure::Functional)).await;
     assert_eq!(
         (s.stage, s.blocked),
-        (StepName::Exhausted, Some(Block::Budget))
+        (StepName::Exhausted, Some(Block::ProfileBudget))
     );
     assert!(t.correct(&s).await.is_err());
     assert_eq!(t.db.repair_budget(s.run).await.unwrap().cycles, 0);
@@ -490,6 +495,13 @@ async fn lost_integrated_receipt_after_a_correction_is_never_replayed() {
     assert_eq!(db.integration(op).await.unwrap(), Some(pending));
     let after = db.verification(v.run).await.unwrap().unwrap();
     assert_eq!(after.failure, Some(Failure::Uncertain));
+    let premium = after
+        .checks
+        .iter()
+        .find(|c| c.command.ends_with(" premium"))
+        .unwrap();
+    assert_eq!(premium.result, ResultKind::Unverified);
+    assert_eq!(premium.attempts, Some(1));
     assert_eq!(after.cycles, 1);
     assert!(!after.can_authorize && !after.can_retry);
     assert_eq!(verifier.starts.get(), 0);
@@ -821,4 +833,47 @@ async fn loss_after_launch_allows_observation_but_no_commit_or_task_check() {
     assert!(task.candidate.is_none() && task.evidence.is_none());
     assert_eq!(threads.starts.get(), 1);
     assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 1);
+}
+
+#[tokio::test]
+async fn simultaneous_failures_keep_distinct_receipts_and_attempt_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert_eq!(t.correct(&v).await, Ok(true));
+    let (_, next) = t
+        .revision(
+            &PARTIAL.replace("pickup or ", ""),
+            Some(Failure::Functional),
+        )
+        .await;
+    let failures: Vec<_> = next
+        .checks
+        .iter()
+        .filter(|c| c.attempts.is_some())
+        .collect();
+    assert_eq!(failures.len(), 2);
+    for (row, name, used) in [
+        (failures[0], "shipping.premium", 1),
+        (failures[1], "shipping.pickup", 0),
+    ] {
+        assert_eq!(row.attempts, Some(used));
+        assert!(row.criterion.as_ref().unwrap().contains(name));
+        assert!(row.evidence.as_ref().unwrap().output.contains(name));
+    }
+    assert_eq!(t.correct(&next).await, Ok(true));
+    let broken = COMPLETE.replace(
+        "    return",
+        "    if member: raise SystemExit(127)\n    return",
+    );
+    let (_, last) = t.revision(&broken, Some(Failure::Environment)).await;
+    let problem = last
+        .checks
+        .iter()
+        .find(|c| c.command.ends_with(" premium"))
+        .unwrap();
+    assert_eq!(problem.attempts, Some(2));
+    assert!(!last.needs_decision());
+    assert!(t.correct(&last).await.is_err());
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 2);
 }

@@ -47,6 +47,10 @@ async fn read(provider: Provider) -> Result<Vec<Activity>, Error> {
         .await
         .map_err(|_| Error::Storage)?;
     let recovery = db.recovery_inbox(None).await.map_err(|_| Error::Storage)?;
+    let verification = db
+        .verification_inbox(None)
+        .await
+        .map_err(|_| Error::Storage)?;
     let mut rows = Vec::new();
     for project in catalog.projects.into_iter().filter(|p| !p.archived) {
         let id = project.id;
@@ -60,7 +64,8 @@ async fn read(provider: Provider) -> Result<Vec<Activity>, Error> {
                 .filter(|d| d.candidate().input.project == id)
                 .map(|d| d.dispute_count())
                 .sum::<usize>()
-            + recovery.iter().filter(|d| d.project == Some(id)).count();
+            + recovery.iter().filter(|d| d.project == Some(id)).count()
+            + pipeline::verification::pending_count(&verification, Some(id));
         let settings = db.settings(id).await?.effective().map_err(Error::Invalid)?;
         let mut runs = Vec::new();
         let mut seen = false;

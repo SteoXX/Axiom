@@ -56,6 +56,7 @@ impl Diagnosis {
         g: &Generation,
         s: &Schedule,
         record: &Record,
+        budget: Option<&axiom_engine::quality::RepairBudget>,
     ) -> Result<Self, Error> {
         let plan = g.plan().ok_or(Error::Stale)?;
         let mut passed = BTreeSet::new();
@@ -112,16 +113,21 @@ impl Diagnosis {
                 classify(e, assertion, scenario, passed.contains(&c.command))
             });
             let label = criterion.as_deref().unwrap_or(&c.command);
+            // Charge only actual failures, but keep the historical count
+            // when a missing or interrupted check leaves no new receipt.
+            let id = selected.map_or_else(
+                || format!("check:{}:{index}", c.repository),
+                |r| format!("defect:{}", r.defect),
+            );
+            let problem = ProblemId::parse(&id).map_err(storage)?;
+            let mut attempts = budget.and_then(|b| b.attempts.get(&problem).copied());
             match result {
                 ResultKind::Failed(failure) => {
                     failures.push(failure);
-                    // The pinned registration is immutable. A wider control
-                    // never borrows the first selected criterion's identity.
-                    let id = selected.map_or_else(
-                        || format!("check:{}:{index}", c.repository),
-                        |r| format!("defect:{}", r.defect),
-                    );
-                    problems.insert(ProblemId::parse(&id).map_err(storage)?);
+                    if failure.repairable() {
+                        attempts.get_or_insert(0);
+                    }
+                    problems.insert(problem);
                     let e = e.ok_or(Error::Stale)?;
                     writeln!(
                         objective,
@@ -140,6 +146,8 @@ impl Diagnosis {
                 }
             }
             checks.push(Check {
+                evidence: e.cloned(),
+                attempts,
                 claim,
                 criterion,
                 command: c.command.clone(),
@@ -216,6 +224,9 @@ impl Diagnosis {
                     ResultKind::Passed | ResultKind::Failed(Failure::Transient)
                 )
             });
+        if failure == Failure::Transient {
+            view.attempts = last.attempts;
+        }
         view.blocked = if self.sha.is_none() || self.sha != view.sha {
             Some(Block::Stale)
         } else if has_review {
@@ -223,7 +234,6 @@ impl Diagnosis {
         } else if let Some(block) = policy(db, g).await? {
             Some(block)
         } else if transient {
-            view.attempts = last.attempts;
             if last.retry_exhausted(view.attempt_limit) {
                 Some(Block::Budget)
             } else if !s.retry_preserves_dependencies(&last.id) {
@@ -234,8 +244,10 @@ impl Diagnosis {
             }
         } else if !failure.repairable() {
             Some(Block::Evidence)
-        } else if exhausted || !worker_budget(s, g)? {
+        } else if exhausted {
             Some(Block::Budget)
+        } else if !worker_budget(s, g)? {
+            Some(Block::ProfileBudget)
         } else if state.is_some() && state.as_deref() != Some("Executing") {
             Some(Block::Expired)
         } else {
@@ -262,7 +274,7 @@ impl Diagnosis {
             }
         };
         if let Some(block) = view.blocked {
-            view.stage = if block == Block::Budget {
+            view.stage = if matches!(block, Block::Budget | Block::ProfileBudget) {
                 Stage::Exhausted
             } else {
                 Stage::Intervention

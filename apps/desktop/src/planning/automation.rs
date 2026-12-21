@@ -62,10 +62,11 @@ pub(super) fn OptIn(
     }
 }
 
-fn label(l: Language, stage: Stage) -> &'static str {
+fn label(l: Language, stage: Stage, repair: bool) -> &'static str {
     match stage {
         Stage::Planning => l.translated("Following the first plan", "Verifica del primo piano"),
         Stage::Executing => l.translated("Execution and checks", "Esecuzione e verifiche"),
+        Stage::Reviewing if repair => l.inspection().title,
         Stage::Reviewing => l.translated(
             "Independent review and permitted fixes",
             "Revisione indipendente e correzioni autorizzate",
@@ -86,7 +87,7 @@ fn label(l: Language, stage: Stage) -> &'static str {
 }
 
 #[component]
-pub(crate) fn Receipt(run: RunId, language: Language) -> Element {
+pub(crate) fn Receipt(run: RunId, language: Language, #[props(default)] repair: bool) -> Element {
     let l = language;
     let mounted = use_mounted();
     let driver = use_context::<Signal<crate::pipeline::Driver>>();
@@ -112,8 +113,11 @@ pub(crate) fn Receipt(run: RunId, language: Language) -> Element {
     rsx! {
         div {class:"automation-receipt workspace-block","data-automation":"{stage:?}",
             div {role:"status",
-                strong {{l.translated("Feature automation","Automazione funzionalità")}}
-                p {"{label(l,stage)}"}
+                strong {
+                    if repair {{l.translated("Repair automation","Automazione della correzione")}}
+                    else {{l.translated("Feature automation","Automazione funzionalità")}}
+                }
+                p {"{label(l,stage,repair)}"}
                 if stage.active() {
                     small {{l.translated("Revocation pauses new starts. Already admitted work may finish.","La revoca sospende i nuovi avvii. Le attività già autorizzate possono terminare.")}}
                 }

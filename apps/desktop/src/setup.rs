@@ -74,11 +74,6 @@ pub(crate) fn title(language: Language) -> &'static str {
 }
 
 impl State {
-    fn recheck(mut self) {
-        self.report.clear();
-        self.report.restart();
-    }
-
     fn perform(mut self, revision: RequestId, action: Action) {
         if *self.starting.peek() {
             return;
@@ -89,7 +84,7 @@ impl State {
             let result = lifecycle::submit(Command::Service(revision, action)).await;
             self.failed.set(start_failure(result));
             self.starting.set(false);
-            self.recheck();
+            crate::discovery::refresh(self.report);
         });
     }
 }
@@ -137,7 +132,7 @@ pub(crate) fn Checks(language: Language) -> Element {
             div {class:"setup-head",
                 h2 { {title(language)} }
                 button { id:"setup-recheck", disabled:disconnected || pending,
-                    onclick:move |_| { state.failed.set(None); state.recheck(); },
+                    onclick:move |_| { state.failed.set(None); crate::discovery::refresh(state.report); },
                     if pending {{msg.checking}}else{{msg.retry}}
                 }
             }

@@ -11,6 +11,7 @@ pub(crate) mod pipeline;
 mod planning;
 mod publication;
 mod recovery;
+mod verification;
 mod workspace;
 
 use axiom_engine::linked::{Access, Link, LinkError, Status};
