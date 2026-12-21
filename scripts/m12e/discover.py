@@ -1,4 +1,4 @@
-"""Manual hosted discovery only. No account, server, provider request or project."""
+"""Hosted discovery and private T3 service with synthetic Codex. No account or turn."""
 import hashlib
 import os
 from pathlib import Path
@@ -49,6 +49,11 @@ def check(root):
     subprocess.run(["cargo", "test", "--locked", "-p", "axiom-providers", "--lib",
                     "cli::native::policy::tests::pinned_discovery", "--", "--ignored", "--exact"],
                    env={**os.environ, **tools}, check=True, timeout=360)
+    subprocess.run(["cargo", "test", "--locked", "-p", "axiom-background",
+                    "--test", "native_setup", "pinned_service_without_account",
+                    "--", "--ignored", "--exact"],
+                   env={**os.environ, "AXIOM_FIXTURE_T3": tools["AXIOM_FIXTURE_T3"]},
+                   check=True, timeout=600)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ use std::{
     time::Duration,
 };
 
+const FLAGS: &str = "-c agents.enabled=false -c features.multi_agent=false -c features.multi_agent_v2=false -c features.apps=false -c features.plugins=false -c model_provider=openai -c forced_login_method=chatgpt -c chatgpt_base_url=https://chatgpt.com/backend-api/ -c openai_base_url=";
+
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     let command = args.join(" ");
@@ -25,6 +27,15 @@ fn main() {
         );
         return;
     }
+    if codex && command.starts_with("app-server") {
+        // The real T3 server may discover this fixture but cannot initialize
+        // a provider, load an account, connect to MCP or issue a turn.
+        if command.ends_with(FLAGS) {
+            let exe = env::current_exe().unwrap();
+            fs::write(exe.parent().unwrap().join("received-flags"), "").unwrap();
+        }
+        std::process::exit(2);
+    }
     if codex || command.starts_with("serve ") {
         for name in [
             "CODEX_API_KEY",
@@ -35,10 +46,7 @@ fn main() {
             assert!(env::var_os(name).is_none());
         }
         let flags = env::var("T3CODE_CODEX_LAUNCH_ARGS").unwrap();
-        assert_eq!(
-            flags,
-            "-c agents.enabled=false -c features.multi_agent=false -c features.multi_agent_v2=false -c features.apps=false -c features.plugins=false -c model_provider=openai -c forced_login_method=chatgpt -c chatgpt_base_url=https://chatgpt.com/backend-api/ -c openai_base_url="
-        );
+        assert_eq!(flags, FLAGS);
         assert_eq!(env::var("T3CODE_LAN").unwrap(), "false");
         assert_eq!(env::var("T3CODE_TAILSCALE_SERVE").unwrap(), "false");
     }

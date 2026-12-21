@@ -51,12 +51,15 @@ fn start(profile: &Path) -> Host {
     if !profile
         .parent()
         .unwrap()
-        .join(format!("t3{}", std::env::consts::EXE_SUFFIX))
+        .join(format!("codex{}", std::env::consts::EXE_SUFFIX))
         .exists()
     {
         cmd.env("AXIOM_T3_PATH", profile.join("missing-t3"))
             .env("AXIOM_CODEX_PATH", profile.join("missing-codex"));
     }
+    let user = profile.parent().unwrap().join("user");
+    fs::create_dir_all(&user).unwrap();
+    cmd.env("HOME", &user).env("USERPROFILE", &user);
     Host(cmd.spawn().unwrap())
 }
 
@@ -120,6 +123,76 @@ async fn save_reopen_and_reject_unverified_policy() {
     quit(client, host).await;
 }
 
+// This manual test uses the real T3 CLI and localhost service, but a
+// synthetic, deliberately unavailable provider. It issues no AI operation.
+#[tokio::test]
+#[ignore = "manual T3 readiness on a disposable hosted runner only"]
+async fn pinned_service_without_account() {
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted")
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let codex = root.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+    build_fixture(&codex);
+    fs::create_dir(root.join("account")).unwrap();
+    let profile = root.join("Axiom");
+    let host = start(&profile);
+    let client = connect(&profile).await;
+    let first = inspect(&client).await;
+    let paths = WorkerPaths {
+        home: root.join("private"),
+        t3: std::env::var_os("AXIOM_FIXTURE_T3").unwrap().into(),
+        codex,
+    };
+    apply(&client, first.revision, Action::Save(paths))
+        .await
+        .unwrap();
+    let status = client.status().await.unwrap();
+    if status.paused {
+        client.pause(&status, false).await.unwrap();
+    }
+    let saved = inspect(&client).await;
+    assert_eq!(saved.service, Service::CanStart);
+    apply(&client, saved.revision, Action::Start).await.unwrap();
+    drop(client);
+    let client = connect(&profile).await;
+    let live = inspect(&client).await;
+    assert_eq!(live.service, Service::Owned);
+    assert_eq!(live.worker_slots, None);
+    let flags = root.join("received-flags");
+    for _ in 0..200 {
+        if flags.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    apply(&client, live.revision, Action::Stop).await.unwrap();
+    assert_eq!(inspect(&client).await.service, Service::CanStart);
+    quit(client, host).await;
+    assert!(
+        flags.exists(),
+        "T3 did not pass the expected flags to the fixture"
+    );
+}
+
+fn build_fixture(path: &Path) {
+    assert!(
+        Process::new("rustc")
+            .args(["--edition=2024", "tests/fixtures/native_worker.rs", "-o"])
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires an isolated native runner with the exact administrator policy"]
 async fn native_policy_and_owned_session() {
@@ -137,14 +210,7 @@ async fn native_policy_and_owned_session() {
     let home = root.join("private");
     let t3 = root.join(format!("t3{}", std::env::consts::EXE_SUFFIX));
     let codex = root.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        Process::new("rustc")
-            .args(["--edition=2024", "tests/fixtures/native_worker.rs", "-o"])
-            .arg(&t3)
-            .status()
-            .unwrap()
-            .success()
-    );
+    build_fixture(&t3);
     fs::copy(&t3, &codex).unwrap();
     fs::create_dir(root.join("account")).unwrap();
     let host = start(&profile);

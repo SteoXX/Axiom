@@ -68,13 +68,17 @@ impl Owned {
     }
 
     pub(super) fn running(&mut self) -> bool {
-        if matches!(self.child.0.inner_mut().try_wait(), Ok(None)) {
-            return true;
+        match self.child.0.inner_mut().try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => {
+                // A confirmed dead leader cannot authorize more work.
+                // Keep the job for draining on stop or replacement.
+                let _ = self.child.0.start_kill();
+                false
+            }
+            // An observation error denies work without killing a live job.
+            Err(_) => false,
         }
-        // A dead leader cannot authorize more work. Terminate any
-        // descendants now and retain the job for stop or replacement.
-        let _ = self.child.0.start_kill();
-        false
     }
 
     pub(super) async fn stop(mut self) -> Result<(), ServiceFailure> {
