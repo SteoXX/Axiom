@@ -27,6 +27,10 @@ const HANDSHAKE: Duration = Duration::from_secs(5);
 /// Called before constructing any Dioxus runtime. The installed desktop can
 /// re-exec itself on every platform, including a single-executable app bundle.
 pub fn engine_entry() -> Option<ExitCode> {
+    #[cfg(target_os = "macos")]
+    if let Some(code) = axiom_providers::guardian_entry() {
+        return Some(code);
+    }
     let mut args = env::args_os().skip(1);
     if args.next()?.as_os_str() != ENGINE_ARG {
         return None;

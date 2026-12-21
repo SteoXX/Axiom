@@ -49,6 +49,37 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Never install a fixture on a self-hosted machine or reuse an existing
+      # policy directory. The test only runs synthetic executables.
+      - name: Exercise macOS worker ownership and policy
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        run: |
+          sudo mkdir -m 755 /etc/codex
+          trap 'sudo rm -f /etc/codex/requirements.toml && sudo rmdir /etc/codex' EXIT
+          printf '[mcp_servers]\n[features]\nmulti_agent=false\nmulti_agent_v2=false\n' | sudo tee /etc/codex/requirements.toml >/dev/null
+          cargo test --locked -p axiom-background --test native_setup native_policy_and_owned_session -- --ignored --exact
+      - name: Exercise Windows worker ownership and policy
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $root = 'C:\ProgramData\OpenAI'
+          $dir = Join-Path $root 'Codex'
+          $file = Join-Path $dir 'requirements.toml'
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop
+          try {
+            icacls $root /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
+            if ($LASTEXITCODE) { throw 'Fixture DACL failed' }
+            New-Item -ItemType Directory -Path $dir -ErrorAction Stop
+            $policy = "[mcp_servers]`n[features]`nmulti_agent=false`nmulti_agent_v2=false`n"
+            [IO.File]::WriteAllText($file, $policy, [Text.UTF8Encoding]::new($false))
+            icacls $root /setowner '*S-1-5-32-544' /T
+            if ($LASTEXITCODE) { throw 'Fixture owner failed' }
+            cargo test --locked -p axiom-background --test native_setup native_policy_and_owned_session -- --ignored --exact
+          } finally {
+            [IO.File]::Delete($file)
+            if (Test-Path $dir) { [IO.Directory]::Delete($dir) }
+            [IO.Directory]::Delete($root)
+          }
       - name: Test the offline M8 qualification gate
         if: runner.os == 'Linux'
         run: python3 -B scripts/m8/test_qualify_t3.py

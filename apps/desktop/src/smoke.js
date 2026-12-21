@@ -73,6 +73,19 @@ async function verifyDiagnostics(language) {
     if (document.activeElement !== guide || !guide.textContent.includes(italian ? "Collega" : "Connect")) {
         throw new Error("Setup guide is not localized or focusable");
     }
+    guide.click();
+    const save = await waitFor("#setup-save:enabled");
+    save.focus();
+    const platform = shell.querySelector("#setup-platform").textContent;
+    if (document.activeElement !== save
+        || !save.textContent.includes(italian ? "Crea profilo privato" : "Create private profile")
+        || !shell.querySelector("#setup-home")?.value
+        || !shell.querySelector("#setup-t3") || !shell.querySelector("#setup-codex")
+        || !shell.querySelector("#setup-version-codex")?.textContent
+        || (!/linux/i.test(platform) && !shell.querySelector("#setup-requirements")?.textContent)) {
+        throw new Error("Missing private profile, keyboard access or native worker prerequisites");
+    }
+    guide.click();
     const gates = [...shell.querySelectorAll("#setup-gates dd")].map(node => node.textContent);
     if (!shell.querySelector("#setup-platform")?.textContent.includes("Axiom ")
         || !shell.querySelector("#setup-engine")?.textContent

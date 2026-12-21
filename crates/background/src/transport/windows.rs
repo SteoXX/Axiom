@@ -23,7 +23,9 @@ use windows_sys::Win32::{
     },
 };
 
-fn sid_text(sid: PSID) -> Result<String, Error> {
+/// # Safety
+/// The token or security descriptor containing `sid` must remain live.
+pub(crate) unsafe fn sid_text(sid: PSID) -> Result<String, Error> {
     let mut text = null_mut();
     // SAFETY: callers hold the token or descriptor containing the SID.
     // The returned LocalAlloc string is NUL terminated and freed once.
@@ -41,7 +43,7 @@ fn sid_text(sid: PSID) -> Result<String, Error> {
     }
 }
 
-fn current_user() -> Result<String, Error> {
+pub(crate) fn current_user() -> Result<String, Error> {
     let mut token = null_mut();
     // SAFETY: storage is pointer-aligned and holds TOKEN_USER plus the
     // maximum inline SID. Read it only on successful token inspection.

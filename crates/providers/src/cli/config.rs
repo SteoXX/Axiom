@@ -15,6 +15,20 @@ pub struct WorkerPaths {
 static SAVED: OnceLock<Result<WorkerPaths, DiscoveryError>> = OnceLock::new();
 static DESKTOP: OnceLock<()> = OnceLock::new();
 
+const CODEX_NAMES: &[&str] = if cfg!(windows) {
+    &["codex.exe"]
+} else {
+    &["codex"]
+};
+
+fn codex_launcher(file: &std::path::Path) -> bool {
+    file.is_absolute()
+        && file
+            .file_name()
+            .is_some_and(|n| CODEX_NAMES.iter().any(|name| n == *name))
+        && file.parent().is_some_and(|p| env::join_paths([p]).is_ok())
+}
+
 impl WorkerPaths {
     pub fn bind(saved: Option<Result<Self, DiscoveryError>>) -> Result<(), DiscoveryError> {
         DESKTOP.get_or_init(|| ());
@@ -72,10 +86,7 @@ impl WorkerPaths {
                 return Err(DiscoveryError::InvalidPath);
             }
         }
-        if !self.codex.as_os_str().is_empty()
-            && (self.codex.file_name().is_none_or(|n| n != "codex")
-                || self.codex.as_os_str().as_encoded_bytes().contains(&b':'))
-        {
+        if !self.codex.as_os_str().is_empty() && !codex_launcher(&self.codex) {
             return Err(DiscoveryError::InvalidPath);
         }
         Ok(())
@@ -95,10 +106,7 @@ impl WorkerPaths {
     // launchers and pin the same directory in the supervisor's PATH.
     pub fn codex_path(&self) -> Result<PathBuf, DiscoveryError> {
         if env::var_os("AXIOM_CODEX_PATH").is_some() || !self.codex.as_os_str().is_empty() {
-            if self.codex.is_absolute()
-                && self.codex.file_name().is_some_and(|n| n == "codex")
-                && is_launcher(&self.codex)
-            {
+            if codex_launcher(&self.codex) && is_launcher(&self.codex) {
                 return Ok(self.codex.clone());
             }
             return Err(DiscoveryError::InvalidPath);
@@ -109,7 +117,7 @@ impl WorkerPaths {
             .flat_map(env::split_paths)
             .chain(env::home_dir().map(|dir| dir.join(".local/bin")))
             .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join("codex"))
+            .flat_map(|dir| CODEX_NAMES.iter().map(move |name| dir.join(name)))
             .find(|path| is_launcher(path))
             .ok_or(DiscoveryError::Missing)
     }
@@ -177,30 +185,40 @@ impl WorkerTools {
                 .ok()?;
             version(&path, "codex-cli ").await
         };
-        let python = version(Path::new("/usr/bin/python3"), "Python ");
-        let overlay = async {
-            matches!(execute(Path::new("/usr/bin/bwrap"), &["--help"], None).await, Ok(Reply::Success(help)) if help.split_whitespace().any(|f| f=="--tmp-overlay"))
+        #[cfg(not(target_os = "linux"))]
+        return Self {
+            codex: codex.await,
+            system_policy: super::native::policy_present().await,
+            ..Self::default()
         };
-        let (codex, python, overlay) = tokio::join!(codex, python, overlay);
-        Self {
-            codex,
-            python,
-            overlay,
-            system_policy: !matches!(tokio::fs::symlink_metadata("/etc/codex").await,Err(e) if e.kind()==std::io::ErrorKind::NotFound),
+        #[cfg(target_os = "linux")]
+        {
+            let python = version(Path::new("/usr/bin/python3"), "Python ");
+            let overlay = async {
+                matches!(execute(Path::new("/usr/bin/bwrap"), &["--help"], None).await, Ok(Reply::Success(help)) if help.split_whitespace().any(|f| f=="--tmp-overlay"))
+            };
+            let (codex, python, overlay) = tokio::join!(codex, python, overlay);
+            Self {
+                codex,
+                python,
+                overlay,
+                system_policy: !matches!(tokio::fs::symlink_metadata("/etc/codex").await,Err(e) if e.kind()==std::io::ErrorKind::NotFound),
+            }
         }
     }
 
     pub fn problem(&self) -> Option<ServiceFailure> {
         if self.codex.as_deref() != Some("0.178.0") {
             Some(ServiceFailure::Codex)
-        } else if self.system_policy {
+        } else if cfg!(target_os = "linux") == self.system_policy {
             Some(ServiceFailure::Policy)
-        } else if !self.overlay
-            || !self
-                .python
-                .as_ref()
-                .and_then(|s| semver::Version::parse(s).ok())
-                .is_some_and(|v| v.major == 3 && v.minor >= 10)
+        } else if cfg!(target_os = "linux")
+            && (!self.overlay
+                || !self
+                    .python
+                    .as_ref()
+                    .and_then(|s| semver::Version::parse(s).ok())
+                    .is_some_and(|v| v.major == 3 && v.minor >= 10))
         {
             Some(ServiceFailure::Isolation)
         } else {

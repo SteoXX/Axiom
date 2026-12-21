@@ -241,6 +241,7 @@ version = "0.2.0"
 dependencies = [
  "axiom-engine",
  "process-wrap",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

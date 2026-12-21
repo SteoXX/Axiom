@@ -2,12 +2,14 @@
 //! discovery revision. A stale window cannot stop a later service.
 mod catalog;
 pub use catalog::AdvertisedModels;
-#[cfg(target_os = "linux")]
-mod linux;
+mod profile;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
 use crate::Context;
 use axiom_engine::ids::RequestId;
-#[cfg(target_os = "linux")]
 use axiom_engine::provider::DiscoveryError;
 use axiom_infrastructure::Git;
 use axiom_providers::T3;
@@ -56,7 +58,6 @@ pub enum Service {
 #[derive(Default)]
 struct Session {
     revision: RequestId,
-    #[cfg(target_os = "linux")]
     child: Option<axiom_providers::WorkerService>,
 }
 
@@ -68,35 +69,29 @@ pub(crate) struct Supervisor {
 
 impl Supervisor {
     pub(crate) async fn init(profile: &std::path::Path) -> Result<Self, crate::Error> {
-        #[cfg(target_os = "linux")]
         {
             let profile = profile.to_owned();
-            let saved = tokio::task::spawn_blocking(move || linux::load(&profile))
+            let saved = tokio::task::spawn_blocking(move || profile::load(&profile))
                 .await
                 .map_err(|_| crate::Error::Storage)?
                 .map_err(|_| DiscoveryError::Denied)
                 .transpose();
             WorkerPaths::bind(saved).map_err(|_| crate::Error::Storage)?;
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = profile;
         Ok(Self::default())
     }
 
     pub(crate) async fn stop(&self) {
-        #[cfg(target_os = "linux")]
         if let Some(child) = self.session.lock().await.child.take() {
             child.stop().await;
         }
     }
 
     fn snapshot(&self) -> (RequestId, Option<Service>) {
-        #[allow(unused_mut)]
         let Ok(mut session) = self.session.try_lock() else {
             // A transient revision is never accepted for a mutation.
             return (RequestId::new(), Some(Service::Starting));
         };
-        #[cfg(target_os = "linux")]
         if session.child.as_mut().is_some_and(|c| c.running()) {
             return (session.revision, Some(Service::Owned));
         }
@@ -106,51 +101,45 @@ impl Supervisor {
 
 impl Context {
     async fn configuration(&self) -> Configuration {
-        #[cfg(target_os = "linux")]
-        {
-            let profile = self.profile.clone();
-            let inspect = tokio::task::spawn_blocking(move || {
-                let mut config = Configuration {
-                    overrides: WorkerPaths::overrides(),
-                    saved: WorkerPaths::saved().is_ok_and(|v| v.is_some()),
-                    advertised: catalog::available(),
-                    ..Default::default()
-                };
-                match WorkerPaths::effective() {
-                    Ok(paths) => {
-                        config.paths = paths;
-                        if config.paths.home.as_os_str().is_empty() {
-                            config.paths.home = linux::proposed(&profile);
-                        } else {
-                            config.problem =
-                                linux::check(&profile, &config.paths.home, false).err();
-                        }
+        let profile = self.profile.clone();
+        let inspect = tokio::task::spawn_blocking(move || {
+            let mut config = Configuration {
+                overrides: WorkerPaths::overrides(),
+                saved: WorkerPaths::saved().is_ok_and(|v| v.is_some()),
+                advertised: catalog::available(),
+                ..Default::default()
+            };
+            match WorkerPaths::effective() {
+                Ok(paths) => {
+                    config.paths = paths;
+                    if config.paths.home.as_os_str().is_empty() {
+                        config.paths.home = profile::proposed(&profile);
+                    } else {
+                        config.problem = profile::check(&profile, &config.paths.home, false).err();
                     }
-                    Err(DiscoveryError::InvalidPath) => {
-                        config.problem = Some(ServiceFailure::InvalidHome)
-                    }
-                    Err(_) => config.problem = Some(ServiceFailure::Configuration),
                 }
-                config
-            });
-            let (config, tools) = tokio::join!(inspect, WorkerTools::inspect());
-            let mut config = config.unwrap_or_else(|_| Configuration {
-                problem: Some(ServiceFailure::Configuration),
-                ..Default::default()
-            });
-            config.tools = tools;
-            config
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            Configuration {
-                advertised: tokio::task::spawn_blocking(catalog::available)
-                    .await
-                    .ok()
-                    .flatten(),
-                ..Default::default()
+                Err(DiscoveryError::InvalidPath) => {
+                    config.problem = Some(ServiceFailure::InvalidHome)
+                }
+                Err(_) => config.problem = Some(ServiceFailure::Configuration),
             }
+            config
+        });
+        let (config, tools) = tokio::join!(inspect, WorkerTools::inspect());
+        let mut config = config.unwrap_or_else(|_| Configuration {
+            problem: Some(ServiceFailure::Configuration),
+            ..Default::default()
+        });
+        config.tools = tools;
+        #[cfg(not(target_os = "linux"))]
+        if config.tools.system_policy {
+            config.tools.system_policy = tokio::task::spawn_blocking(|| {
+                trusted_policy(std::path::Path::new(axiom_providers::REQUIREMENTS))
+            })
+            .await
+            .unwrap_or(false);
         }
+        config
     }
 
     pub(crate) async fn discover(&self) -> crate::workflows::Reply {
@@ -165,9 +154,10 @@ impl Context {
             _ => None,
         };
         let service = owned.unwrap_or_else(|| {
-            if !cfg!(target_os = "linux") {
-                Service::Unsupported
-            } else if !configuration.saved && configuration.overrides.home.as_os_str().is_empty() {
+            if !configuration.saved
+                && (!cfg!(target_os = "linux")
+                    || configuration.overrides.home.as_os_str().is_empty())
+            {
                 Service::NeedProfile
             } else if configuration.problem.is_none()
                 && configuration.tools.problem().is_none()
@@ -190,12 +180,6 @@ impl Context {
         )
     }
 
-    #[cfg(not(target_os = "linux"))]
-    pub(crate) async fn service(&self, _: RequestId, _: Action) -> Result<(), ServiceFailure> {
-        Err(ServiceFailure::Policy)
-    }
-
-    #[cfg(target_os = "linux")]
     pub(crate) async fn service(
         &self,
         revision: RequestId,
@@ -248,8 +232,8 @@ impl Context {
                 let profile = self.profile.clone();
                 let catalog = self.db.catalog().await.map_err(|_| Configuration)?;
                 let paths = tokio::task::spawn_blocking(move || {
-                    linux::outside_checkouts(&catalog, &paths.home)?;
-                    linux::save(&profile, paths)
+                    profile::outside_checkouts(&catalog, &paths.home)?;
+                    profile::save(&profile, paths)
                 })
                 .await
                 .map_err(|_| Configuration)??;
@@ -257,7 +241,9 @@ impl Context {
             }
             Action::Start => {
                 let config = self.configuration().await;
-                if !config.saved && config.overrides.home.as_os_str().is_empty() {
+                if !config.saved
+                    && (!cfg!(target_os = "linux") || config.overrides.home.as_os_str().is_empty())
+                {
                     return Err(InvalidHome);
                 }
                 if let Some(error) = config.problem.or_else(|| config.tools.problem()) {
@@ -265,16 +251,42 @@ impl Context {
                 }
                 let catalog = self.db.catalog().await.map_err(|_| Configuration)?;
                 tokio::task::spawn_blocking(move || {
-                    linux::outside_checkouts(&catalog, &config.paths.home)
+                    profile::outside_checkouts(&catalog, &config.paths.home)
                 })
                 .await
                 .map_err(|_| Configuration)??;
                 if self.paused().await || self.stopping() {
                     return Err(Busy);
                 }
-                session.child = Some(axiom_providers::WorkerService::start(&self.profile).await?);
+                // Drop an exited service and its exclusive home lock before a new explicit start.
+                session.child.take();
+                #[cfg(target_os = "linux")]
+                let child = axiom_providers::WorkerService::start(&self.profile).await?;
+                #[cfg(not(target_os = "linux"))]
+                let child =
+                    axiom_providers::WorkerService::start(&self.profile, trusted_worker).await?;
+                session.child = Some(child);
             }
         }
         Ok(())
     }
+}
+
+#[cfg(windows)]
+use windows::trusted_policy;
+#[cfg(target_os = "macos")]
+fn trusted_policy(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.parent().is_some_and(|p| {
+        p.symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
+    }) && path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.nlink() == 1)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn trusted_worker(directory: &std::path::Path, home: &std::path::Path) -> bool {
+    trusted_policy(std::path::Path::new(axiom_providers::REQUIREMENTS))
+        && profile::check(directory, home, false).is_ok()
 }

@@ -178,8 +178,8 @@ pub(crate) fn Checks(language: Language) -> Element {
                     } else if let Some((d,_))=found {
                         if d.version!=axiom_background::setup::WORKER_CLI {
                             p {class:"notice",{tr("Use T3 Code 0.1.16 for local work.","Usa T3 Code 0.1.16 per il lavoro locale.")}}
-                        } else if server==Readiness::NotReady && !cfg!(target_os="linux") {
-                            p {{msg.start_server}}
+                        } else if service==Some(Service::NeedProfile) && !cfg!(target_os="linux") {
+                            p {{tr("For a new workspace, save a private profile in Connect T3 Code. Inspect any existing work in its original T3 environment.", "Per una nuova area, salva un profilo privato in Collega T3 Code. Controlla il lavoro esistente nel suo ambiente T3 originale.")}}
                         } else if service==Some(Service::NeedProfile) {
                             p {{tr("Existing default T3 sessions are for read-only recovery. For unverified sessions check the original server and Bubblewrap, then inspect Inbox. Use Connect T3 Code for a new workspace.","Le sessioni T3 predefinite esistenti consentono il ripristino in sola lettura. Per sessioni non verificate controlla il server originale e Bubblewrap, poi consulta la posta in arrivo. Usa Collega T3 Code per una nuova area.")}}
                         } else if service==Some(Service::CanStart) {
@@ -204,10 +204,8 @@ pub(crate) fn Checks(language: Language) -> Element {
                 }
                 if let Some(n)=slots {
                     p {{tr("Dedicated worker slots","Posti dedicati")} " · {n}. " {tr("Each start still requires authorization and a compatible project profile.","Ogni avvio richiede comunque autorizzazione e un profilo di progetto compatibile.")}}
-                } else if cfg!(target_os="linux") {
-                    p {{tr("Planning, workers and review need a dedicated T3 server with a verified policy.","Pianificazione, esecutori e revisione richiedono un server T3 dedicato con criteri verificati.")}}
                 } else {
-                    p {{tr("The dedicated worker policy is supported only on Linux. Project agent starts are unavailable here.","I criteri degli esecutori dedicati sono supportati solo su Linux. Qui gli agenti di progetto non possono avviarsi.")}}
+                    p {{tr("Planning, workers and review need a dedicated T3 server with a verified policy.","Pianificazione, esecutori e revisione richiedono un server T3 dedicato con criteri verificati.")}}
                 }
                 if service == Some(Service::Owned) {
                     p {{tr("Axiom owns this server. Stopping the engine also stops this server.","Axiom gestisce questo server. Arrestando il motore si arresta anche questo server.")}}
@@ -228,10 +226,8 @@ pub(crate) fn Checks(language: Language) -> Element {
                     summary { {tr("Connect T3 Code", "Collega T3 Code")} }
                     p {{tr("Verify account, billing and quota in T3 Code. Axiom cannot send turns to linked environments. There is no local fallback.","Verifica account, costi e quota in T3 Code. Axiom non può inviare turni agli ambienti collegati. Non è previsto il ripiego locale.")}}
                     if let Some(check) = checks {
-                        if cfg!(target_os="linux") {
-                            WorkerSetup { language, config:check.configuration.as_ref().clone(), revision:check.revision,
-                                service:check.service, pending, can_start }
-                        }
+                        WorkerSetup { language, config:check.configuration.as_ref().clone(), revision:check.revision,
+                            service:check.service, pending, can_start }
                     }
                 }
                 if let Some(check)=checks {
@@ -270,6 +266,10 @@ fn explain(language: Language, issue: ServiceFailure) -> &'static str {
             "Choose an unused directory. Never replace an existing profile or start a second server.",
             "Scegli una directory inutilizzata. Non sostituire un profilo esistente e non avviare un secondo server.",
         ),
+        Permissions if cfg!(windows) => tr(
+            "Choose a new private folder on a local disk under your account. Avoid shared folders and junctions.",
+            "Scegli una nuova cartella privata sul disco locale del tuo account. Evita cartelle condivise e giunzioni.",
+        ),
         Permissions => tr(
             "Use your own private directory with read, write and search access (0700). Avoid links and shared folders.",
             "Usa una tua directory privata con accesso in lettura, scrittura e ricerca (0700). Evita collegamenti e cartelle condivise.",
@@ -277,6 +277,10 @@ fn explain(language: Language, issue: ServiceFailure) -> &'static str {
         Configuration => tr(
             "Cannot verify saved settings. Inspect the original profile and permissions. Existing files are preserved.",
             "Impossibile verificare le impostazioni salvate. Controlla profilo originale e permessi. I file esistenti sono conservati.",
+        ),
+        Codex if cfg!(windows) => tr(
+            "Select the native codex.exe for Codex CLI 0.178.0.",
+            "Seleziona il file nativo codex.exe per Codex CLI 0.178.0.",
         ),
         Codex => tr(
             "Codex CLI 0.178.0 is required. Check the executable and its runtime. Use the launcher named codex.",
@@ -289,6 +293,10 @@ fn explain(language: Language, issue: ServiceFailure) -> &'static str {
         Isolation => tr(
             "Check Python 3.10+ and Bubblewrap with temporary overlays in /usr/bin. Keep OS protections enabled.",
             "Verifica Python 3.10+ e Bubblewrap con overlay temporanei in /usr/bin. Mantieni attive le protezioni del sistema.",
+        ),
+        Policy if !cfg!(target_os = "linux") => tr(
+            "Cannot verify the administrator’s Codex requirements for MCP and delegation. Keep existing policies in place. Offline work and session checks remain available.",
+            "Non è possibile verificare i requisiti Codex dell’amministratore per MCP e delega. Mantieni i criteri esistenti. Puoi lavorare offline e controllare le sessioni.",
         ),
         Policy => tr(
             "An incompatible system policy or launcher blocks workers. Keep managed policies in place.",
@@ -310,7 +318,7 @@ fn explain(language: Language, issue: ServiceFailure) -> &'static str {
             "Enter absolute paths to trusted executable files, or leave them blank for automatic discovery.",
             "Inserisci percorsi assoluti di file eseguibili attendibili o lasciali vuoti per il rilevamento automatico.",
         ),
-        Cli(DiscoveryError::Failed) => tr(
+        Cli(DiscoveryError::Failed) if cfg!(target_os = "linux") => tr(
             "Service unavailable. Check Bubblewrap permissions, dedicated profile settings and any running server before retrying.",
             "Servizio non disponibile. Controlla permessi di Bubblewrap, impostazioni del profilo dedicato ed eventuali server attivi prima di riprovare.",
         ),
@@ -346,8 +354,15 @@ fn WorkerSetup(
     rsx! {
         dl {
             dt {"Codex CLI"} dd {id:"setup-version-codex","{codex}"}
-            dt {"Python"} dd {"{python}"}
-            dt {"Bubblewrap · --tmp-overlay"} dd {"{overlay}"}
+            if cfg!(target_os="linux") {
+                dt {"Python"} dd {"{python}"}
+                dt {"Bubblewrap · --tmp-overlay"} dd {"{overlay}"}
+            } else {
+                dt {"Codex · requirements.toml"}
+                dd {id:"setup-requirements", {if config.tools.system_policy {
+                    tr("Found. Effective policy checked at start.", "Trovato. Verifica dei criteri effettivi all’avvio.")
+                } else {tr("Missing or incompatible", "Assente o incompatibile")}}}
+            }
             dt {"ChatGPT"} dd {{if service==Service::Owned {tr("Checked at startup","Verificato all’avvio")}else{tr("Checked when starting","Verifica all’avvio")}}}
         }
         if let Some(problem)=issue {
@@ -382,6 +397,9 @@ fn WorkerSetup(
             }
         }
         if service==Service::CanStart {
+            if !cfg!(target_os="linux") {
+                p {{tr("The first start pins the selected Codex executable in the private T3 profile. Axiom checks existing machine policy and never installs it.", "Il primo avvio fissa l’eseguibile Codex scelto nel profilo T3 privato. Axiom controlla i criteri di sistema esistenti senza installarli.")}}
+            }
             p {{tr("Start a local service on 127.0.0.1 with delegation and MCP disabled. It can access this machine and stays active when you close the window. No AI turn is requested.","Avvia un servizio locale su 127.0.0.1 con delega e MCP disabilitati. Può accedere al computer e resta attivo alla chiusura della finestra. Non viene richiesto alcun turno IA.")}}
             button { id:"setup-start", disabled:!can_start, onclick: move |_|state.perform(revision,Action::Start),
                 {tr("Start dedicated T3 service","Avvia servizio T3 dedicato")}

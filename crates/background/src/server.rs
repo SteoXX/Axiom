@@ -62,7 +62,6 @@ impl Context {
         self.changed();
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn other_activity(&self) -> bool {
         self.state.busy.load(SeqCst) > 1
     }

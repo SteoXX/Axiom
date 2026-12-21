@@ -43,19 +43,23 @@ async fn local_defaults(home: &std::path::Path, policy: &str) -> Result<(), Erro
     if require_absent(&file).await.is_ok() {
         return Ok(());
     }
-    // Only the explicit, process-bound test profile may have this exact
-    // generated default. Never persist or log the contents.
-    const MIGRATION: &str = include_str!("../../tests/fixtures/t3-worker-0.1.16.json");
-    if cfg!(target_os = "linux")
-        && worker_receipt(home, policy).await.is_ok()
-        && tokio::fs::symlink_metadata(&file)
-            .await
-            .is_ok_and(|m| m.is_file() && m.len() == MIGRATION.len() as u64)
-        && tokio::fs::read(&file)
-            .await
-            .is_ok_and(|b| b == MIGRATION.as_bytes())
+    if tokio::fs::symlink_metadata(&file)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() <= 65536)
+        && let Ok(bytes) = tokio::fs::read(&file).await
     {
-        return Ok(());
+        #[cfg(target_os = "linux")]
+        if bytes == include_bytes!("../../tests/fixtures/t3-worker-0.1.16.json")
+            && worker_receipt(home, policy).await.is_ok()
+        {
+            return Ok(());
+        }
+        #[cfg(not(target_os = "linux"))]
+        if cli::native::native_settings(&bytes)
+            && cli::config::WorkerPaths::saved().is_ok_and(|p| p.is_some())
+        {
+            return Ok(());
+        }
     }
     Err(Error::ProjectAmbiguous)
 }
@@ -313,6 +317,7 @@ fn receipt_fields(receipt: &str) -> Option<(u16, &str)> {
     Some((slots, body.trim_end()))
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn worker_slots(receipt: &str, policy: &str) -> Option<u16> {
     let (slots, saved) = receipt_fields(receipt)?;
     (saved == policy.trim_end()).then_some(slots)
@@ -330,6 +335,7 @@ async fn read_receipt(home: &std::path::Path) -> Result<Option<String>, Error> {
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn worker_receipt(home: &std::path::Path, policy: &str) -> Result<u16, Error> {
     let saved = read_receipt(home).await?.ok_or(Error::ProjectAmbiguous)?;
     worker_slots(&saved, policy).ok_or(Error::ProjectAmbiguous)
@@ -348,6 +354,15 @@ impl WorkerCli {
         let Some(home) = cli::config::home() else {
             return ordinary;
         };
+        #[cfg(not(target_os = "linux"))]
+        if cli::config::WorkerPaths::saved().is_ok_and(|saved| saved.is_some()) {
+            if let Ok((_, Some(cli))) = super::T3.local().await
+                && let Ok(pool) = cli.worker().pool().await
+            {
+                return pool;
+            }
+            return Provider::default();
+        }
         let saved = match read_receipt(std::path::Path::new(&home)).await {
             Ok(None) => return ordinary,
             Ok(Some(saved)) => saved,
@@ -369,9 +384,6 @@ impl WorkerCli {
     }
 
     async fn qualified(&self) -> Result<WorkerPool, Error> {
-        if !cfg!(target_os = "linux") {
-            return Err(Error::Unavailable);
-        }
         let home = cli::config::home().ok_or(Error::ProjectAmbiguous)?;
         let home = std::path::Path::new(&home);
         let Ok(Reply::Success(policy)) = cli::execute(&self.cli.0, &["policy", "show"], None).await
@@ -382,7 +394,12 @@ impl WorkerCli {
             return Err(Error::Unavailable);
         }
         local_defaults(home, &policy).await?;
+        #[cfg(target_os = "linux")]
         let capacity = worker_receipt(home, &policy).await?;
+        #[cfg(not(target_os = "linux"))]
+        let capacity = cli::native::attest(&self.cli.0, &policy)
+            .await
+            .map_err(|_| Error::ProjectAmbiguous)?;
         // The verified policy includes the running server PID and start time.
         // Keep this opaque marker in the one-shot grant, never in SQLite.
         Ok(WorkerPool {
@@ -416,7 +433,7 @@ impl WorkerCli {
                 ..Provider::local(pool.capacity)
             })
             .map_err(|e| match e {
-                Error::Unavailable if cfg!(target_os = "linux") => Admission::Offline,
+                Error::Unavailable => Admission::Offline,
                 _ => Admission::Profile,
             })
     }
