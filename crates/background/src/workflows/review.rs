@@ -376,6 +376,9 @@ fn recovery_errors_cross_ipc_without_losing_their_cause() {
         Error::Storage,
         Error::Stale,
         Error::RepairTooLarge,
+        Error::Provider(axiom_engine::clarification::Error::Unexpected),
+        Error::Provider(axiom_engine::clarification::Error::Timeout),
+        Error::Provider(axiom_engine::clarification::Error::Denied),
         Error::InvalidInput,
     ] {
         let reply = super::Reply::Effect(Err(cause));
