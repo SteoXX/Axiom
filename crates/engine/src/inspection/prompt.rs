@@ -72,6 +72,12 @@ impl Job {
             },
             "prior": self.packet.prior,
         });
+        let regressions = if let Some(criteria) = &c.plan.repair_criteria {
+            data["repairCriteria"] = json!(criteria);
+            "\nFor each repair criterion cite its original regression in repairCriteria. Use the other registered checks as controls."
+        } else {
+            ""
+        };
         // Preserve the exact prompt for recovery of previously launched jobs.
         let groups = if self
             .packet
@@ -107,7 +113,7 @@ impl Job {
             format!("{INSTRUCTIONS}{groups}")
         };
         format!(
-            "{}\n{guidance}{instructions}\nPacket:\n{data}",
+            "{}\n{guidance}{instructions}{regressions}\nPacket:\n{data}",
             self.title()
         )
     }

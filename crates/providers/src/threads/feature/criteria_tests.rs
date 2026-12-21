@@ -1,0 +1,261 @@
+use super::{LocalCli, inspect, tests::launch_fixture, title};
+use axiom_engine::{
+    catalog::{Project, Registration, Repository, Target},
+    defects::{Error as DefectError, Impact, Observation, Outcome, Probe, Receipt, Report, Source},
+    execution,
+    feature::{AgentStatus, Error},
+    ids::{DefectId, OperationId, RepositoryId},
+    implementation::{Implementation, Stage},
+    inspection::Severity,
+    planning::Generation,
+    settings::Settings,
+};
+use serde_json::{Value, json};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+fn selected(
+    source: &Path,
+    project: axiom_engine::clarification::ProjectId,
+    count: usize,
+) -> (Project, Vec<Observation>) {
+    let repository = Repository {
+        id: RepositoryId::new(),
+        registration: Registration {
+            target: Target::Local(source.into()),
+            base: "main".into(),
+            checks: (1..=count)
+                .map(|case| format!("check case-{case}"))
+                .chain(std::iter::once("check wider-suite".into()))
+                .collect(),
+        },
+    };
+    let observations = (1..=count)
+        .map(|case| {
+            let report = Report {
+                scenario: format!("case.{case}"),
+                title: format!("Incorrect case {case}"),
+                description: format!("Case {case} differs"),
+                severity: Severity::Medium,
+                steps: format!("Run case {case}"),
+                expected: format!("expected-{case}"),
+                observed: format!("observed-{case}"),
+                impact: "Wrong result".into(),
+                environment: "Synthetic fixture".into(),
+                evidence: format!("evidence-{case}"),
+            };
+            let receipt = Receipt {
+                exit: Some(0),
+                output: format!("{}\n", report.observed),
+                duration_ms: 10,
+                changed: false,
+            };
+            Observation {
+                pending: None,
+                operation: OperationId::new(),
+                probe: Probe {
+                    project,
+                    repository: repository.clone(),
+                    command: repository.registration.checks[case - 1].clone(),
+                    source: Source::Reported {
+                        report: Box::new(report.clone()),
+                        failure_line: String::new(),
+                    },
+                },
+                base: "1".repeat(40).try_into().unwrap(),
+                receipts: vec![receipt.clone(), receipt],
+                outcome: Outcome::Confirmed,
+                report: Some(report),
+                defect: Some(DefectId::new()),
+                repair: None,
+            }
+        })
+        .collect();
+    (
+        Project {
+            id: project,
+            name: "Synthetic repair project".into(),
+            local_t3: Some(project),
+            archived: false,
+            repositories: vec![repository],
+        },
+        observations,
+    )
+}
+
+fn plan(project: &Project, observations: &[Observation]) -> Result<Generation, DefectError> {
+    Generation::repair_plan(
+        project,
+        observations,
+        "src".into(),
+        Settings::default().effective().unwrap(),
+        false,
+        Impact::Routine,
+    )
+}
+
+#[tokio::test]
+async fn grouped_criteria_reach_the_worker_over_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("synthetic-t3");
+    fs::write(
+        &script,
+        "#!/bin/sh\nset -eu\n[ \"$1\" = thread ] && [ \"$2\" = start ]\ncat > prompt\ncat receipt\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = LocalCli(script);
+    let (run, report) = launch_fixture();
+    let project_id = run.project.unwrap();
+    let original = &report["thread"];
+    fs::write(
+        dir.path().join("receipt"),
+        json!({
+            "projectId": original["projectId"], "threadId": original["threadId"],
+            "runId": original["latestRunId"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    for count in [1, 3, 8] {
+        let (project, mut observations) = selected(dir.path(), project_id, count);
+        // Keep stable evidence association even if promotion order differs
+        // from the registration order.
+        observations.reverse();
+        let generation = plan(&project, &observations).unwrap();
+        let saved = generation.plan().unwrap();
+        let worker = &saved.tasks[0];
+        let suite = &saved.tasks[1];
+        assert_eq!(worker.checks.len(), 1);
+        assert_eq!(suite.checks.len(), count + 1);
+        assert_eq!(
+            suite
+                .checks
+                .iter()
+                .map(|check| &check.command)
+                .collect::<Vec<_>>(),
+            project.repositories[0]
+                .registration
+                .checks
+                .iter()
+                .collect::<Vec<_>>()
+        );
+        let mut correction = worker.clone();
+        correction.id = "correct".to_owned().try_into().unwrap();
+        correction.objective = "Correct the interrupted integration".into();
+
+        for task in [worker, &correction] {
+            let work = execution::request(&generation, task).unwrap();
+            assert_eq!(work.command, observations[0].probe.command);
+            let mut run = run.clone();
+            let text = work.prompt();
+            run.implementation = Some(Implementation {
+                request: work,
+                stage: Stage::Worker,
+                candidate: None,
+                evidence: None,
+            });
+            let receipt = cli.launch_feature(&run, &text, 5).await.unwrap();
+            let sent = fs::read_to_string(dir.path().join("prompt")).unwrap();
+            let (brief, criteria) = sent.split_once("\n\nAcceptance criteria\n").unwrap();
+            assert_eq!(criteria.matches("Defect ").count(), count);
+            for (row, block) in observations.iter().zip(criteria.split("\n\n")) {
+                let defect = row.defect.unwrap();
+                let observation = row.operation;
+                let report = row.report.as_ref().unwrap();
+                assert!(brief.contains(&format!("Defect {defect} · Observation {observation}")));
+                assert!(brief.contains(&report.evidence));
+                assert!(brief.contains("Write only within: src"));
+                assert!(block.starts_with(&format!("Defect {defect} · {}", report.scenario)));
+                assert!(block.contains(&format!("Expected: {:?}", report.expected)));
+                assert!(block.contains(&format!(
+                    "Observed on original revision: {:?}",
+                    report.observed
+                )));
+                assert!(block.contains(&format!("Regression: {:?}", row.probe.command)));
+            }
+            let mut projection = report.clone();
+            projection["thread"]["title"] = json!(title(&run));
+            projection["thread"]["branch"] = json!(run.branch);
+            projection["thread"]["worktreePath"] = Value::Null;
+            projection["messages"][0]["text"] = json!(sent);
+            assert_eq!(
+                inspect(&projection, &run, receipt.thread).unwrap().status,
+                AgentStatus::Completed
+            );
+            projection["messages"][0]["text"] = json!(format!(
+                "{brief}\n\nAcceptance criteria\nfirst criterion only"
+            ));
+            assert!(inspect(&projection, &run, receipt.thread).is_err());
+        }
+    }
+}
+
+#[test]
+fn rejects_partial_duplicate_and_oversized_criteria_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_id = launch_fixture().0.project.unwrap();
+    let (project, mut observations) = selected(dir.path(), project_id, 3);
+    let mut generation = plan(&project, &observations).unwrap();
+    let plan_snapshot = generation
+        .workspace
+        .as_mut()
+        .unwrap()
+        .plan
+        .as_mut()
+        .unwrap();
+    let worker = plan_snapshot.tasks[0].clone();
+    plan_snapshot.repair_criteria.as_mut().unwrap().pop();
+    assert_eq!(
+        execution::request(&generation, &worker),
+        Err(Error::InvalidInput)
+    );
+
+    let mut duplicate = observations.clone();
+    duplicate[1].defect = duplicate[0].defect;
+    assert_eq!(plan(&project, &duplicate), Err(DefectError::Denied));
+    duplicate[1] = duplicate[0].clone();
+    duplicate[1].defect = Some(DefectId::new());
+    duplicate[1].operation = OperationId::new();
+    assert_eq!(plan(&project, &duplicate), Err(DefectError::Denied));
+
+    // The individual report and reproduction are valid. The whole repair
+    // request still exceeds the worker envelope once rendered.
+    let row = &mut observations[0];
+    let report = row.report.as_mut().unwrap();
+    report.evidence = "v".repeat(4_096);
+    let Source::Reported {
+        report: original, ..
+    } = &mut row.probe.source
+    else {
+        unreachable!()
+    };
+    **original = report.clone();
+    assert!(report.valid());
+    assert_eq!(plan(&project, &observations), Err(DefectError::Invalid));
+}
+
+#[test]
+fn older_fixed_plans_keep_all_numbered_criteria_for_future_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_id = launch_fixture().0.project.unwrap();
+    let (project, observations) = selected(dir.path(), project_id, 3);
+    let mut generation = serde_json::to_value(plan(&project, &observations).unwrap()).unwrap();
+    let saved = generation["workspace"]["plan"].as_object_mut().unwrap();
+    saved.remove("repair_criteria");
+    saved["tasks"][0]["objective"] = json!("Original reproduction instructions");
+    let generation: Generation = serde_json::from_value(generation).unwrap();
+    let mut correction = generation.plan().unwrap().tasks[0].clone();
+    correction.id = "correct".to_owned().try_into().unwrap();
+    correction.objective = "Correct the current failure".into();
+    let request = execution::request(&generation, &correction).unwrap();
+    assert!(request.brief.contains("Original reproduction instructions"));
+    assert_eq!(
+        request.criteria.lines().collect::<Vec<_>>(),
+        [
+            "1 · case.1 · expected-1",
+            "2 · case.2 · expected-2",
+            "3 · case.3 · expected-3",
+        ]
+    );
+}

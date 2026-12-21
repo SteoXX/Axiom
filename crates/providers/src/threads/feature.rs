@@ -503,6 +503,9 @@ impl LocalCli {
     }
 }
 
+#[cfg(all(test, unix))]
+mod criteria_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,7 +619,7 @@ mod tests {
         }
     }
 
-    fn launch_fixture() -> (Run, Value) {
+    pub(super) fn launch_fixture() -> (Run, Value) {
         let report: Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/clarification-0.1.16.json"
         ))

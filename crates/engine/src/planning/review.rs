@@ -55,6 +55,18 @@ pub struct Endorsement {
     pub verified_head: Option<CommitId>,
 }
 
+/// The confirmed observation behind one acceptance criterion. Its ordinal
+/// binds the check to the existing plan and independent review protocol.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepairCriterion {
+    pub defect: crate::ids::DefectId,
+    pub observation: crate::ids::OperationId,
+    pub base: CommitId,
+    pub check: Check,
+    pub report: crate::defects::Report,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     /// A fixed repair has no planner turn. Its checks and scope cannot be edited.
@@ -62,6 +74,9 @@ pub struct Plan {
     pub repair: Option<crate::ids::OperationId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assertions: BTreeMap<String, crate::defects::Assertion>,
+    // Older runs have no structured selection. Preserve their original prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_criteria: Option<Vec<RepairCriterion>>,
     pub rationale: String,
     pub tasks: Vec<Task>,
     pub impacts: BTreeSet<Impact>,
@@ -193,6 +208,13 @@ impl Plan {
     }
 
     pub(crate) fn validate(&self, input: &Input) -> Result<(), Error> {
+        if self.repair_criteria.is_some() {
+            let [repository] = input.repositories.as_slice() else {
+                return Err(Error::Invalid(Invalid::Input));
+            };
+            self.criteria_for_repair(input, repository)
+                .map_err(|_| Error::Invalid(Invalid::Input))?;
+        }
         Proposal::Plan {
             rationale: self.rationale.clone(),
             tasks: self.tasks.clone(),
@@ -261,6 +283,7 @@ impl Generation {
         let mut plan = Plan {
             repair: None,
             assertions: BTreeMap::new(),
+            repair_criteria: None,
             rationale,
             tasks,
             impacts,
