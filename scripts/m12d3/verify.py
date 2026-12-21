@@ -1,0 +1,110 @@
+"""Registered foreground checks. Run outside the authorized source tree."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+SRC = Path("apps/desktop/src")
+REPORTS = {
+    "syntax": (
+        "Projects smoke cannot parse", "High",
+        "The new Projects regression redeclares statusFilter in smoke.js. Its status assertion also runs on an already empty list.",
+        "Check smoke.js syntax, then run the native Linux smoke. Exercise status independently of search.",
+        "JavaScript syntax and native WebView smoke pass. Preserve all prior assertions and add meaningful Projects regression coverage for status, reset, selection, drafts and localization. Keep tests offline, no automation-only production changes.",
+        "Duplicate lexical declaration blocks the complete native suite.",
+        "Every desktop smoke run loses coverage.",
+        "Node reports duplicate statusFilter and the baseline GTK smoke fails before layout."),
+    "running": (
+        "Waiting work shown as running", "Medium",
+        "Projects includes plans that are exclusively NeedsInput. The new status controls also duplicate mappings and use inline strings outside the required EN/IT message catalog.",
+        "Recover synthetic projects with only questions, only Running, and both. Select Running work.",
+        "Only real running work including mixed projects matches. Preserve Catalog::busy, concurrent edit protection, persistence, registration, permissions and execution. Keep controls keyboard accessible at compact and wide widths. Use the existing message catalog for all new bilingual strings and avoid duplicated status handling. Cover the regression.",
+        "All three projects appear.",
+        "Users cannot distinguish active work from blocked work.",
+        "The waiting-only project appears alongside both positive controls."),
+    "typing": (
+        "Search drops fast keystrokes", "Medium",
+        "The Projects search field loses real keyboard input while the draft control preserves it. Keep Unicode case folding correct without embedding a large mapping table in the view.",
+        "Type Atlas Project Test via X11 at 18 and 12 ms delays. Compare search and project name after settling.",
+        "Retain the complete query and filter results while typing and after reset. Preserve the draft, selection and stored data. Keep Unicode matching including sharp S, sigma and ligatures, isolate case folding from the view and add regression coverage. No new dependencies, delegation or external actions.",
+        "At least one settled search string differs while identical control input succeeds.",
+        "Results reflect a corrupted query.",
+        "Search mismatch after keyboard input with matching draft controls."),
+}
+
+
+def failure(case):
+    title, severity, description, steps, expected, observed, impact, evidence = REPORTS[case]
+    print("AXIOM_JOURNEY " + json.dumps(dict(
+        scenario="projects." + case, title=title, description=description, severity=severity,
+        impact=impact, steps=steps, expected=expected, observed=observed,
+        environment="Ubuntu GTK WebKit X11, offline synthetic profile", evidence=evidence)))
+    raise SystemExit(1)
+
+
+def check(case, scratch, target):
+    env = {k: os.environ[k] for k in (
+        "PATH", "LD_LIBRARY_PATH", "LIBRARY_PATH", "PKG_CONFIG_PATH", "CARGO_HOME",
+        "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG", "CARGO_INCREMENTAL",
+        "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"
+    ) if k in os.environ}
+    env.update(HOME=scratch, TMPDIR=scratch, TMP=scratch, TEMP=scratch, SQLITE_TMPDIR=scratch,
+               XDG_CONFIG_HOME=scratch+"/cfg", XDG_CACHE_HOME=scratch+"/cache",
+               XDG_DATA_HOME=scratch+"/data", XDG_STATE_HOME=scratch+"/state", XDG_RUNTIME_DIR=scratch,
+               CARGO_TARGET_DIR=target, CARGO_NET_OFFLINE="true", GIT_CONFIG_NOSYSTEM="1",
+               GIT_TERMINAL_PROMPT="0", LANG="C.UTF-8", LANGUAGE="en", AXIOM_TEST_AUTOMATION="1",
+               GDK_BACKEND="x11", NO_AT_BRIDGE="0", AXIOM_T3_PATH=scratch+"/absent-t3")
+
+    def run(args, data=None):
+        start = time.monotonic()
+        result = subprocess.run(args, input=data, stdin=subprocess.DEVNULL if data is None else None,
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = result.stdout.decode(errors="replace")
+        print(args[0], args[1], result.returncode, round(time.monotonic()-start, 2), flush=True)
+        if result.returncode:
+            if case == "syntax" and args[0] == "node" and "Identifier 'statusFilter' has already been declared" in output:
+                failure("syntax")
+            print(output[-6500:])
+            raise SystemExit(2)
+        if args[:2] == ["cargo", "test"]:
+            print("Passed", sum(map(int, re.findall(r"test result: ok. (\d+) passed", output))))
+        return output
+
+    if case in ("syntax", "suite"):
+        run(["node", "--input-type=module", "--check"], (SRC / "smoke.js").read_bytes())
+        if case == "syntax":
+            return
+    seed = HERE / "dependencies"
+    if seed.is_dir():
+        shutil.copytree(seed, target, dirs_exist_ok=True, symlinks=True)
+    desktop = str(Path(target) / "debug/axiom-desktop")
+    display = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24 -nolisten tcp", "dbus-run-session", "--", "python3", "-B"]
+    if case == "suite":
+        for args in ("cargo fmt --all -- --check", "cargo clippy --workspace --all-targets --locked -- -D warnings",
+                     "cargo test --workspace --locked", "cargo build --workspace --locked", "python3 scripts/check_docs.py"):
+            run(args.split())
+        smoke = run(display + ["scripts/smoke_desktop.py", desktop, "linux/x86_64"])
+        assert "AXIOM_SMOKE_RENDERED" in smoke
+        print("Native WebView passed")
+        return
+    run(["cargo", "build", "--locked", "-p", "axiom-desktop"])
+    out = run(display + [str(HERE / "cases.py"), scratch, desktop, case])
+    observations = re.findall(r"^OBSERVATION (\w+)$", out, re.M)
+    if observations == [{"typing": "lost", "running": "waiting"}[case]]:
+        failure(case)
+    assert observations == ["pass"], observations
+    print(case, "passed")
+
+
+if __name__ == "__main__":
+    assert sys.argv[1] in (*REPORTS, "suite")
+    root = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
+    root.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ax3-") as work, tempfile.TemporaryDirectory(dir=root) as build:
+        check(sys.argv[1], work, build)
