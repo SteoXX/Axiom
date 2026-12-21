@@ -27,6 +27,7 @@ pub(crate) struct Driver {
     working: bool,
     reviewing: BTreeSet<RunId>,
     review_failures: BTreeMap<RunId, WorkerError>,
+    recoveries: BTreeMap<OperationId, verification::Submission>,
     revision: usize,
     command_failures: BTreeMap<RunId, Error>,
     worker_failures: BTreeMap<(RunId, OperationId), Error>,

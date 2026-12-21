@@ -32,10 +32,27 @@ fn authorizable_operation(view: &Recovery) -> Option<OperationId> {
     view.operation
 }
 
-fn submission_locked(outcome: Option<Result<(), Error>>) -> bool {
-    // A provider rejection invalidates the displayed eligibility. A busy
-    // owner has made no reservation and can be asked again when free.
-    !matches!(outcome, None | Some(Err(Error::Busy)))
+// The Canvas driver owns the pending request and reply across navigation.
+// The failed operation uniquely identifies the underlying journal receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Submission {
+    Pending,
+    Settled(Result<(), Error>),
+    Checking(axiom_engine::clarification::Error),
+}
+
+impl Submission {
+    fn locked(self) -> bool {
+        !matches!(self, Self::Settled(Err(Error::Busy)))
+    }
+
+    fn result(self) -> Option<Result<(), Error>> {
+        match self {
+            Self::Pending => None,
+            Self::Settled(reply) => Some(reply),
+            Self::Checking(cause) => Some(Err(Error::Provider(cause))),
+        }
+    }
 }
 
 #[component]
@@ -48,8 +65,11 @@ pub(crate) fn Panel(
 ) -> Element {
     let labels = language.verification();
     let review = language.inspection();
-    let mut pending = use_signal(|| false);
-    let mut outcome = use_signal(|| None::<Result<(), Error>>);
+    let mut driver = use_context::<Signal<super::Driver>>();
+    let operation = authorizable_operation(&view);
+    let submission = operation.and_then(|id| driver.read().recoveries.get(&id).copied());
+    let pending = matches!(submission, Some(Submission::Pending));
+    let outcome = submission.and_then(Submission::result);
     let status = crate::lifecycle::status();
     let paused = status
         .read()
@@ -59,20 +79,24 @@ pub(crate) fn Panel(
     let ready = crate::setup::worker_ready();
     let checking = discovery.read().is_none();
     let qualified = online && ready && !checking;
-    let mut rechecking = use_signal(|| false);
-    use_effect(use_reactive((&qualified,), move |(qualified,)| {
-        if qualified && *rechecking.peek() {
-            rechecking.set(false);
-            if matches!(*outcome.peek(), Some(Err(Error::Provider(_)))) {
-                outcome.set(None);
+    use_effect(use_reactive(
+        (&qualified, &operation),
+        move |(qualified, operation)| {
+            if qualified
+                && let Some(id) = operation
+                && matches!(
+                    driver.peek().recoveries.get(&id),
+                    Some(Submission::Checking(_))
+                )
+            {
+                driver.write().recoveries.remove(&id);
             }
-        }
-    }));
-    let unavailable = disabled || checking || paused || pending();
-    let disabled = unavailable || !qualified || submission_locked(outcome());
+        },
+    ));
+    let unavailable = disabled || checking || paused || pending;
+    let disabled = unavailable || !qualified || submission.is_some_and(Submission::locked);
     let run = view.run;
     let case = language.verification_stage(view.stage);
-    let operation = authorizable_operation(&view);
     let receipt = view.receipt();
     let cycles_remaining = view.cycle_limit.saturating_sub(view.cycles);
     let attempts_remaining = view.attempt_limit.saturating_sub(view.attempts);
@@ -147,24 +171,27 @@ pub(crate) fn Panel(
                     if let Some(open)=open_run {
                         button {onclick:move |_|open.call(target.clone()), "{language.inbox().open_run}"}
                     }
-                    if operation.is_some() && ((!online || !ready) || matches!(outcome(),Some(Err(Error::Provider(_))))) {
+                    if let Some(id)=operation && ((!online || !ready) || matches!(outcome,Some(Err(Error::Provider(_))))) {
                         button {"data-check-worker":"{run}",disabled:unavailable,onclick:move |_|{
-                            if *pending.peek() || unavailable {return;}
+                            if unavailable {return;}
                             // Refresh both server and pool diagnostics. Never submit the
                             // failed operation or clear an uncertain outcome on discovery.
-                            rechecking.set(true);
+                            let current=driver.peek().recoveries.get(&id).copied();
+                            if let Some(Submission::Settled(Err(Error::Provider(reason))))=current {
+                                driver.write().recoveries.insert(id,Submission::Checking(reason));
+                            }
                             crate::discovery::refresh(discovery);
                         }, "{labels.recheck}"}
                     }
                     if operation.is_some() && let Some(failure)=receipt {
                         button {class:"primary", "data-authorize-recovery":"{run}", disabled,
                             onclick:move |_|{
-                                if *pending.peek() || submission_locked(*outcome.peek()) || disabled {return;}
-                                pending.set(true);
-                                spawn(async move {
+                                let id=failure.operation;
+                                if disabled || driver.peek().recoveries.get(&id).copied().is_some_and(Submission::locked) {return;}
+                                driver.write().recoveries.insert(id,Submission::Pending);
+                                crate::canvas::spawn_for_tool(driver,async move {
                                     let result=crate::lifecycle::effect(Command::RecoverVerification(failure)).await;
-                                    outcome.set(Some(result));
-                                    pending.set(false);
+                                    driver.write().recoveries.insert(id,Submission::Settled(result));
                                 });
                             },
                             "{labels.authorize}"
@@ -172,8 +199,8 @@ pub(crate) fn Panel(
                     }
                 }
             }
-            if pending() {p {role:"status","{labels.submitting}"}}
-            else if let Some(result)=outcome() {
+            if pending {p {role:"status","{labels.submitting}"}}
+            else if let Some(result)=outcome {
                 match result{
                     Ok(())=>rsx!{p {role:"status","{labels.accepted}"}},
                     Err(Error::Uncertain)=>rsx!{p {role:"alert",class:"notice","{labels.action_error}"}},
@@ -186,18 +213,21 @@ pub(crate) fn Panel(
 
 #[test]
 fn contextual_consent_requires_an_eligible_retained_candidate() {
-    assert!(submission_locked(Some(Err(Error::Provider(
-        axiom_engine::clarification::Error::Unavailable
-    )))));
-    assert!(submission_locked(Some(Err(Error::Provider(
-        axiom_engine::clarification::Error::ProjectAmbiguous
-    )))));
-    assert!(submission_locked(Some(Err(Error::Provider(
-        axiom_engine::clarification::Error::Timeout
-    )))));
-    assert!(!submission_locked(Some(Err(Error::Busy))));
-    assert!(submission_locked(Some(Err(Error::Uncertain))));
-    assert!(submission_locked(Some(Ok(()))));
+    use axiom_engine::clarification::Error as Provider;
+    assert!(Submission::Pending.locked());
+    for cause in [
+        Provider::Unavailable,
+        Provider::Timeout,
+        Provider::ProjectAmbiguous,
+    ] {
+        let rejected = Submission::Settled(Err(Error::Provider(cause)));
+        let checking = Submission::Checking(cause);
+        assert!(rejected.locked() && checking.locked());
+        assert_eq!(checking.result(), rejected.result());
+    }
+    assert!(!Submission::Settled(Err(Error::Busy)).locked());
+    assert!(Submission::Settled(Err(Error::Uncertain)).locked());
+    assert!(Submission::Settled(Ok(())).locked());
 
     let operation = OperationId::new();
     let mut view = Recovery {
