@@ -155,6 +155,10 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 
 [Issue #86](https://github.com/SteoXX/Axiom/issues/86) follows the [completed M12B exercise](m12b.md#final-hosted-results). It covers explicit per-request automation, desktop project profiles and workflow suggestions, cross-project monitoring, interaction accounting, and offline interruption checks. See [getting started](GETTING_STARTED.md) and the [operational audit](m12c.md). This stage authorizes no live AI turn. M9 remains on hold. Internal candidates do not satisfy the remaining physical platform, paired benchmark or release gates above.
 
+### M12D · First self-development exercise
+
+[Projects search and filters](https://github.com/SteoXX/Axiom/issues/90) remains open. The [installed trial](m12d.md) stopped before any feature edit. [Retry guidance](https://github.com/SteoXX/Axiom/issues/91) is separate factory work. Keep the existing release gates and M9 hold in effect.
+
 ## Closing a milestone
 
 Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.

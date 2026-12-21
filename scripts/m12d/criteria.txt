@@ -1,0 +1,3 @@
+Search matches project and repository names and full repository paths case-insensitively. Empty input shows all projects allowed by the filter.
+Active, archived and running filters combine with search. No matches show useful feedback. Reset clears all restrictions.
+Filtering leaves selection, unfinished edits and persisted data intact. Keyboard users can operate localized English and Italian controls on narrow and wide desktops. Regression tests cover the behavior.
