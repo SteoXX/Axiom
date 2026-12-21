@@ -61,7 +61,7 @@ impl super::Driver {
         self.recoveries.get(&view.operation?).copied()
     }
 
-    fn recheck_worker(&mut self, id: OperationId) {
+    fn mark_worker_recheck_started(&mut self, id: OperationId) {
         if let Some(entry) = self.recoveries.get_mut(&id)
             && let Submission::Settled(Err(Error::Provider(reason))) = *entry
         {
@@ -191,7 +191,7 @@ pub(crate) fn Panel(
                             if unavailable {return;}
                             // Refresh both server and pool diagnostics. Never submit the
                             // failed operation or clear an uncertain outcome on discovery.
-                            driver.write().recheck_worker(id);
+                            driver.write().mark_worker_recheck_started(id);
                             crate::discovery::refresh(discovery);
                         }, "{labels.recheck}"}
                     }
@@ -272,7 +272,7 @@ fn contextual_consent_requires_an_eligible_retained_candidate() {
     assert_eq!(driver.recovery_submission(&view), Some(rejection));
     let uncertain = Submission::Settled(Err(Error::Uncertain));
     driver.recoveries.insert(operation, uncertain);
-    driver.recheck_worker(operation);
+    driver.mark_worker_recheck_started(operation);
     assert_eq!(driver.recovery_submission(&view), Some(uncertain));
     view.blocked = Some(Block::Revoked);
     assert_eq!(authorizable_operation(&view), None);
