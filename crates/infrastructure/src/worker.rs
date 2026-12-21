@@ -177,17 +177,14 @@ impl Journal for Attempt<'_> {
             .as_ref()
             .ok_or(Error::InvalidInput)?
             .stage;
-        let intent = matches!(
-            next.phase,
-            Phase::Preparing | Phase::Registering | Phase::Launching
-        ) || matches!(stage, Stage::Committing | Stage::Testing);
-        if intent {
-            self.validate(next).await?;
-        }
         let preparing_provider = matches!(
             next.phase,
             Phase::Preparing | Phase::Registering | Phase::Launching
         );
+        let intent = preparing_provider || matches!(stage, Stage::Committing | Stage::Testing);
+        if intent {
+            self.validate(next).await?;
+        }
         if next.phase == Phase::Launching
             && let Some(record) = self.record
         {
@@ -222,9 +219,10 @@ impl Journal for Attempt<'_> {
                 .generation
                 .plan()
                 .is_some_and(|p| p.repair.is_some())
-            && crate::verification::fenced(&mut tx, self.launch.generation.input.run).await?
         {
-            return Err(Error::Stale);
+            self.db
+                .check_verification_owner(&mut tx, &self.launch.generation)
+                .await?;
         }
         let result=sqlx::query(
             "INSERT INTO worker_steps(operation,revision,state)

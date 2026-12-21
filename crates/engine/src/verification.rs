@@ -75,8 +75,29 @@ pub fn classify(
     {
         return Failed(Environment);
     }
-    if exit == 75 && !marker {
-        return Failed(Transient);
+    let build_failure = output.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("error[E")
+            || line.starts_with("error: could not compile ")
+            || line.starts_with("test result: FAILED.")
+            || line.starts_with("SyntaxError:")
+            || line
+                .strip_prefix("AXIOM_BUILD_FAILURE ")
+                .is_some_and(|detail| !detail.trim().is_empty())
+    });
+    if exit == 75 {
+        return Failed(
+            if marker
+                || build_failure
+                || output
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("AXIOM_BUILD_FAILURE"))
+            {
+                Inconclusive
+            } else {
+                Transient
+            },
+        );
     }
     let defect = if previously_passed {
         Regression
@@ -111,18 +132,7 @@ pub fn classify(
     {
         return Failed(defect);
     }
-    if exit != 0
-        && output.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with("error[E")
-                || line.starts_with("error: could not compile ")
-                || line.starts_with("test result: FAILED.")
-                || line.starts_with("SyntaxError:")
-                || line
-                    .strip_prefix("AXIOM_BUILD_FAILURE ")
-                    .is_some_and(|detail| !detail.trim().is_empty())
-        })
-    {
+    if exit != 0 && build_failure {
         return Failed(if previously_passed { Regression } else { Build });
     }
     Failed(if assertion.is_some() {
@@ -149,6 +159,9 @@ mod tests {
         };
         for (code, text, failure) in [
             (75, "busy", Transient),
+            (75, "AXIOM_BUILD_FAILURE lint", Inconclusive),
+            (75, "error[E0425]: unknown variable", Inconclusive),
+            (1, "AXIOM_BUILD_FAILURE lint", Build),
             (75, "AXIOM_JOURNEY {}", Inconclusive),
             (127, "command not found", Environment),
             (2, "unexpected control failure", Uncertain),

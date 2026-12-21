@@ -184,6 +184,40 @@ fn worker_budget(s: &Schedule, g: &Generation) -> Result<bool, Error> {
 }
 
 impl SqliteJournal {
+    // The executing process can lose its owner while the lease is reserved,
+    // before an orphan scan or durable revocation. Read-only projections
+    // from other processes cannot determine this from the database alone.
+    pub(super) async fn check_verification_owner(
+        &self,
+        db: &mut SqliteConnection,
+        g: &Generation,
+    ) -> Result<(), Error> {
+        let run = g.input.run;
+        let row: Option<(String, bool)> = sqlx::query_as(
+            "SELECT command_id, state='Executing' FROM verification_grants JOIN feature_automation
+             USING(run_id) WHERE run_id=? AND NOT EXISTS
+             (SELECT 1 FROM review_events WHERE run_id=verification_grants.run_id)",
+        )
+        .bind(run.to_string())
+        .fetch_optional(&mut *db)
+        .await
+        .map_err(storage)?;
+        if let Some((id, executing)) = row {
+            let command = RequestId::parse(&id).map_err(storage)?;
+            if !executing
+                || policy(db, g).await?.is_some()
+                || !self
+                    .automation_owners
+                    .lock()
+                    .unwrap()
+                    .contains(&(run, command))
+            {
+                return Err(Error::Stale);
+            }
+        }
+        Ok(())
+    }
+
     pub async fn verification_inbox(
         &self,
         project: Option<ProjectId>,

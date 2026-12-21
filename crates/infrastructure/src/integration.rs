@@ -242,9 +242,9 @@ impl SqliteJournal {
                 .tasks
                 .iter()
                 .any(|t| t.id == grant.task.id && t.attempts == 1)
-            && crate::verification::fenced(&mut tx, schedule.run).await?
         {
-            return Err(Error::Stale);
+            self.check_verification_owner(&mut tx, &grant.generation)
+                .await?;
         }
         if after.phase != Phase::Failed
             && (lease.cancel_requested

@@ -401,9 +401,8 @@ pub(super) async fn recover(
     crate::scheduler::worker()
         .await
         .map_err(|_| Error::Provider(axiom_engine::clarification::Error::Unavailable))?
-        .pool()
-        .await
-        .map_err(|_| Error::Provider(axiom_engine::clarification::Error::Unavailable))?;
+        .check_pool()
+        .await?;
     if !owner.db.correct_verification(failure, true).await? {
         return Err(Error::Stale);
     }

@@ -753,3 +753,41 @@ async fn revoked_lease_cannot_begin_its_first_check() {
     assert_eq!(t.db.repair_budget(run).await.unwrap().cycles, 0);
     assert!(t.db.reserve(&provider()).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn losing_the_live_owner_fences_a_reserved_correction_before_an_orphan_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert_eq!(t.correct(&v).await, Ok(true));
+    let writer = t.db.reserve(&provider()).await.unwrap().unwrap();
+    drop(t.owner);
+    assert!(t.db.automation(v.run).await.unwrap().unwrap().active());
+    let threads = Threads::new(Some(FILE), None);
+    assert!(
+        drive(&t.db, &writer, &threads, Step::Start(&t.root))
+            .await
+            .is_err()
+    );
+    assert_eq!(threads.starts.get(), 0);
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 1);
+}
+
+#[tokio::test]
+async fn a_pause_after_display_blocks_contextual_consent_without_spending() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), false, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert!(v.can_authorize);
+    let owner =
+        t.db.clone()
+            .with_feature_automation(v.run, RequestId::new());
+    let (revision, _) = t.db.engine_control().await.unwrap();
+    t.db.pause_engine(revision, true).await.unwrap();
+    assert_eq!(
+        owner.correct_verification(v.receipt().unwrap(), true).await,
+        Err(feature::Error::Stale)
+    );
+    assert!(t.db.automation(v.run).await.unwrap().is_none());
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 0);
+}
