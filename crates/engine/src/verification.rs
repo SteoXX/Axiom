@@ -85,9 +85,12 @@ pub fn classify(
                 .strip_prefix("AXIOM_BUILD_FAILURE ")
                 .is_some_and(|detail| !detail.trim().is_empty())
     });
+    let reproduced = matches!(assertion, Some(Assertion::FailureLine(line))
+        if output.lines().any(|s| s == line));
     if exit == 75 {
         return Failed(
             if marker
+                || reproduced
                 || build_failure
                 || output
                     .lines()
@@ -126,10 +129,7 @@ pub fn classify(
     {
         return Failed(defect);
     }
-    if let Some(Assertion::FailureLine(line)) = assertion
-        && exit == 1
-        && output.lines().any(|s| s == line)
-    {
+    if reproduced && exit == 1 {
         return Failed(defect);
     }
     if exit != 0 && build_failure {
@@ -179,6 +179,12 @@ mod tests {
             e.output = text.into();
             assert_eq!(classify(&e, None, None, false), Failed(failure));
         }
+        let line = Assertion::FailureLine("wrong fee".into());
+        e.exit = Some(75);
+        e.output = "wrong fee".into();
+        assert_eq!(classify(&e, Some(&line), None, false), Failed(Inconclusive));
+        e.exit = Some(1);
+        assert_eq!(classify(&e, Some(&line), None, false), Failed(Functional));
         e.exit = Some(0);
         e.output = "other".into();
         let wanted = Assertion::Output("ok".into());

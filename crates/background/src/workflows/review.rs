@@ -398,11 +398,7 @@ pub(super) async fn recover(
     let mut owner = ctx.clone();
     owner.db = owner.db.with_feature_automation(run, command);
     let limits = owner.db.review_limits(run).await?;
-    crate::scheduler::worker()
-        .await
-        .map_err(|_| Error::Provider(axiom_engine::clarification::Error::Unavailable))?
-        .check_pool()
-        .await?;
+    super::provider().await?.worker().check_pool().await?;
     if !owner.db.correct_verification(failure, true).await? {
         return Err(Error::Stale);
     }
