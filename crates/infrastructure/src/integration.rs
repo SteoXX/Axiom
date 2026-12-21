@@ -41,7 +41,7 @@ fn storage<T>(_: T) -> Error {
     Error::Storage
 }
 
-async fn current(
+pub(super) async fn current(
     db: &mut SqliteConnection,
     operation: OperationId,
 ) -> Result<Option<(i64, Record)>, Error> {
@@ -243,7 +243,7 @@ impl SqliteJournal {
             }
             (Phase::Composing, Phase::Failed | Phase::Conflict { .. }) if after.suite.is_none() => {
             }
-            _ if follows(before, after) => {}
+            _ if follows(before, after, grant) => {}
             _ => return Err(Error::Stale),
         }
         append(
@@ -277,6 +277,7 @@ async fn validate_suite(
     };
     if suite.stale
         || !suite.evidence.is_empty()
+        || !suite.verdicts.is_empty()
         || suite.commands != commands
         || suite.resources.port != grant.requirements.port().map_err(storage)?
         || suite.pins.len() != task.scopes.len()
@@ -302,9 +303,9 @@ async fn validate_suite(
     Ok(())
 }
 
-// The only legal return to Preparing adds a successful receipt. An older
+// Returning to Preparing requires one settled receipt in an unchanged copy. An older
 // snapshot can therefore never authorize another execution of that command.
-fn follows(before: &Record, after: &Record) -> bool {
+fn follows(before: &Record, after: &Record, grant: &Launch) -> bool {
     use Phase::*;
     let (Some(previous), Some(next)) = (&before.suite, &after.suite) else {
         return false;
@@ -324,6 +325,13 @@ fn follows(before: &Record, after: &Record) -> bool {
                 return false;
             };
             expected.evidence.push(receipt.clone());
+            let Some(plan) = grant.generation.plan() else {
+                return false;
+            };
+            let fixed = plan.repair.is_some();
+            if fixed {
+                expected.verdicts.push(expected.accepted(index, plan));
+            }
             if after.phase == Passed && !next.passed() {
                 return false;
             }
@@ -332,7 +340,13 @@ fn follows(before: &Record, after: &Record) -> bool {
                     || !previous
                         .copies
                         .get(&previous.commands[index].repository)
-                        .is_some_and(|run| receipt.passed_in(run)))
+                        .is_some_and(|run| {
+                            receipt.passed_in(run)
+                                || (fixed
+                                    && !receipt.checkout_changed
+                                    && receipt.exit.is_some()
+                                    && receipt.directory == run.check_path())
+                        }))
             {
                 return false;
             }

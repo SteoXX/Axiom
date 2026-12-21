@@ -109,7 +109,7 @@ mod tests {
         let id = RequestId::new();
         assert_eq!(db.claim_request(id).await, Ok(true));
         db.pause_engine(0, true).await.unwrap();
-        sqlx::raw_sql("PRAGMA user_version=26;")
+        sqlx::raw_sql("PRAGMA user_version=27;")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -123,7 +123,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .path();
-        assert_eq!(schema(&backup).await, 26);
+        assert_eq!(schema(&backup).await, 27);
         let restored = temp.path().join("restored copy");
         std::fs::create_dir(&restored).unwrap();
         std::fs::copy(

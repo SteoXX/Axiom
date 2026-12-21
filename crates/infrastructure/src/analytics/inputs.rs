@@ -38,10 +38,15 @@ impl SqliteJournal {
         run: RunId,
         command: RequestId,
     ) -> Result<(), Error> {
-        if self
-            .input
-            .is_some_and(|r| matches!(r.action, Input::Automate | Input::ReviewAndRepair))
-        {
+        if self.input.is_some_and(|r| {
+            matches!(
+                r.action,
+                Input::Automate
+                    | Input::ReviewAndRepair
+                    | Input::PromoteRecovering
+                    | Input::RecoverVerification
+            )
+        }) {
             Receipt {
                 command,
                 origin: Origin::Engine,

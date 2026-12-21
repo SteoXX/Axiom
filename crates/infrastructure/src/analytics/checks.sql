@@ -23,7 +23,8 @@ WITH scope AS (
     UNION ALL
     -- A suite appends one receipt to settle a Checking intent. Only a
     -- successful intermediate or final transition accepts that receipt.
-    SELECT b.run,json_extract(n.state,'$.phase') IN ('Preparing','Passed')
+    SELECT b.run,coalesce(json_extract(n.state,'$.suite.verdicts[#-1]'),
+                json_extract(n.state,'$.phase') IN ('Preparing','Passed'))
            AND json_extract(n.state,'$.suite.evidence[#-1].exit') IS 0
            AND json_extract(n.state,'$.suite.evidence[#-1].checkout_changed')=0
     FROM scope b JOIN schedules s ON s.run_id=b.run

@@ -82,7 +82,7 @@ async fn contributions(
     Ok(all)
 }
 
-pub(super) async fn current(
+pub(crate) async fn current(
     db: &SqliteJournal,
     g: &Generation,
     record: &Record,
@@ -178,25 +178,25 @@ async fn prepare(
             return Ok(());
         }
         let done = suite.evidence.len() == suite.commands.len();
-        // A generated assertion is evaluated on the integrated candidate.
-        // Preserve the real exit and output even on a semantic failure.
-        let assertion = suite
-            .evidence
-            .len()
-            .checked_sub(1)
-            .and_then(|i| suite.commands.get(i))
-            .and_then(|check| launch.generation.plan()?.assertions.get(&check.command));
-        let phase = if result.is_err()
-            || suite.evidence.last().is_none_or(|e| {
-                e.exit != Some(0)
-                    || e.checkout_changed
-                    || assertion.is_some_and(|a| !a.accepts(&e.output))
-            }) {
+        let plan = launch.generation.plan().ok_or(Error::Stale)?;
+        let fixed = plan.repair.is_some();
+        if fixed && suite.evidence.len() > suite.verdicts.len() {
+            suite
+                .verdicts
+                .push(suite.accepted(suite.verdicts.len(), plan));
+        }
+        // An assertion failure must not hide a second regression.
+        let safe = suite.evidence.last().is_some_and(|e| {
+            e.exit.is_some() && !e.checkout_changed && (fixed || e.exit == Some(0))
+        });
+        let phase = if result.is_err() || !safe {
             Phase::Failed
-        } else if done && suite.passed() {
+        } else if !done {
+            Phase::Preparing
+        } else if suite.passed() {
             Phase::Passed
         } else {
-            Phase::Preparing
+            Phase::Failed
         };
         let saved = transition(db, launch, record, phase, Some(suite.clone())).await;
         if saved == Err(Error::Stale) {

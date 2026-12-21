@@ -85,13 +85,24 @@ impl SqliteJournal {
             return Err(Error::Denied);
         }
         Ok(self
-            .create_repair(&[row], write, false, Impact::Routine)
+            .create_repair(&[row], write, false, Impact::Routine, None)
             .await?
             .input
             .run)
     }
 
     pub async fn promote(&self, request: &Promotion) -> Result<Generation, Error> {
+        self.promote_at(request, None).await
+    }
+
+    /// Compare the actual settings used to construct the plan to the
+    /// snapshot shown when extended consent was given. Persist rechecks it
+    /// under the same lock that consumes the one-time overrides.
+    pub async fn promote_at(
+        &self,
+        request: &Promotion,
+        consent: Option<&axiom_engine::settings::EffectiveSettings>,
+    ) -> Result<Generation, Error> {
         if !request.valid() {
             return Err(Error::Invalid);
         }
@@ -104,6 +115,7 @@ impl SqliteJournal {
             request.write.clone(),
             request.automatic,
             request.impact,
+            consent,
         )
         .await
     }
@@ -114,6 +126,7 @@ impl SqliteJournal {
         write: String,
         automatic: bool,
         impact: Impact,
+        consent: Option<&axiom_engine::settings::EffectiveSettings>,
     ) -> Result<Generation, Error> {
         let row = rows.first().ok_or(Error::Invalid)?;
         let catalog = self.catalog().await.map_err(storage)?;
@@ -133,6 +146,9 @@ impl SqliteJournal {
             .map_err(storage)?
             .effective()
             .map_err(storage)?;
+        if consent.is_some_and(|expected| expected != &settings || !automatic) {
+            return Err(Error::Stale);
+        }
         let plan = Generation::repair_plan(project, rows, write, settings, automatic, impact)?;
         let run = plan.input.run;
         let mut tx = self

@@ -27,6 +27,13 @@ def review(prompt):
     data = json.loads(prompt.split("\nPacket:\n")[-1])
     vector = data["candidate"]["vector"]
     findings, resolutions = [], []
+    if (root / "grouped").exists():
+        criteria = [dict(criterion=i, met=True, evidence="python3 -B checks.py " + label.split(" · ")[0].split(".")[1])
+                    for i, label in enumerate(data["candidate"]["criteria"], 1)]
+        assert len(criteria) == 3
+        return dict(vector=vector, criteria=criteria, findings=[], resolutions=[],
+                    coverage=dict(files=[f["id"] for f in data["files"]],
+                                  integration="Greeting includes all three words"))
     if not data["prior"]:
         findings.append(dict(severity="High", kind="Behavior", description="Missing name",
                              impact="Readers see no recipient", evidence="+hello",
@@ -79,7 +86,20 @@ elif args[:2] == ["thread", "start"]:
         assert checkout.is_relative_to(root / "worktrees")
         target = checkout / "greeting.txt"
         correction = target.exists()
-        target.write_text("hello world\n" if correction else "hello\n")
+        if (root / "grouped").exists():
+            acceptance = prompt.split("\nAcceptance criteria\n")[-1]
+            for word in ("one", "two", "three"):
+                assert "greeting." + word in acceptance
+                assert "Expected: \"Contains " + word in acceptance
+                assert "Missing " + word in acceptance
+                assert "checks.py " + word in acceptance
+                assert "Missing token " + word in prompt
+            before = target.read_text().strip() if correction else ""
+            if correction:
+                assert "Preserve pass" in prompt
+            target.write_text({"": "one three", "one three": "one two", "one two": "one two three"}[before] + "\n")
+        else:
+            target.write_text("hello world\n" if correction else "hello\n")
         thread.update(branch="axiom/" + checkout.name, worktreePath=None)
         answer = "done"
     messages = [dict(role="user", runId=tid, text=prompt),

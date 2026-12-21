@@ -84,6 +84,12 @@ pub enum Command {
     Report(Box<Probe>),
     RepairReport(ProjectId, OperationId, String),
     Promote(defects::Promotion),
+    PromoteRecovering(defects::Promotion, Box<EffectiveSettings>),
+    RecoverVerification {
+        run: RunId,
+        sequence: i64,
+        operation: OperationId,
+    },
     Plan(Box<NewPlan>),
     Automate(Box<NewPlan>),
     Revoke(RunId),
@@ -199,6 +205,8 @@ impl Command {
                 | Self::Report(_)
                 | Self::RepairReport(..)
                 | Self::Promote(_)
+                | Self::PromoteRecovering(..)
+                | Self::RecoverVerification { .. }
                 | Self::Plan(_)
                 | Self::Automate(_)
                 | Self::Revise(_, Revision::Resume)
@@ -285,7 +293,17 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
         Command::RepairReport(project, operation, write) => {
             Reply::RepairReport(db.repair_report(project, operation, write).await)
         }
-        Command::Promote(selection) => Reply::RepairReport(promote(ctx, request, selection).await),
+        Command::Promote(selection) => {
+            Reply::RepairReport(promote(ctx, request, selection, None).await)
+        }
+        Command::PromoteRecovering(selection, consent) => {
+            Reply::RepairReport(promote(ctx, request, selection, Some(&consent)).await)
+        }
+        Command::RecoverVerification {
+            run,
+            sequence,
+            operation,
+        } => Reply::RepairReport(review::recover(ctx, request, run, sequence, operation).await),
         Command::Revoke(run) => Reply::Effect(db.revoke_automation(run).await),
         Command::Automate(input) => {
             let run = input.request.run;
@@ -467,8 +485,12 @@ async fn promote(
     ctx: &Context,
     request: RequestId,
     selection: defects::Promotion,
+    consent: Option<&EffectiveSettings>,
 ) -> Result<RunId, defects::Error> {
     use defects::Error;
+    if consent.is_some() && !selection.automatic {
+        return Err(Error::Denied);
+    }
     if selection.automatic {
         crate::scheduler::worker()
             .await
@@ -477,7 +499,7 @@ async fn promote(
             .await
             .map_err(|_| Error::Unavailable)?;
     }
-    let generation = ctx.db.promote(&selection).await?;
+    let generation = ctx.db.promote_at(&selection, consent).await?;
     let run = generation.input.run;
     ctx.changed();
     if selection.automatic {
@@ -498,6 +520,9 @@ async fn promote(
                 .revision,
         ) {
             return Err(Error::Denied);
+        }
+        if consent.is_some() {
+            return review::start_recovering(ctx, request, &generation, limits).await;
         }
         ctx.db
             .enqueue_local(request, &generation, Default::default(), false)

@@ -32,7 +32,7 @@ pub enum Delegation {
 }
 
 impl Requirements {
-    fn slots(&self) -> u32 {
+    pub fn slots(&self) -> u32 {
         match self.delegation {
             Delegation::Managed { descendants, .. } => 1 + u32::from(descendants),
             _ => 1,
@@ -290,6 +290,8 @@ pub enum TaskState {
     Active(Lease),
     Succeeded,
     Failed,
+    /// Failed read-only leaf retained as evidence, never as a dependency.
+    Superseded,
     Cancelled,
 }
 
@@ -635,7 +637,11 @@ impl Schedule {
             .any(|t| matches!(t.state, TaskState::Active(_)))
         {
             Status::Active
-        } else if self.tasks.iter().all(|t| t.state == TaskState::Succeeded) {
+        } else if self
+            .tasks
+            .iter()
+            .all(|t| matches!(t.state, TaskState::Succeeded | TaskState::Superseded))
+        {
             Status::Finished
         } else if self
             .tasks

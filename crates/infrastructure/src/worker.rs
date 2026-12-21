@@ -1,6 +1,6 @@
 //! The schedule owns capacity. These rows own only the external effects of
 //! one attempt. Reusing the standalone feature history would count it twice.
-mod graph;
+pub(crate) mod graph;
 use crate::{Git, SqliteJournal, git, integration::Record};
 use axiom_engine::{
     catalog::Target,

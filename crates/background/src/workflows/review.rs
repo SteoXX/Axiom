@@ -4,7 +4,7 @@ use crate::Context;
 use axiom_engine::{
     feature::Error,
     history::Status,
-    ids::{RequestId, RunId},
+    ids::{OperationId, RequestId, RunId},
     scheduler::{Provider, Schedule, State},
 };
 use axiom_infrastructure::{
@@ -72,6 +72,20 @@ async fn finish_batch(
     prior: i64,
     batch: Batch,
 ) -> Result<i64, Error> {
+    let schedule = wait_batch(db, ctx, run, prior, batch).await?;
+    if schedule.status() != Status::Finished {
+        return Err(Error::Uncertain);
+    }
+    Ok(schedule.sequence)
+}
+
+async fn wait_batch(
+    db: &SqliteJournal,
+    ctx: &Context,
+    run: RunId,
+    prior: i64,
+    batch: Batch,
+) -> Result<Schedule, Error> {
     ctx.wake_workers();
     for _ in 0..150 {
         // A newly admitted lease starts with unknown=true until the
@@ -84,8 +98,10 @@ async fn finish_batch(
         {
             return Err(Error::Stale);
         }
-        if batch_finished(prior, current.sequence, current.status(), working)? {
-            return Ok(current.sequence);
+        if (current.sequence > prior && current.status() == Status::Failed)
+            || batch_finished(prior, current.sequence, current.status(), working)?
+        {
+            return Ok(current);
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -330,4 +346,143 @@ pub(super) async fn follow_repair(
         Action::Only,
     )
     .await
+}
+
+use axiom_engine::defects::Error as DefectError;
+
+pub(super) async fn start_recovering(
+    ctx: &Context,
+    command: RequestId,
+    g: &axiom_engine::planning::Generation,
+    limits: Limits,
+) -> Result<RunId, DefectError> {
+    let run = g.input.run;
+    let permit = ctx.runs.claim(run).map_err(|_| DefectError::Stale)?;
+    let mut owner = ctx.clone();
+    owner.db = owner.db.with_feature_automation(run, command);
+    owner
+        .db
+        .enqueue_local(command, g, Default::default(), false)
+        .await
+        .map_err(|_| DefectError::Stale)?;
+    follow_checks(ctx, owner, permit, run, limits, 0);
+    Ok(run)
+}
+
+pub(super) async fn recover(
+    ctx: &Context,
+    command: RequestId,
+    run: RunId,
+    sequence: i64,
+    operation: OperationId,
+) -> Result<RunId, DefectError> {
+    let permit = ctx.runs.claim(run).map_err(|_| DefectError::Stale)?;
+    let mut owner = ctx.clone();
+    owner.db = owner.db.with_feature_automation(run, command);
+    let limits = owner
+        .db
+        .review_limits(run)
+        .await
+        .map_err(|_| DefectError::Storage)?;
+    crate::scheduler::worker()
+        .await
+        .map_err(|_| DefectError::Unavailable)?
+        .pool()
+        .await
+        .map_err(|_| DefectError::Unavailable)?;
+    if !owner
+        .db
+        .correct_verification(run, sequence, operation, true)
+        .await
+        .map_err(|_| DefectError::Stale)?
+    {
+        return Err(DefectError::Denied);
+    }
+    follow_checks(ctx, owner, permit, run, limits, sequence);
+    Ok(run)
+}
+
+// Only this process holds the live capability. A lost IPC response needs
+// inspection of the original operation, never another recovery submission.
+fn follow_checks(
+    ctx: &Context,
+    owner: Context,
+    permit: super::Permit,
+    run: RunId,
+    limits: Limits,
+    prior: i64,
+) {
+    ctx.changed();
+    ctx.spawn(async move {
+        let _permit = permit;
+        if let Err(error) = recover_batches(&owner, run, limits, prior).await
+            && let Some(cause) = crate::recovery::feature_problem(error)
+        {
+            crate::recovery::note(
+                &owner,
+                |item| {
+                    matches!(item,axiom_infrastructure::recovery::Pending::Review(r)
+                if r.candidate().run==run)
+                },
+                cause,
+            )
+            .await;
+        }
+        if owner.db.finish_automation().await.is_err() {
+            owner.driver().storage_failure();
+            if owner.db.interrupt_automation(run).await.is_err() {
+                owner.wake_workers();
+            }
+        }
+        owner.changed();
+    });
+}
+
+async fn recover_batches(
+    ctx: &Context,
+    run: RunId,
+    limits: Limits,
+    mut prior: i64,
+) -> Result<(), Error> {
+    for _ in 0..=limits.cycles {
+        let batch = if prior == 0 {
+            Batch::Initial
+        } else {
+            Batch::Derived
+        };
+        let s = wait_batch(&ctx.db, ctx, run, prior, batch).await?;
+        admission(ctx).await?;
+        if ctx.db.review_limits(run).await? != limits {
+            return Err(Error::Stale);
+        }
+        if s.status() == Status::Finished {
+            return dispatch(
+                ctx,
+                Request {
+                    run,
+                    sequence: s.sequence,
+                    revision: None,
+                    limits,
+                },
+                Action::Only,
+                None,
+            )
+            .await;
+        }
+        let op = s
+            .tasks
+            .last()
+            .and_then(|t| t.current_operation())
+            .ok_or(Error::Stale)?;
+        if !ctx
+            .db
+            .correct_verification(run, s.sequence, op, false)
+            .await?
+        {
+            return Ok(());
+        }
+        prior = s.sequence;
+        ctx.changed();
+    }
+    Err(Error::Stale)
 }
