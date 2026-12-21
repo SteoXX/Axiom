@@ -145,6 +145,8 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 
 [M12B · Operational readiness](https://github.com/SteoXX/Axiom/issues/82) follows the initial packaging work in [#81](https://github.com/SteoXX/Axiom/pull/81). It covers [desktop setup](m12b-setup.md), [complete reviews](m12b-review.md) and [one installed feature trial](m12b.md). The paired study and release decision below keep their original criteria.
 
+**[M12E · Native cross-platform AI execution](https://github.com/SteoXX/Axiom/issues/89)** is a parallel P0. It extends the [native worker boundary](adr/030-native-workers.md) on Windows 11 x64 and Apple Silicon while preserving the Linux x64 path. Track [conditional capabilities and outstanding upstream requirements](m12e-native.md) separately from packaging, M12D and live qualification. The P0 remains open for machines without compatible policy and for real native interoperability. M9 stays on hold.
+
 | Issue | Deliverable | Depends on |
 | --- | --- | --- |
 | [#39](https://github.com/SteoXX/Axiom/issues/39) | Package native builds and validate clean installations ([#32 suspended for T3 only](adr/025-native.md)) | [#35](https://github.com/SteoXX/Axiom/issues/35), [#38](https://github.com/SteoXX/Axiom/issues/38) |
@@ -163,9 +165,9 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 
 The [second installed trial](m12d2.md) completed local automation. Independent validation blocked delivery of [#90](https://github.com/SteoXX/Axiom/issues/90). The original M12D result and budget remain unchanged.
 
-### M12E · Native cross-platform AI execution
+### M12D.3 · Recovery of the Projects feature
 
-[P0 #89](https://github.com/SteoXX/Axiom/issues/89) extends the [native worker boundary](adr/030-native-workers.md) on Windows 11 x64 and Apple Silicon while preserving the Linux x64 path. Track [conditional capabilities and outstanding upstream requirements](m12e-native.md) separately from packaging, M12D and live qualification. The P0 remains open for machines without compatible policy and for real native interoperability. M9 stays on hold.
+The [assisted M10 recovery](m12d3.md) retained the generated commits locally. Additional running-work regressions blocked delivery of [#90](https://github.com/SteoXX/Axiom/issues/90). The three trials remain separate. No change to release gates or the M9 hold.
 
 ## Closing a milestone
 
