@@ -85,12 +85,12 @@ pub fn classify(
                 .strip_prefix("AXIOM_BUILD_FAILURE ")
                 .is_some_and(|detail| !detail.trim().is_empty())
     });
-    let reproduced = matches!(assertion, Some(Assertion::FailureLine(line))
+    let failure_line_matches = matches!(assertion, Some(Assertion::FailureLine(line))
         if output.lines().any(|s| s == line));
     if exit == 75 {
         return Failed(
             if marker
-                || reproduced
+                || failure_line_matches
                 || build_failure
                 || output
                     .lines()
@@ -129,7 +129,7 @@ pub fn classify(
     {
         return Failed(defect);
     }
-    if reproduced && exit == 1 {
+    if failure_line_matches && exit == 1 {
         return Failed(defect);
     }
     if exit != 0 && build_failure {

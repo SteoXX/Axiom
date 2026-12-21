@@ -213,17 +213,6 @@ impl Journal for Attempt<'_> {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
-        if intent
-            && self
-                .launch
-                .generation
-                .plan()
-                .is_some_and(|p| p.repair.is_some())
-        {
-            self.db
-                .check_verification_owner(&mut tx, &self.launch.generation)
-                .await?;
-        }
         let result=sqlx::query(
             "INSERT INTO worker_steps(operation,revision,state)
              SELECT ?1,?2,?3 FROM active_leases
@@ -236,6 +225,17 @@ impl Journal for Attempt<'_> {
             .execute(&mut *tx).await.map_err(|_| Error::Storage)?;
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
+        }
+        if intent
+            && self
+                .launch
+                .generation
+                .plan()
+                .is_some_and(|p| p.repair.is_some())
+        {
+            self.db
+                .check_verification_owner(&mut tx, &self.launch.generation)
+                .await?;
         }
         tx.commit().await.map_err(|_| Error::Storage)
     }

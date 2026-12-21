@@ -184,6 +184,10 @@ fn worker_budget(s: &Schedule, g: &Generation) -> Result<bool, Error> {
 }
 
 impl SqliteJournal {
+    // Called after staging the intent under BEGIN IMMEDIATE. The final
+    // membership check admits that one effect under the same mutex used to
+    // retire the owner. Loss before admission rolls the transaction back.
+    // Later retirement fences the next intent. Effects require commit success.
     // The executing process can lose its owner while the lease is reserved,
     // before an orphan scan or durable revocation. Read-only projections
     // from other processes cannot determine this from the database alone.
@@ -513,6 +517,7 @@ impl SqliteJournal {
                 self.automatic_correction(&mut tx, run, command)
                     .await
                     .map_err(storage)?;
+                self.check_verification_owner(&mut tx, &g).await?;
                 tx.commit().await.map_err(storage)?;
                 Ok(true)
             }
