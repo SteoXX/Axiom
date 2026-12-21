@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import re
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import urljoin
 
 ASSETS = Path(__file__).resolve().parent
 ROOT = ASSETS.parent
@@ -154,6 +156,24 @@ def profiled_starts(target):
             "personal ChatGPT login with available native quota. See m12e-native.md")
 
 
+def stage_guides(destination, commit):
+    guides = ("INSTALL.md", "OPERATIONS.md", "m12b-setup.md", "m12e-native.md")
+    base = f"https://github.com/SteoXX/Axiom/blob/{commit}/docs/"
+
+    def link(match):
+        target = match[1]
+        if target.startswith("#") or target.partition("#")[0] in guides:
+            return match[0]
+        return f"]({urljoin(base, target)})"
+
+    for name in guides:
+        text = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        # Keep the operating guides offline. Pin references outside the
+        # download to the same revision as the installed binary.
+        text = re.sub(r"\]\(([^)\s]+)\)", link, text)
+        (destination / name).write_text(text, encoding="utf-8")
+
+
 def main():
     os.chdir(ROOT)
     commit = revision()
@@ -194,8 +214,7 @@ def main():
         "os": system, "toolchain": toolchain, "artifact": artifact.name,
         "sha256": sha256(artifact), "cargo_binary_sha256": sha256(binary),
     }
-    for name in ("INSTALL.md", "OPERATIONS.md", "m12b-setup.md", "m12e-native.md"):
-        copy(ROOT / "docs" / name, DIST / name)
+    stage_guides(DIST, commit)
     (DIST / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (DIST / "SHA256SUMS").write_text(f"{manifest['sha256']}  {artifact.name}\n", encoding="ascii")
     print(json.dumps(manifest, indent=2))
