@@ -12,6 +12,14 @@ import time
 HERE = Path(__file__).resolve().parent
 SRC = Path("apps/desktop/src")
 REPORTS = {
+    "reset": (
+        "Reset leaves stale search text and breaks native smoke", "High",
+        "Reset restores rows but leaves the typed query visible. Reproduced via the desktop keyboard and the WebView smoke. This second repair must complete BOTH reset and the separately confirmed Running defect. The previous grouped repair omitted Running.",
+        "Select a project, edit its name, enter an unmatched query, choose Archived and reset. Also exercise the real status filter independently on a nonempty list.",
+        "Clear the actual visible search text and status, restore results and preserve selection and draft. Keep rapid typing before AND after reset. Pass native smoke without weakening assertions or introducing sleeps to mask races. Also fix Running to exclude NeedsInput alone, include Running and mixed projects, preserve Catalog::busy, use the existing EN/IT message catalog, remove repeated status mappings and add meaningful status regressions. All grouped requirements are mandatory. No delegation, dependencies or external actions.",
+        "Native smoke reports Reset did not preserve the editor or clear filters.",
+        "The reset control misrepresents the visible results and the native suite stops.",
+        "The Projects stage ran and the reset assertion failed."),
     "syntax": (
         "Projects smoke cannot parse", "High",
         "The new Projects regression redeclares statusFilter in smoke.js. Its status assertion also runs on an already empty list.",
@@ -70,6 +78,10 @@ def check(case, scratch, target):
         if result.returncode:
             if case == "syntax" and args[0] == "node" and "Identifier 'statusFilter' has already been declared" in output:
                 failure("syntax")
+            if (case == "reset" and args[0] == "xvfb-run"
+                    and "AXIOM_SMOKE_STAGE projects" in output.splitlines()
+                    and "SMOKE_ERROR Reset did not preserve the editor or clear filters" in output.splitlines()):
+                failure("reset")
             print(output[-6500:])
             raise SystemExit(2)
         if args[:2] == ["cargo", "test"]:
@@ -94,6 +106,11 @@ def check(case, scratch, target):
         print("Native WebView passed")
         return
     run(["cargo", "build", "--locked", "-p", "axiom-desktop"])
+    if case == "reset":
+        smoke = run(display + ["scripts/smoke_desktop.py", desktop, "linux/x86_64"])
+        assert "AXIOM_SMOKE_RENDERED" in smoke
+        print("Native WebView reset passed")
+        return
     out = run(display + [str(HERE / "cases.py"), scratch, desktop, case])
     observations = re.findall(r"^OBSERVATION (\w+)$", out, re.M)
     if observations == [{"typing": "lost", "running": "waiting"}[case]]:

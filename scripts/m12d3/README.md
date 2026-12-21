@@ -18,3 +18,7 @@ python3 -B DRIVER/verify.py suite
 Analyze the first three as [journeys](../../docs/journeys.md). The last command is a separate wider suite. Checks report an M10 failure only for the specific discrepancy they measure. A broken positive control, an unknown syntax error or a launcher failure cannot confirm the selected symptom. The running fixture recovers a waiting-only project, a running-only project and a mixed project. It changes one synthetic proposal into a pending question before the first application launch. It seeds no permissions, reviews or successful operations. The typing check sends real X11 keyboard events and uses the project name as a control.
 
 Run the frozen [full matrix and key-delay probe](../m12d2/README.md#desktop-binding) separately on the exact candidate. Keep the fixture databases, provider material, working paths and local receipts private.
+
+## Second registration
+
+After the first repair, retain the original commands and add `python3 -B DRIVER/verify.py reset`. On the new revision analyze `running` and `reset`. The latter runs the native smoke separately and reports only the observed Projects reset failure. The first grant did not cover this new finding. The second selection needs its own confirmation, scope and authorization under the same ledger.
