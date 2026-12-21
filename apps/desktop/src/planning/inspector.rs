@@ -202,13 +202,22 @@ pub(crate) fn check_evidence(
     language: Language,
     e: &axiom_engine::implementation::Evidence,
 ) -> Element {
+    let exit = e
+        .exit
+        .map_or_else(|| "—".to_owned(), |code| code.to_string());
+    let label = format!(
+        "{} {exit} · {} ms",
+        language.implementation_messages().exit_code,
+        e.duration_ms
+    );
+    if e.output.trim().is_empty() {
+        return rsx! {p {"{label}"}};
+    }
+    let diagnostic = language.verification().diagnostic;
     rsx! {
-        p {"{language.implementation_messages().exit_code} " {e.exit.map(|n|n.to_string()).unwrap_or_else(||"—".into())} " · {e.duration_ms} ms"}
-        if !e.output.trim().is_empty() {
-            details {
-                summary {"{language.verification().diagnostic}"}
-                pre {tabindex:"0", aria_label:language.verification().diagnostic, "{e.output}"}
-            }
+        details {
+            summary {"{label} · {diagnostic}"}
+            pre {tabindex:"0", aria_label:diagnostic, "{e.output}"}
         }
     }
 }

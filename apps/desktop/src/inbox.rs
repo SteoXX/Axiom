@@ -191,7 +191,7 @@ fn Queue(
     let count = crate::product::pending_count(products)
         + entries.map_or(0, Vec::len)
         + recovery_rows.map_or(0, Vec::len)
-        + verification_rows.map_or(0, Vec::len)
+        + verification_rows.map_or(0, |rows| rows.iter().filter(|r| r.needs_decision()).count())
         + disputed
             .as_ref()
             .and_then(|r| r.as_ref().ok())
@@ -342,7 +342,7 @@ fn Queue(
                 None => rsx! { p { role: "status", "{labels.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
                 Some(Ok(rows)) if rows.is_empty() => rsx! {
-                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) && recovery_rows.is_some() && verification_rows.is_some() {
+                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) && recovery_rows.is_some() && verification_rows.is_some_and(Vec::is_empty) {
                         p { role: "status", "{labels.empty}" }
                     }
                 },

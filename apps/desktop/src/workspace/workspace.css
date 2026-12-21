@@ -456,7 +456,9 @@ main {
   gap: .2rem .7rem;
 }
 .verification-panel li::before { display: none; }
+.verification-panel .receipt { min-width: 0; font-size: .85rem; }
+.verification-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow: auto; }
 @media (min-width: 1050px) {
   .verification-panel li { grid-template-columns: minmax(0, 1fr) minmax(0, 38%); }
-  .verification-panel li code { grid-area: 1 / 2 / span 2 / 3; align-self: center; }
+  .verification-panel li .receipt { grid-area: 1 / 2 / span 3 / 3; align-self: center; }
 }

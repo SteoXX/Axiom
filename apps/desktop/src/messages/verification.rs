@@ -17,6 +17,7 @@ pub(crate) struct Labels {
     pub remaining: &'static str,
     pub retained: &'static str,
     pub retry: &'static str,
+    pub verifier_attempts: &'static str,
     pub control: &'static str,
     pub diagnostic: &'static str,
 }
@@ -64,6 +65,7 @@ impl Language {
             remaining: tr("remaining", "residui"),
             retained: tr("Candidate revision", "Revisione del candidato"),
             retry: tr("Retry integrated checks", "Riprova verifiche integrate"),
+            verifier_attempts: tr("Verifier attempts", "Tentativi del verificatore"),
             control: tr("Registered check", "Verifica registrata"),
             diagnostic: tr("Check output", "Output della verifica"),
         }
@@ -138,6 +140,10 @@ impl Language {
     pub(crate) fn verification_block(self, block: Block) -> &'static str {
         let tr = |a, b| self.translated(a, b);
         match block {
+            Block::ProfileBudget => tr(
+                "The agent profile has insufficient budget for another correction and review.",
+                "Il budget del profilo agente non basta per un’altra correzione e revisione.",
+            ),
             Block::Budget => self.verification_stage(Stage::Exhausted),
             Block::Revoked => tr(
                 "Recovery authorization was revoked.",

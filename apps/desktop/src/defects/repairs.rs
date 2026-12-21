@@ -73,6 +73,11 @@ pub(super) fn Choose(
     let mut impact = use_signal(|| Impact::Uncertain);
     let mut busy = use_signal(|| false);
     let mut problem = use_signal(|| None);
+    let mut reset_consent = move || {
+        automatic.set(false);
+        recovery_consent.set(None);
+        problem.set(None);
+    };
     let visible: Vec<_> = choices.iter().filter(|row| row.selectable()).collect();
     let picked: Vec<_> = visible
         .iter()
@@ -169,8 +174,7 @@ pub(super) fn Choose(
                                             let id=row.operation;
                                             move |evt:FormEvent| {
                                                 if evt.checked(){selected.write().insert(id);}else{selected.write().remove(&id);}
-                                                automatic.set(false);recovery_consent.set(None);impact.set(Impact::Uncertain);
-                                                problem.set(None);
+                                                reset_consent();impact.set(Impact::Uncertain);
                                             }
                                         }
                                     }
@@ -183,14 +187,12 @@ pub(super) fn Choose(
                         label {class:"repair-path",
                             {tr("Writable file or folder", "File o cartella in scrittura")} " · {repository_name(&head.probe.repository.registration.target)}"
                             input {id:"repair-prefix", placeholder:"src/checkout.rs",value:"{scope}",disabled:busy(),
-                                oninput:move |event|{scope.set(event.value());automatic.set(false);recovery_consent.set(None);impact.set(Impact::Uncertain);problem.set(None);}}
+                                oninput:move |event|{scope.set(event.value());reset_consent();impact.set(Impact::Uncertain);}}
                         }
                         label {class:"repair-path",
                             {tr("Impact of the change","Impatto della modifica")}
                             select {id:"repair-impact",disabled:busy(),value:"{impact():?}",onchange:move |event|{
-                                automatic.set(false);
-                                recovery_consent.set(None);
-                                problem.set(None);
+                                reset_consent();
                                 impact.set(match event.value().as_str(){
                                     "Routine"=>Impact::Routine, "SharedContract"=>Impact::SharedContract,
                                     "ConsequentialData"=>Impact::ConsequentialData, "Both"=>Impact::Both,_=>Impact::Uncertain

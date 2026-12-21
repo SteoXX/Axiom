@@ -43,6 +43,7 @@ pub enum Stage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Block {
     Budget,
+    ProfileBudget,
     Revoked,
     Expired,
     Stale,
@@ -57,6 +58,8 @@ pub enum Block {
 pub struct Check {
     pub criterion: Option<String>,
     pub command: String,
+    pub evidence: Option<axiom_engine::implementation::Evidence>,
+    pub attempts: Option<u16>,
     pub result: ResultKind,
     pub claim: Option<axiom_engine::defects::WorkerDisposition>,
 }
@@ -87,6 +90,10 @@ fn storage<T>(_: T) -> Error {
 }
 
 impl Recovery {
+    pub fn needs_decision(&self) -> bool {
+        self.can_authorize || self.can_retry
+    }
+
     pub fn receipt(&self) -> Option<FailedVerification> {
         Some(FailedVerification {
             run: self.run,
@@ -152,7 +159,7 @@ pub(super) async fn policy(
             return Ok(Some(Block::Policy));
         }
         if pin.profile.definition.budget == 0 {
-            return Ok(Some(Block::Budget));
+            return Ok(Some(Block::ProfileBudget));
         }
     }
     if crate::coordination::paused(db).await.map_err(storage)? {
@@ -359,12 +366,11 @@ impl SqliteJournal {
             {
                 view.failure = Some(Failure::Uncertain);
             }
-            let diagnosis = Diagnosis::read(&mut tx, &g, &s, record).await?;
+            let diagnosis = Diagnosis::read(&mut tx, &g, &s, record, Some(&budget)).await?;
             view.attempts = diagnosis
-                .problems
+                .checks
                 .iter()
-                .filter_map(|i| budget.attempts.get(i))
-                .copied()
+                .filter_map(|check| check.attempts)
                 .max()
                 .unwrap_or_default();
             if historical.is_some() {
@@ -491,7 +497,7 @@ impl SqliteJournal {
         {
             return Err(Error::Stale);
         }
-        let evidence = Diagnosis::read(&mut tx, &g, &s, &record).await?;
+        let evidence = Diagnosis::read(&mut tx, &g, &s, &record, None).await?;
         if !evidence.failure.is_some_and(Failure::repairable) || evidence.problems.is_empty() {
             return Err(Error::InvalidCandidate);
         }

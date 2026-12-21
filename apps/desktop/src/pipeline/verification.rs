@@ -1,7 +1,7 @@
 use crate::{inbox::RunTarget, messages::Language, profile_path};
-use axiom_background::workflows::{Command, Reply};
+use axiom_background::workflows::Command;
 use axiom_engine::{clarification::ProjectId, feature::Error, ids::OperationId};
-use axiom_infrastructure::verification::{Recovery, Stage};
+use axiom_infrastructure::verification::{Block, Failure, Recovery, Stage};
 use dioxus::prelude::*;
 
 pub(crate) fn use_inbox(project: Option<ProjectId>) -> Resource<Result<Vec<Recovery>, Error>> {
@@ -26,6 +26,12 @@ fn authorizable_operation(view: &Recovery) -> Option<OperationId> {
     view.operation
 }
 
+fn submission_locked(outcome: Option<Result<(), Error>>) -> bool {
+    // These are definitive rejections before reservation. Only a new click
+    // on a still eligible receipt may try again. Never replay a lost reply.
+    !matches!(outcome, None | Some(Err(Error::Busy | Error::Provider(_))))
+}
+
 #[component]
 pub(crate) fn Panel(
     language: Language,
@@ -43,7 +49,7 @@ pub(crate) fn Panel(
         .read()
         .as_ref()
         .is_none_or(|s| s.paused || s.reconciling);
-    let disabled = disabled || !online || paused || pending() || outcome().is_some();
+    let disabled = disabled || !online || paused || pending() || submission_locked(outcome());
     let run = view.run;
     let case = language.verification_stage(view.stage);
     let operation = authorizable_operation(&view);
@@ -69,7 +75,7 @@ pub(crate) fn Panel(
             if let Some(failure)=view.failure {
                 p {class:"notice","{language.verification_failure(failure)}"}
             }
-            if let Some(reason)=view.blocked && view.stage!=Stage::Exhausted {
+            if let Some(reason)=view.blocked && reason!=Block::Budget {
                 p {class:"notice","{language.verification_block(reason)}"}
             }
             if let Some(sha)=&view.sha {
@@ -78,7 +84,9 @@ pub(crate) fn Panel(
             if failed || matches!(view.stage, Stage::CorrectionPlanned | Stage::Correcting) {
                 div {class:"review-heading review-budget", aria_label:labels.limits,
                     span {"{review.cycles} · {view.cycles} / {view.cycle_limit} {labels.used}, {cycles_remaining} {labels.remaining}"}
-                    span {"{review.attempts} · {view.attempts} / {view.attempt_limit} {labels.used}, {attempts_remaining} {labels.remaining}"}
+                    if view.failure==Some(Failure::Transient) {
+                        span {"{labels.verifier_attempts} · {view.attempts} / {view.attempt_limit} {labels.used}, {attempts_remaining} {labels.remaining}"}
+                    }
                 }
             }
             if !view.checks.is_empty() {
@@ -91,7 +99,15 @@ pub(crate) fn Panel(
                                 if let Some(claim)=check.claim {
                                     small {"{language.worker_claim(claim)}"}
                                 }
-                                code {"{check.command}"}
+                                if let Some(used)=check.attempts {
+                                    small {"{review.attempts} · {used} / {view.attempt_limit} {labels.used}, " {view.attempt_limit.saturating_sub(used).to_string()} " {labels.remaining}"}
+                                }
+                                div {class:"receipt",
+                                    code {"{check.command}"}
+                                    if let Some(e)=&check.evidence {
+                                        {crate::planning::check_evidence(language,e)}
+                                    }
+                                }
                             }
                         }
                     }
@@ -112,13 +128,10 @@ pub(crate) fn Panel(
                     if operation.is_some() && let Some(failure)=receipt {
                         button {class:"primary", "data-authorize-recovery":"{run}", disabled,
                             onclick:move |_|{
-                                if *pending.peek() || outcome.peek().is_some() || disabled {return;}
+                                if *pending.peek() || submission_locked(*outcome.peek()) || disabled {return;}
                                 pending.set(true);
                                 spawn(async move {
-                                    let result=match crate::lifecycle::submit(Command::RecoverVerification(failure)).await {
-                                        Ok(Reply::Effect(result))=>result,
-                                        _=>Err(Error::Uncertain),
-                                    };
+                                    let result=crate::lifecycle::effect(Command::RecoverVerification(failure)).await;
                                     outcome.set(Some(result));
                                     pending.set(false);
                                 });
@@ -142,7 +155,12 @@ pub(crate) fn Panel(
 
 #[test]
 fn contextual_consent_requires_an_eligible_retained_candidate() {
-    use axiom_infrastructure::verification::{Block, Failure};
+    assert!(!submission_locked(Some(Err(Error::Provider(
+        axiom_engine::clarification::Error::Unavailable
+    )))));
+    assert!(!submission_locked(Some(Err(Error::Busy))));
+    assert!(submission_locked(Some(Err(Error::Uncertain))));
+    assert!(submission_locked(Some(Ok(()))));
 
     let operation = OperationId::new();
     let mut view = Recovery {

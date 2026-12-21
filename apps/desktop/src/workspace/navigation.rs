@@ -68,7 +68,12 @@ fn Pending(project: Option<ProjectId>) -> Element {
             Some(
                 db.inbox(project).await.ok()?.len()
                     + db.budget_inbox(project).await.ok()?.len()
-                    + db.verification_inbox(project).await.ok()?.len()
+                    + db.verification_inbox(project)
+                        .await
+                        .ok()?
+                        .iter()
+                        .filter(|r| r.needs_decision())
+                        .count()
                     + db.disputed_reviews(project)
                         .await
                         .ok()?
