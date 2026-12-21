@@ -900,7 +900,7 @@ async fn staged_extension_losing_authority_rolls_back_charge_and_schedule() {
     let before = t.db.analytics(failed.project).await.unwrap().runs[0].inputs;
     inject_after_staging(
         dir.path(),
-        "CREATE TRIGGER lose_owner AFTER INSERT ON schedule_extensions
+        "CREATE TRIGGER revoke_staged_grant AFTER INSERT ON schedule_extensions
         BEGIN UPDATE feature_automation SET state='Revoked' WHERE run_id=NEW.run_id; END",
     )
     .await;
@@ -932,7 +932,7 @@ async fn staged_task_check_losing_authority_preserves_commit_without_running_tes
     );
     inject_after_staging(
         dir.path(),
-        "CREATE TRIGGER lose_owner AFTER INSERT ON worker_steps
+        "CREATE TRIGGER revoke_staged_grant AFTER INSERT ON worker_steps
         WHEN json_extract(NEW.state,'$.implementation.stage')='Testing'
         BEGIN UPDATE feature_automation SET state='Revoked'; END",
     )
@@ -961,16 +961,22 @@ async fn staged_verifier_losing_authority_cannot_start_a_command() {
     let t = Trial::start(dir.path(), true, 3).await;
     let writer = t.db.reserve(&provider()).await.unwrap().unwrap();
     let mut threads = Threads::new(Some(FILE), None);
-    threads.value = PARTIAL;
+    let instrumented = format!(
+        "import os\nfrom pathlib import Path\nPath(os.environ['AXIOM_TEST_DB']).touch()\n{PARTIAL}"
+    );
+    threads.value = &instrumented;
     assert_eq!(
         drive(&t.db, &writer, &threads, Step::Start(&t.root)).await,
         Ok(Observation::Running)
     );
-    finish(&t.db, &writer, &threads).await;
+    let prior = finish(&t.db, &writer, &threads).await;
+    // The writer's real task check proves that the sentinel is observable.
+    let output = axiom_engine::parallel::Resources::for_run(&prior, None).output;
+    assert!(output.join("test.sqlite3").is_file());
     let check = t.db.reserve(&provider()).await.unwrap().unwrap();
     inject_after_staging(
         dir.path(),
-        "CREATE TRIGGER lose_owner AFTER INSERT ON integration_steps
+        "CREATE TRIGGER revoke_staged_grant AFTER INSERT ON integration_steps
         WHEN json_extract(NEW.state,'$.phase')='Checking'
         BEGIN UPDATE feature_automation SET state='Revoked'; END",
     )
@@ -986,7 +992,10 @@ async fn staged_verifier_losing_authority_cannot_start_a_command() {
             .unwrap()
             .unwrap();
     assert_eq!(record.phase, Phase::Failed);
-    assert!(record.suite.unwrap().evidence.is_empty());
+    let suite = record.suite.unwrap();
+    assert!(suite.evidence.is_empty());
+    assert_ne!(suite.resources.output, output);
+    assert!(!suite.resources.output.join("test.sqlite3").exists());
     assert_eq!(verifier.starts.get(), 0);
     assert_eq!(t.db.repair_budget(t.g.input.run).await.unwrap().cycles, 0);
 }
