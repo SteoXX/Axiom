@@ -208,6 +208,9 @@ pub(crate) fn Checks(language: Language) -> Element {
                     p {{tr("Planning, workers and review need a dedicated T3 server with a verified policy.","Pianificazione, esecutori e revisione richiedono un server T3 dedicato con criteri verificati.")}}
                 }
                 if service == Some(Service::Owned) {
+                    if !cfg!(target_os="linux") && slots.is_none() {
+                        p {class:"notice",{tr("Check the verified policy and the current personal ChatGPT subscription in T3 Code. A missing, stale or managed account report blocks new work. Check again after T3 refreshes.","Verifica i criteri e l’abbonamento ChatGPT personale in T3 Code. Un resoconto mancante, scaduto o relativo a un account gestito blocca i nuovi avvii. Ripeti il controllo dopo l’aggiornamento di T3.")}}
+                    }
                     p {{tr("Axiom owns this server. Stopping the engine also stops this server.","Axiom gestisce questo server. Arrestando il motore si arresta anche questo server.")}}
                 }
                 if (state.starting)() || service == Some(Service::Starting) {

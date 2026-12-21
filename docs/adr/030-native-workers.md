@@ -12,7 +12,7 @@ Use one engine, one create-only worker home and the existing durable operation c
 
 On first native start, following version, account and policy checks, create only the fixed Codex instance in the dedicated T3 settings file. Pin the absolute executable as T3 can rebuild PATH from a login shell. Reject a temporary Codex override, an existing customization, a linked login file or subsequent drift. Keep secrets in provider-managed storage. The engine never logs in or copies tokens.
 
-Keep the Windows job or macOS guardian in the engine across window closes. Qualify through the original child, its runtime endpoint and T3 policy report. Hold the home lock until cleanup. Native proof exists only in memory. Recheck before a new effect. Retain the same finite capacity, grant, turn journal, model checks, budget and consent requirements. Recovery inspects the original project and thread, including after a lost reply. A restart confers no authority to send again.
+Keep the Windows job or macOS guardian in the engine across window closes. Qualify through the original child, its runtime endpoint and T3 policy report. Run machine configuration probes in empty temporary homes with ephemeral credentials. Require the current T3 instance to report a personal ChatGPT account and available native quota before admitting new work. Managed accounts can add cloud policy that a machine-only probe cannot verify. Hold the home lock until cleanup. Native proof exists only in memory. Recheck before a new effect. Retain the same finite capacity, grant, turn journal, model checks, budget and consent requirements. Recovery inspects the original project and thread, including after a lost reply. A restart confers no authority to send again.
 
 ## Consequences
 

@@ -181,6 +181,10 @@ async fn native_policy_and_owned_session() {
     let client = connect(&profile).await;
     let current = inspect(&client).await;
     assert_eq!(current.service, Service::Owned);
+    assert!(matches!(
+        fs::File::open(home.join("child")).unwrap().try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
     assert_eq!(current.worker_slots, Some(2));
     assert_eq!(
         apply(&client, fresh.revision, Action::Stop).await,
@@ -193,6 +197,13 @@ async fn native_policy_and_owned_session() {
         assert_eq!(d.service, Service::Owned);
         fs::remove_file(home.join(flag)).unwrap();
     }
+    let status_file = home.join("caches/codex.json");
+    let provider = fs::read_to_string(&status_file).unwrap();
+    fs::remove_file(&status_file).unwrap();
+    assert_eq!(inspect(&client).await.worker_slots, None);
+    fs::write(&status_file, provider.replace("Plus", "Business")).unwrap();
+    assert_eq!(inspect(&client).await.worker_slots, None);
+    fs::write(status_file, provider).unwrap();
     let state = home.join("userdata/server-runtime.json");
     let original = fs::read_to_string(&state).unwrap();
     fs::write(&state, original.replace("3773", "3774")).unwrap();
@@ -207,12 +218,20 @@ async fn native_policy_and_owned_session() {
     apply(&client, current.revision, Action::Stop)
         .await
         .unwrap();
+    fs::File::open(home.join("child"))
+        .unwrap()
+        .try_lock()
+        .unwrap();
     assert_eq!(inspect(&client).await.service, Service::CanStart);
     let d = inspect(&client).await;
     apply(&client, d.revision, Action::Start).await.unwrap();
     let client = lost_receipt(client, &profile, &home).await;
     assert!(!home.join("unexpected").exists());
     quit(client, host).await;
+    fs::File::open(home.join("child"))
+        .unwrap()
+        .try_lock()
+        .unwrap();
 }
 
 // Lose a T3 acknowledgement after exactly one synthetic external effect.

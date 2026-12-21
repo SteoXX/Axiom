@@ -29,6 +29,7 @@ pub(super) const FLAGS: [&str; 18] = [
     "-c",
     "openai_base_url=",
 ];
+pub(super) const ANONYMOUS: [&str; 2] = ["-c", "cli_auth_credentials_store=ephemeral"];
 pub(super) const PROBE: [&str; 6] = [
     "-c",
     r#"mcp_servers.axiom-deny-check.command="axiom-never-execute""#,
@@ -118,6 +119,10 @@ pub(super) fn matches_server(text: &str, pid: u32) -> bool {
     else {
         return false;
     };
+    valid_stamp(stamp)
+}
+
+fn valid_stamp(stamp: &str) -> bool {
     // T3's DateTime.formatIso uses UTC with milliseconds.
     stamp.len() == 24
         && stamp
@@ -162,6 +167,76 @@ impl Endpoint {
             && policy.contains(&format!("started {})", record.started_at)))
         .then_some(record)
     }
+}
+
+// A local machine probe must never load an account's remote policy. T3
+// owns the authenticated provider read. Reject plans which can contribute
+// an extra enterprise requirements layer and all unknown classifications.
+pub(super) fn personal_subscription(bytes: &[u8], endpoint: &Endpoint) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Snapshot {
+        instance_id: String,
+        driver: String,
+        enabled: bool,
+        installed: bool,
+        version: String,
+        status: String,
+        checked_at: String,
+        auth: Auth,
+        usage_limits: Usage,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Usage {
+        checked_at: String,
+        unavailable: Option<serde::de::IgnoredAny>,
+        windows: Vec<Window>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Window {
+        used_percent: f64,
+    }
+    #[derive(serde::Deserialize)]
+    struct Auth {
+        status: String,
+        r#type: String,
+        label: String,
+        endpoint: Option<String>,
+    }
+    let Ok(data) = serde_json::from_slice::<Snapshot>(bytes) else {
+        return false;
+    };
+    data.instance_id == "codex"
+        && data.driver == "codex"
+        && data.installed
+        && data.enabled
+        && data.version == "0.178.0"
+        && data.status == "ready"
+        && data.auth.status == "authenticated"
+        && data.auth.r#type == "chatgpt"
+        && data.auth.endpoint.is_none()
+        && data.usage_limits.unavailable.is_none()
+        && !data.usage_limits.windows.is_empty()
+        && data
+            .usage_limits
+            .windows
+            .iter()
+            .all(|w| (0.0..100.0).contains(&w.used_percent))
+        && valid_stamp(&data.usage_limits.checked_at)
+        && data.usage_limits.checked_at >= endpoint.started_at
+        && valid_stamp(&data.checked_at)
+        && data.checked_at >= endpoint.started_at
+        && matches!(
+            data.auth.label.as_str(),
+            "ChatGPT Free Subscription"
+                | "ChatGPT Go Subscription"
+                | "ChatGPT Plus Subscription"
+                | "ChatGPT Pro 100 Subscription"
+                | "ChatGPT Pro 200 Subscription"
+                | "ChatGPT Pro 500 Subscription"
+        )
 }
 
 // T3 refreshes PATH from the user's login shell. Pin the existing CLI
@@ -244,7 +319,12 @@ mod tests {
             assert!(child.status.success(), "unsuccessful {tool} command");
             String::from_utf8(child.stdout).unwrap()
         };
-        let cli = |args: &[&str]| run("AXIOM_FIXTURE_CODEX", &[&FLAGS[..], args].concat());
+        let cli = |args: &[&str]| {
+            run(
+                "AXIOM_FIXTURE_CODEX",
+                &[&ANONYMOUS[..], &FLAGS[..], args].concat(),
+            )
+        };
         assert_eq!(
             run("AXIOM_FIXTURE_CODEX", &["--version"]).trim(),
             "codex-cli 0.178.0"
@@ -278,6 +358,7 @@ mod tests {
             assert!(exact(&file));
         }
         assert!(PROBE[1].contains(PROBE[4]));
+        assert!(ANONYMOUS[1].ends_with("=ephemeral"));
         assert!(FLAGS.contains(&"agents.enabled=false"));
         let good = serde_json::json!({"name":PROBE[4], "enabled":false, "disabled_reason":format!("requirements ({REQUIREMENTS})")}).to_string();
         assert!(mcp_denied(&good));
@@ -341,6 +422,28 @@ mod tests {
         assert!(matches_server(&live, 42));
         let state = serde_json::json!({"version":1,"pid":42,"host":"127.0.0.1","port":3773,"origin":"http://127.0.0.1:3773","startedAt":"2026-12-21T11:04:21.001Z","serverVersion":"0.1.16","managedPolicy":null,"ownerId":"original"}).to_string();
         let original = Endpoint::parse(state.as_bytes(), &live, 42).unwrap();
+        let provider = serde_json::json!({"instanceId":"codex","driver":"codex","installed":true,"enabled":true,
+            "status":"ready","version":"0.178.0","checkedAt":"2026-12-21T11:04:21.002Z",
+            "usageLimits":{"checkedAt":"2026-12-21T11:04:21.002Z","windows":[{"usedPercent":12.5}]},
+            "auth":{"type":"chatgpt","status":"authenticated","label":"ChatGPT Pro 200 Subscription"}}).to_string();
+        assert!(personal_subscription(provider.as_bytes(), &original));
+        for change in [
+            provider.replace("Pro 200", "Business"),
+            provider.replace("12.5", "100"),
+            provider.replace(
+                r#""auth":{"#,
+                r#""auth":{"endpoint":"https://other.invalid","#,
+            ),
+            provider.replace(r#""usageLimits":{"#, r#""usageLimits":{"unavailable":{},"#),
+            provider.replace("Pro 200", "Enterprise"),
+            provider.replace("Pro 200", "Unknown"),
+            provider.replace(".002Z", ".000Z"),
+            provider.replace("chatgpt", "apiKey"),
+            provider.replace("ready", "warning"),
+            provider.replace("codex", "other"),
+        ] {
+            assert!(!personal_subscription(change.as_bytes(), &original));
+        }
         assert!(
             Endpoint::parse(
                 state.replace("http://127.0.0.1", "http://other").as_bytes(),

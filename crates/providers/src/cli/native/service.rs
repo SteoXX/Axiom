@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex, Weak},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::{
     process::Command,
@@ -155,6 +155,22 @@ impl Runtime {
     async fn probe(&self, path: &Path, args: &[&str]) -> Result<String, Failure> {
         let mut cmd = Command::new(path);
         self.configure(&mut cmd);
+        // Codex can request cloud requirements and refresh a saved login even
+        // during a config read. Give these commands no account or user config.
+        // Leave the actual T3 launch and local login-status check independent.
+        let _scratch = if path == self.codex && args.starts_with(&["-c"]) {
+            let home = self.home.clone();
+            let scratch = tokio::task::spawn_blocking(move || tempfile::tempdir_in(home))
+                .await
+                .map_err(|_| Failure::Permissions)?
+                .map_err(|_| Failure::Permissions)?;
+            cmd.current_dir(scratch.path())
+                .env("CODEX_HOME", scratch.path())
+                .args(policy::ANONYMOUS);
+            Some(scratch)
+        } else {
+            None
+        };
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -323,10 +339,57 @@ struct Session {
     policy: String,
     pid: u32,
     endpoint: policy::Endpoint,
+    launched: SystemTime,
     slots: u16,
 }
 
 impl Session {
+    async fn personal_subscription(&self) -> bool {
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        let dir = self.runtime.home.join("caches");
+        if !tokio::fs::symlink_metadata(&dir)
+            .await
+            .is_ok_and(|m| m.is_dir() && !reparse(&m))
+        {
+            return false;
+        }
+        let status = dir.join("codex.json");
+        let Ok(meta) = tokio::fs::symlink_metadata(&status).await else {
+            return false;
+        };
+        let Ok(written) = meta.modified() else {
+            return false;
+        };
+        if !meta.is_file()
+            || reparse(&meta)
+            || meta.len() > LIMIT
+            || written < self.launched
+            || !written
+                .elapsed()
+                .is_ok_and(|age| age <= Duration::from_secs(900))
+        {
+            return false;
+        }
+        let account = env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::home_dir().map(|p| p.join(".codex")));
+        let Some(account) = account else {
+            return false;
+        };
+        match tokio::fs::symlink_metadata(account.join("auth.json")).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Ok(m) if m.is_file() && !reparse(&m) && m.modified().is_ok_and(|t| t <= written) => (),
+            _ => return false,
+        }
+        // Never retain account, project, message or model metadata.
+        let Ok(file) = tokio::fs::File::open(status).await else {
+            return false;
+        };
+        cli::read_pipe(file, LIMIT)
+            .await
+            .is_ok_and(|bytes| policy::personal_subscription(&bytes, &self.endpoint))
+    }
+
     async fn endpoint_matches(&self) -> bool {
         self.runtime
             .endpoint(&self.policy, self.pid)
@@ -367,6 +430,7 @@ impl WorkerService {
         runtime.verify(true).await?;
         let mut cmd = Owned::command(&runtime.t3);
         runtime.configure(&mut cmd);
+        let launched = SystemTime::now();
         let mut owned = Owned::spawn(cmd).await?;
         let ready = timeout(Duration::from_secs(45), async {
             while owned.running() {
@@ -399,6 +463,7 @@ impl WorkerService {
             runtime,
             _lock: lock,
             endpoint,
+            launched,
             pid: owned.pid(),
             owned: Mutex::new(Some(owned)),
             policy,
@@ -453,6 +518,7 @@ async fn recheck(t3: &Path, prior: Option<&str>) -> Result<u16, DiscoveryError> 
         .await
         .map_err(|_| DiscoveryError::Denied)?;
     if policy.trim_end() != session.policy.trim_end()
+        || !session.personal_subscription().await
         || !session.endpoint_matches().await
         || !session.running()
     {

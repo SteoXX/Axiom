@@ -43,6 +43,11 @@ fn main() {
         assert_eq!(env::var("T3CODE_TAILSCALE_SERVE").unwrap(), "false");
     }
     if codex {
+        if command.starts_with("-c ") {
+            let scratch = PathBuf::from(env::var_os("CODEX_HOME").unwrap());
+            assert_eq!(scratch.parent().unwrap(), home);
+            assert!(command.starts_with("-c cli_auth_credentials_store=ephemeral "));
+        }
         if command == "login status" {
             if home.join("logged-out").exists() {
                 std::process::exit(1);
@@ -105,7 +110,26 @@ fn main() {
                 );
             }
         }
+        "descendant" => {
+            let child = File::create(home.join("child")).unwrap();
+            child.try_lock().unwrap();
+            fs::write(home.join("child-ready"), "").unwrap();
+            thread::sleep(Duration::from_secs(60));
+        }
         "serve --host 127.0.0.1" => {
+            let _ = fs::remove_file(home.join("pid"));
+            let _ = fs::remove_file(home.join("child-ready"));
+            let _child = std::process::Command::new(env::current_exe().unwrap())
+                .arg("descendant")
+                .spawn()
+                .unwrap();
+            for _ in 0..250 {
+                if home.join("child-ready").exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(home.join("child-ready").exists());
             let lock = File::create(home.join("running")).unwrap();
             lock.try_lock().unwrap();
             let settings = fs::read_to_string(home.join("userdata/settings.json")).unwrap();
@@ -113,6 +137,8 @@ fn main() {
             fs::write(home.join("userdata/environment-id"), "fixture").unwrap();
             let state = r#"{"version":1,"pid":PID,"host":"127.0.0.1","port":3773,"origin":"http://127.0.0.1:3773","startedAt":"2026-12-21T11:04:21.001Z","serverVersion":"0.1.16","managedPolicy":null,"ownerId":"fixture"}"#.replace("PID",&std::process::id().to_string());
             fs::write(home.join("userdata/server-runtime.json"), state).unwrap();
+            fs::create_dir_all(home.join("caches")).unwrap();
+            fs::write(home.join("caches/codex.json"), r#"{"instanceId":"codex","driver":"codex","installed":true,"enabled":true,"status":"ready","version":"0.178.0","checkedAt":"2026-12-21T11:04:21.002Z","usageLimits":{"checkedAt":"2026-12-21T11:04:21.002Z","windows":[{"usedPercent":12.5}]},"auth":{"type":"chatgpt","status":"authenticated","label":"ChatGPT Plus Subscription"}}"#).unwrap();
             fs::write(home.join("pid"), std::process::id().to_string()).unwrap();
             loop {
                 thread::sleep(Duration::from_millis(100));

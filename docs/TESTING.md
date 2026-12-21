@@ -15,9 +15,11 @@ sudo apt-get install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-d
 
 ## Native worker verification
 
-Run the workspace checks below. [Native checks](../.github/workflows/native.yml) on pull requests and main use synthetic tools. Tests cover private save and reload, missing tools, policy evidence, login rejection, stale identity, launch and stop, a detached client, one lost synthetic acknowledgement and inspection after eligibility is withdrawn. The macOS guardian tests also exercise parent death and a surviving descendant. Windows tests cover protected ACLs, aliases, junctions and exclusive locking. Run the existing Linux integration separately with `cargo test --locked -p axiom-background --test setup -- --include-ignored` where temporary overlays are available.
+Run the workspace checks below. [Native checks](../.github/workflows/native.yml) on pull requests and main use synthetic tools. Tests cover private save and reload, missing tools, account-free policy probes, missing and managed account reports, login rejection, stale identity, launch and descendant shutdown, a detached client, one lost synthetic acknowledgement and inspection after eligibility is withdrawn. The macOS guardian tests also exercise parent death and a surviving descendant. Windows tests cover protected ACLs, aliases, junctions and exclusive locking. Run the existing Linux integration separately with `cargo test --locked -p axiom-background --test setup -- --include-ignored` where temporary overlays are available.
 
 Only disposable GitHub-hosted Windows and macOS runners provision a temporary system file for the ignored native test. The step refuses an existing policy directory and removes its own fixture. Never install a fixture on a personal workstation. A manual workflow dispatch instead runs [pinned discovery](../scripts/m12e/discover.py) using checksum-verified upstream archives and empty homes. It checks version and policy output only. Ordinary workspace tests do not fetch or contact a provider. Neither discovery nor the synthetic integration qualifies a live account, a real model turn or Windows 11. Record results against the exact head in [#89](https://github.com/SteoXX/Axiom/issues/89).
+
+Offline desktop references with a synthetic profile on Linux are available in [English](images/m12e/setup-en.png) and [Italian](images/m12e/setup-it.png). Use the native runner checks for platform-specific behavior.
 
 ## Workspace checks
 

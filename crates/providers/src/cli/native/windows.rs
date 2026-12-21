@@ -6,7 +6,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::{process::Command, time::timeout};
+use tokio::{process::Command, time::sleep};
 
 // The official installer writes this two-line shim. Launch its binary
 // directly so the reported server PID must be the job's original process.
@@ -72,11 +72,16 @@ impl Owned {
     }
 
     pub(super) async fn stop(mut self) -> Result<(), ServiceFailure> {
+        // A request deadline cannot release the home lock. process-wrap's
+        // job wait observes the leader and the active process count. Keep
+        // draining after a transient wait failure, even if the UI detached.
         let _ = self.child.0.start_kill();
-        timeout(Duration::from_secs(10), self.child.0.wait())
-            .await
-            .map_err(|_| DiscoveryError::Timeout)?
-            .map_err(|_| DiscoveryError::Failed)?;
+        while self.child.0.wait().await.is_err() {
+            if matches!(self.child.0.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
         Ok(())
     }
 }
