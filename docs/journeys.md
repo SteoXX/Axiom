@@ -45,7 +45,9 @@ See the [offline fixture and known gap](m10-fixture.md) and [desktop captures](D
 
 ## Inspect a failed integration
 
-Open **Inbox** and compare the retained revision, failed criteria, wider controls and remaining limits. In [English](images/m12f1/inbox-en.png) or [Italian](images/m12f1/inbox-it.png), tab to the check summary to expand it or to **View affected run** to inspect the failed task in Pipeline. A worker claim and an independent result can differ. The independent result determines eligibility. The images use an isolated Linux profile with a missing T3 executable. Recovery is disabled while offline.
+Open **Inbox** and compare the retained revision, failed criteria, wider controls and remaining limits. In [English](images/m12f1/inbox-en.png) or [Italian](images/m12f1/inbox-it.png), tab to the check summary to expand it or to **View affected run** to inspect the failed task in Pipeline. A worker claim and an independent result can differ. The independent result determines eligibility. Recovery is disabled while offline.
+
+The captures show the native Linux WebView with a synthetic failed run and a missing T3 executable. The display source is revision `3db39f3eed9048b58377dbb5c5635e362a31bc92` of Axiom. The capture build used a temporary smoke driver for keyboard and screenshot timing. It did not submit a recovery.
 
 If the original one-shot grant ended, **Authorize recovery** gives a single decision on the displayed run and scope. No new registration is needed. A correction starts from the retained candidate, repeats the original probe and checks every registered command on the new revision. A prior pass that now fails is identified as a regression. The final candidate requires independent review. An expired or revoked recovery, missing evidence or exhausted limit cannot silently continue. See [quality policy](QUALITY.md#recovery-after-failed-integrated-checks).
 
