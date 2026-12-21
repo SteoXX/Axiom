@@ -88,6 +88,7 @@ pub(crate) fn provide_driver(catalog: Signal<crate::catalog::State>, count: Sign
 #[derive(Clone, PartialEq)]
 pub(crate) struct Snapshot {
     pub schedule: Option<Schedule>,
+    pub automated: bool,
     pub(crate) review: Option<review::View>,
     pub(crate) eligibility: Eligibility,
     pub operation: Option<axiom_engine::scheduler::OperationId>,
@@ -104,7 +105,7 @@ pub(crate) enum Eligibility {
 }
 
 impl Eligibility {
-    fn project(
+    pub(crate) fn project(
         discovery: UseResourceState,
         workers: UseResourceState,
         pool: Option<Result<Provider, Error>>,
@@ -152,16 +153,10 @@ async fn open() -> Result<SqliteJournal, Error> {
         .map_err(|_| Error::Storage)
 }
 
-pub(crate) fn use_snapshot(
-    run: RunId,
-    selected: Option<TaskId>,
-    discovery: Report,
-) -> Resource<Result<Snapshot, Error>> {
-    let mut driver = use_context::<Signal<Driver>>();
-    let mut selection = use_reactive((&run, &selected), |selection| selection);
+pub(crate) fn use_pool(discovery: Report) -> Resource<Result<Provider, Error>> {
     // T3 eligibility changes on discovery. Telemetry updates must not
     // repeatedly invoke the provider CLI while a check is running.
-    let pool = use_resource(move || {
+    use_resource(move || {
         let available = eligible(discovery);
         async move {
             use axiom_background::workflows::{Command, Reply};
@@ -173,7 +168,17 @@ pub(crate) fn use_snapshot(
                 _ => Err(Error::Offline),
             }
         }
-    });
+    })
+}
+
+pub(crate) fn use_snapshot(
+    run: RunId,
+    selected: Option<TaskId>,
+    discovery: Report,
+) -> Resource<Result<Snapshot, Error>> {
+    let mut driver = use_context::<Signal<Driver>>();
+    let mut selection = use_reactive((&run, &selected), |selection| selection);
+    let pool = use_pool(discovery);
     let mut verified = use_signal(|| None);
     let status = crate::lifecycle::status();
     use_resource(move || {
@@ -242,7 +247,13 @@ pub(crate) fn use_snapshot(
                 Some(_) => Some(review::View::load(&db, run).await.map_err(worker_error)?),
                 None => None,
             };
+            let automated = db
+                .automation(run)
+                .await
+                .map_err(worker_error)?
+                .is_some_and(|stage| stage.active());
             Ok(Snapshot {
+                automated,
                 review,
                 integration,
                 schedule,
@@ -338,6 +349,7 @@ pub(crate) fn Controls(
     disabled: bool,
 ) -> Element {
     let l = language.pipeline();
+    let disabled = disabled || snapshot.automated;
     use axiom_engine::profiles::Slot;
     let worker = g
         .plan()
@@ -413,6 +425,7 @@ pub(crate) fn ScheduleControls(
     discovery: Report,
     #[props(default)] disabled: bool,
 ) -> Element {
+    let disabled = disabled || snapshot.automated;
     let Some(s) = snapshot.schedule else {
         return rsx! {};
     };
@@ -471,7 +484,7 @@ pub(crate) fn ScheduleControls(
                         button {id:"cancel-schedule",onclick:move |_|send.call(Command::Control(cancel.clone(),Control::Cancel)), {l.cancel} }
                     }
                     if s.state!=State::Cancelled && s.derived.is_empty() && snapshot.review.as_ref().is_some_and(|v| v.current.is_none()) && let Some(id)=failed {
-                        button {id:"retry-schedule",disabled:!online,onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))), {l.retry} }
+                        button {id:"retry-schedule",disabled:disabled||!online,onclick:move |_|send.call(Command::Control(retry.clone(),Control::Retry(id.clone()))), {l.retry} }
                     }
                     for (id,owner) in checks {
                         {{
@@ -482,7 +495,7 @@ pub(crate) fn ScheduleControls(
                         }}
                     }
                     if active || pending {
-                        button {id:"inspect-schedule",disabled:!online,onclick:move |_|send.call(Command::Inspect(inspect.clone())), {l.inspect} }
+                        button {id:"inspect-schedule",disabled:disabled||!online,onclick:move |_|send.call(Command::Inspect(inspect.clone())), {l.inspect} }
                     }
                 }
             }

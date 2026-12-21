@@ -1,5 +1,6 @@
-//! Project-owned analytics. Only edits to the operator's active-time entry
-//! write rows. Querying the report never reads a checkout or contacts T3.
+//! Project-owned analytics. Accepted commands are journaled separately.
+//! Querying the report never reads a checkout or contacts T3.
+mod inputs;
 mod starts;
 use crate::SqliteJournal;
 use axiom_engine::{
@@ -7,6 +8,7 @@ use axiom_engine::{
     clarification::ProjectId,
     ids::{RequestId, RunId},
 };
+pub(crate) use inputs::Receipt;
 
 fn storage<T>(_: T) -> Error {
     Error::Storage
@@ -103,6 +105,7 @@ impl SqliteJournal {
         .fetch_all(&mut *tx)
         .await
         .map_err(storage)?;
+        let mut inputs = inputs::read(&mut tx, project).await?;
         let rows_count = rows.len();
         let mut report = Report::default();
         for (id, workflow, status, now, last, revision, seconds, method) in rows {
@@ -126,6 +129,7 @@ impl SqliteJournal {
                 status,
                 elapsed_secs,
                 work: Work { revision, active },
+                inputs: inputs.remove(&id),
                 interventions: 0,
                 approvals: 0,
                 retries: 0,
@@ -170,6 +174,12 @@ impl SqliteJournal {
             run.approvals = approvals.try_into().map_err(storage)?;
             run.retries = retries.try_into().map_err(storage)?;
             run.fixes = fixes.try_into().map_err(storage)?;
+        }
+        for run in &mut report.runs {
+            if let Some(inputs) = run.inputs {
+                run.interventions = inputs.interventions;
+                run.approvals = inputs.policy_approvals;
+            }
         }
         tx.commit().await.map_err(storage)?;
         Ok(report)

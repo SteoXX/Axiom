@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub(crate) const VERSION: u16 = 9;
+pub(crate) const VERSION: u16 = 10;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -116,4 +116,51 @@ pub(crate) async fn send(
         .await
         .map_err(|_| Error::Uncertain)?;
     stream.write_all(&bytes).await.map_err(|_| Error::Uncertain)
+}
+
+impl Command {
+    /// Only accepted mutations record an input, in the same transaction as
+    /// the first durable workflow transition. Reads and inspections are free.
+    pub(crate) fn input(&self) -> Option<axiom_engine::analytics::Input> {
+        use axiom_engine::{analytics::Input, planning::review::Edit};
+        use workflows::{Command as W, Revision, review::Action};
+        Some(match self {
+            Self::Workflow(op) => match &**op {
+                W::Plan(_) => Input::Plan,
+                W::Automate(_) => Input::Automate,
+                W::Revoke(_) => Input::Revoke,
+                W::Promote(group) if group.automatic => Input::Promote,
+                W::RepairReport(..) | W::Promote(_) => Input::PrepareRepair,
+                W::Decide(_, Some(_)) => Input::Answer,
+                W::Revise(_, Revision::Resume) => Input::Continue,
+                W::Revise(_, Revision::Edit(edit)) => match &**edit {
+                    Edit::Replace(_) => Input::Edit,
+                    Edit::Ask(..) => Input::Ask,
+                    Edit::Approve => Input::Approve,
+                    Edit::Decline => Input::Decline,
+                },
+                W::Review(_, action) => match action {
+                    Action::Only => Input::Review,
+                    Action::Automatic => Input::ReviewAndRepair,
+                    Action::Repair => Input::Repair,
+                    Action::Checks => Input::Checks,
+                    Action::Inspect => return None,
+                },
+                W::Finding(..) | W::Budget(..) => Input::Resolve,
+                W::Publish(..) => Input::Publish,
+                _ => return None,
+            },
+            Self::Schedule(op) => match &**op {
+                ScheduleCommand::Enqueue(..) => Input::Execute,
+                ScheduleCommand::Control(_, control) => match control {
+                    Control::Pause => Input::Pause,
+                    Control::Cancel => Input::Cancel,
+                    Control::Resume => Input::Resume,
+                    Control::Retry(_) => Input::Retry,
+                },
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
 }

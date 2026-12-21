@@ -181,6 +181,14 @@ impl Journal for SqliteJournal {
             return Err(Error::Stale);
         }
         persist(&mut tx, next).await?;
+        self.record_input(&mut tx, next.input.run)
+            .await
+            .map_err(|_| Error::Storage)?;
+        if next.sequence == 1
+            && let Some(grant) = &self.automation
+        {
+            grant.record(&mut tx, next).await?;
+        }
         if next.state == State::Launching
             && let Some(pin) = next.agent(axiom_engine::profiles::Slot::Planner)?
         {

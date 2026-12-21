@@ -109,7 +109,7 @@ mod tests {
         let id = RequestId::new();
         assert_eq!(db.claim_request(id).await, Ok(true));
         db.pause_engine(0, true).await.unwrap();
-        sqlx::raw_sql("PRAGMA user_version=23;")
+        sqlx::raw_sql("DROP TABLE run_inputs; PRAGMA user_version=25;")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -123,7 +123,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .path();
-        assert_eq!(schema(&backup).await, 23);
+        assert_eq!(schema(&backup).await, 25);
         let restored = temp.path().join("restored copy");
         std::fs::create_dir(&restored).unwrap();
         std::fs::copy(
@@ -141,6 +141,44 @@ mod tests {
             assert_eq!(schema(path).await, SCHEMA_VERSION);
             assert_eq!(std::fs::read_dir(path.join("backups")).unwrap().count(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn disk_full_rolls_back_admission_and_preserves_the_pause_after_cold_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = SqliteJournal::open(temp.path()).await.unwrap();
+        db.pause_engine(0, true).await.unwrap();
+        let old = RequestId::new();
+        assert_eq!(db.claim_request(old).await, Ok(true));
+        // Constrain the one writer connection without filling the host filesystem.
+        sqlx::raw_sql(
+            "CREATE TABLE pressure(data BLOB);
+             CREATE TEMP TRIGGER simulate_full AFTER INSERT ON engine_requests
+             BEGIN INSERT INTO pressure VALUES (zeroblob(16777216)); END;",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA max_page_count=1")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let command = RequestId::new();
+        assert!(db.claim_request(command).await.is_err());
+        let err = sqlx::query("INSERT INTO pressure VALUES (zeroblob(16777216))")
+            .execute(&db.pool)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().code().as_deref(),
+            Some("13")
+        );
+        db.close().await;
+        let reopened = SqliteJournal::open(temp.path()).await.unwrap();
+        assert_eq!(reopened.engine_control().await, Ok((1, true)));
+        assert_eq!(reopened.claim_request(old).await, Ok(false));
+        assert_eq!(reopened.claim_request(command).await, Ok(true));
+        assert_eq!(reopened.claim_request(command).await, Ok(false));
     }
 
     #[tokio::test]

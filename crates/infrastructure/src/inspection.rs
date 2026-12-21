@@ -212,6 +212,7 @@ impl SqliteJournal {
         let mut tx = self.review_tx(run, consent.revision.unwrap_or(0)).await?;
         journal::guard(&mut tx, &candidate).await?;
         journal::check_limits(&mut tx, run, consent.limits).await?;
+        self.review_authority(&mut tx, run).await?;
         if journal::latest(&mut tx, run).await?.is_some_and(|r| {
             r.pending()
                 || r.candidate().sequence >= candidate.sequence
@@ -298,6 +299,7 @@ impl SqliteJournal {
             journal::guard(&mut tx, &candidate).await?;
             journal::product_grant(&mut tx, &candidate, product_sequence).await?;
             journal::check_limits(&mut tx, run, consent.limits).await?;
+            self.review_authority(&mut tx, run).await?;
             repair::verify(&mut tx, run, candidate.sequence, consent.request, &missing).await?;
             tx.commit().await.map_err(storage)?;
             return Ok(None);
@@ -362,6 +364,7 @@ impl SqliteJournal {
         }
         let mut tx = self.review_tx(run, revision).await?;
         journal::check_limits(&mut tx, run, consent.limits).await?;
+        self.review_authority(&mut tx, run).await?;
         journal::product_grant(&mut tx, &job.packet.candidate, product_sequence).await?;
         let current = journal::guard(&mut tx, &job.packet.candidate).await?;
         if current.t3_project != job.project
@@ -553,6 +556,7 @@ impl SqliteJournal {
         let mut tx = self.review_tx(run, revision).await?;
         journal::guard(&mut tx, review.candidate()).await?;
         journal::exhausted(&mut tx, &mut review, false).await?;
+        self.record_input(&mut tx, run).await.map_err(storage)?;
         journal::command(&mut tx, &mut review, request).await?;
         tx.commit().await.map_err(storage)?;
         Ok(review)
@@ -590,6 +594,7 @@ impl SqliteJournal {
         let mut tx = self.review_tx(run, revision).await?;
         journal::guard(&mut tx, review.candidate()).await?;
         journal::check_limits(&mut tx, run, limits).await?;
+        self.review_authority(&mut tx, run).await?;
         let problems = fixes.iter().map(|f| f.key.clone()).collect();
         match quality::reserve_repair(&mut tx, run, OperationId::new(), problems)
             .await
@@ -605,6 +610,9 @@ impl SqliteJournal {
                     &root,
                 )
                 .await?;
+                self.automatic_correction(&mut tx, run, request)
+                    .await
+                    .map_err(storage)?;
                 review.cycle = cycle;
                 review.stage = Stage::Repairing;
             }
@@ -667,4 +675,14 @@ pub(super) async fn tighten(
         }
     }
     Ok(())
+}
+
+pub(super) async fn automation_complete(
+    db: &mut sqlx::SqliteConnection,
+    run: RunId,
+) -> Result<bool, Error> {
+    let Some(review) = journal::latest(db, run).await? else {
+        return Ok(false);
+    };
+    Ok(review.clear() && journal::guard(db, review.candidate()).await.is_ok())
 }

@@ -1,4 +1,5 @@
 use axiom_background::workflows::{Command, NewPlan, Reply, Revision as Action};
+pub(crate) mod automation;
 mod inspector;
 use crate::{
     discovery::Report,
@@ -7,6 +8,7 @@ use crate::{
     profile_path,
     workspace::{Focus, RequestDraft, ready},
 };
+use automation::Consent;
 use axiom_engine::{
     catalog::{Project, Repository, Target},
     clarification::{self, valid_input},
@@ -50,23 +52,12 @@ impl Drop for Pending {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Options {
-    pub(crate) model: Model,
+    model: Option<Model>,
     grants: BTreeMap<RepositoryId, Grant>,
     impacts: BTreeSet<Impact>,
     last_run: Option<RunId>,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            model: Model::SolMedium,
-            grants: BTreeMap::new(),
-            last_run: None,
-            impacts: BTreeSet::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,12 +72,27 @@ impl Grant {
         Self {
             repo: repo.clone(),
             read: ".".into(),
-            write: ".".into(),
+            write: String::new(),
         }
     }
 }
 
 impl Options {
+    pub(crate) fn model(&self, settings: &EffectiveSettings) -> Model {
+        self.model
+            .or_else(|| {
+                settings
+                    .profiles
+                    .as_ref()?
+                    .agents
+                    .get(&axiom_engine::profiles::Slot::Planner)?
+                    .profile
+                    .definition
+                    .preferred
+            })
+            .unwrap_or(Model::SolMedium)
+    }
+
     pub(crate) fn retain_unchanged(&mut self, current: &[Repository]) {
         self.grants.retain(|_, g| current.contains(&g.repo));
     }
@@ -119,7 +125,7 @@ impl Options {
 }
 
 #[component]
-fn Permissions(
+pub(crate) fn Permissions(
     repo: Repository,
     mut draft: Signal<RequestDraft>,
     language: Language,
@@ -154,9 +160,9 @@ fn Permissions(
         fieldset {class:"plan-grant", disabled,
             legend {"{repository_label(&repo)}"}
             label {r#for:"plan-read-{id}","{language.inbox().read}"}
-            textarea {id:"plan-read-{id}",rows:2,initial_value:"{grant.read}",oninput:move |e|update.call((false,e.value()))}
+            textarea {id:"plan-read-{id}",rows:1,initial_value:"{grant.read}",oninput:move |e|update.call((false,e.value()))}
             label {r#for:"plan-write-{id}","{language.inbox().write}"}
-            textarea {id:"plan-write-{id}",rows:2,initial_value:"{grant.write}",oninput:move |e|update.call((true,e.value()))}
+            textarea {id:"plan-write-{id}",rows:1,placeholder:language.translated("Read-only unless you enter a path","Sola lettura senza un percorso"),initial_value:"{grant.write}",oninput:move |e|update.call((true,e.value()))}
             for check in &repo.registration.checks { code {"{check}"} }
         }
     }
@@ -193,27 +199,56 @@ async fn send(command: Command) -> Result<(), Error> {
     }
 }
 
+fn criteria(draft: &RequestDraft) -> Vec<String> {
+    let explicit = lines(&draft.criteria);
+    if explicit.is_empty() {
+        vec![draft.brief.clone()]
+    } else {
+        explicit
+    }
+}
+
+fn conventions(draft: &RequestDraft) -> String {
+    let mut notes = if draft.conventions.trim().is_empty() {
+        "Follow the existing repository conventions.".to_owned()
+    } else {
+        draft.conventions.clone()
+    };
+    if !draft.references.trim().is_empty() {
+        notes.push_str("\nReferences (text only)\n");
+        notes.push_str(&draft.references);
+    }
+    notes
+}
+
 async fn start(
     project: Project,
     draft: RequestDraft,
     settings: EffectiveSettings,
+    automate: bool,
 ) -> Result<RunId, Error> {
+    let model = draft.planning.model(&settings);
     let request = Request {
         request: RequestId::new(),
         run: RunId::new(),
+        criteria: criteria(&draft),
+        conventions: conventions(&draft),
         brief: draft.brief,
-        criteria: lines(&draft.criteria),
-        conventions: draft.conventions,
         repositories: draft.planning.scopes(&project, &draft.repositories)?,
         impacts: draft.planning.impacts,
     };
     let run = request.run;
-    let result = send(Command::Plan(Box::new(NewPlan {
+    let input = Box::new(NewPlan {
         project,
         request,
-        model: draft.planning.model,
+        model,
         settings,
-    })))
+    });
+    let result = send(if automate {
+        Command::Automate(input)
+    } else {
+        Command::Plan(input)
+    })
     .await;
     // A lost receipt leaves a recoverable launch. Route to the original run
     // instead of inviting a second start from the draft.
@@ -251,14 +286,27 @@ pub(crate) fn Generate(
     let mut busy = use_context::<Busy>().0;
     let mounted = use_mounted();
     let mut error = use_signal(|| None);
-    let mut authorized = use_signal(|| None::<(RequestDraft, Project)>);
+    let mut authorized = use_signal(|| None::<Consent>);
     let text = draft.read();
     let confirmed = authorized
         .read()
         .as_ref()
-        .is_some_and(|(saved, p)| saved == &*text && p == &project);
+        .is_some_and(|grant| grant.matches(&text, &project, &settings));
+    // Restoring edited text must not silently restore a previous grant.
+    use_effect(use_reactive((&confirmed,), move |(confirmed,)| {
+        if !confirmed && authorized.peek().is_some() {
+            authorized.set(None);
+        }
+    }));
+    let automate = confirmed
+        && authorized
+            .read()
+            .as_ref()
+            .is_some_and(|grant| grant.automate);
     let destination = project.clone();
+    let displayed = settings.clone();
     let options = &text.planning;
+    let model = options.model(&settings);
     let invalid_target = project.local_t3.is_none()
         || project.repositories.iter().any(|r| {
             text.repositories.contains(&r.id) && !matches!(r.registration.target, Target::Local(_))
@@ -267,37 +315,38 @@ pub(crate) fn Generate(
         let slot = axiom_engine::profiles::Slot::Planner;
         if settings.routing.is_some() {
             return settings
-                .routing_preview(slot, Some(options.model), false)
-                .is_none_or(|d| d.chosen != Some(options.model));
+                .routing_preview(slot, Some(model), false)
+                .is_none_or(|d| d.chosen != Some(model));
         }
         pins.agents.get(&slot).is_none_or(|pin| {
             pin.require(slot).is_err()
-                || pin
-                    .profile
-                    .definition
-                    .preferred
-                    .is_some_and(|m| m != options.model)
+                || pin.profile.definition.preferred.is_some_and(|m| m != model)
         })
     });
-    let blocked = busy()
+    let incomplete = busy()
         || invalid_agent
-        || !confirmed
         || project.archived
         || invalid_target
         || !ready(discovery)
         || text.repositories.is_empty()
         || !valid_input(&text.brief)
-        || lines(&text.criteria).is_empty()
-        || !valid_input(&text.conventions);
+        || criteria(&text).iter().any(|c| !valid_input(c))
+        || !valid_input(&conventions(&text));
+    let blocked = incomplete || !confirmed;
     rsx! {
-        style { {include_str!("planning.css")} }
         div {class:"plan-generate",
             if let Some(run)=options.last_run {
                 button {id:"reopen-planning",disabled:busy(),onclick:move |_|review.call(run),"{l.reopen} · " {run.to_string()[..8].to_owned()}}
             }
             if invalid_target {p {class:"notice","{l.missing}"}}
+            if text.repositories.is_empty() && !project.repositories.is_empty() {
+                small {{language.translated("Select a repository to set access.", "Seleziona un repository per definire gli accessi.")}}
+            }
+            if (!text.brief.trim().is_empty() && !valid_input(&text.brief)) || lines(&text.criteria).iter().any(|c| !valid_input(c)) || !valid_input(&conventions(&text)) {
+                p {role:"alert",class:"notice",{language.translated("Shorten the request, criteria or combined notes to 4096 bytes per field.", "Riduci la richiesta, i criteri o le note complessive a 4096 byte per campo.")}}
+            }
             label {r#for:"planning-model","{l.model}"}
-            select {id:"planning-model", disabled:busy(), value:match options.model {
+            select {id:"planning-model", disabled:busy(), value:match model {
                     Model::SolMedium=>"sol",
                     Model::SolHigh=>"sol-high",
                     Model::TerraHigh=>"terra",
@@ -312,7 +361,7 @@ pub(crate) fn Generate(
                         "astra"=>Model::AstraHigh,
                         _=>return,
                     };
-                    draft.write().planning.model=model;
+                    draft.write().planning.model=Some(model);
                 },
                 option {value:"sol","{language.model(Model::SolMedium)}"}
                 option {value:"sol-high","{language.model(Model::SolHigh)}"}
@@ -322,15 +371,6 @@ pub(crate) fn Generate(
             if invalid_agent {p {role:"alert",class:"notice",
                 {language.translated("Check the planning profile’s model and permissions in Agents.","Controlla il modello e i permessi del profilo di pianificazione in Agenti.")}
             }}
-            details {
-                summary {"{l.grants}"}
-                small {"{l.scope_hint}"}
-                for repo in &project.repositories {
-                    if text.repositories.contains(&repo.id){
-                        Permissions {key:"{repo.id}",repo:repo.clone(),draft,language,disabled:busy()}
-                    }
-                }
-            }
             details {
                 summary {"{l.impact} · {options.impacts.len()}"}
                 for impact in [Impact::NewProduct,Impact::SharedContract,Impact::ConsequentialData] {
@@ -344,14 +384,23 @@ pub(crate) fn Generate(
                 }
             }
             if let Some(t3)=project.local_t3 {code {"T3 Code · {t3}"}}
+            details {
+                summary {{language.translated("Input and review limits","Limiti di input e revisione")}}
+                small {{language.translated("Plan up to 16 KiB including instructions. Each worker allows 4,096 bytes per brief or criteria field, 7,500 combined. Independent review needs the full change and checks within 128 KiB or the model’s smaller limit. Split large changes before starting.","Piano fino a 16 KiB incluse le istruzioni. Ogni agente ammette 4.096 byte per richiesta o criteri, 7.500 in totale. La revisione indipendente richiede tutte le modifiche e verifiche entro 128 KiB o il limite inferiore del modello. Dividi le modifiche estese prima di avviare.")}}
+            }
             small {"{l.billing}"}
             label {class:"plan-check",
-                input {r#type:"checkbox",id:"plan-consent",disabled:busy()||invalid_target,checked:confirmed,onchange:move|e|authorized.set(e.checked().then(||(draft.peek().clone(),destination.clone())))}
+                input {r#type:"checkbox",id:"plan-consent",disabled:incomplete,checked:confirmed,onchange:move|e|authorized.set(e.checked().then(||Consent::plan(draft.peek().clone(),destination.clone(),displayed.clone())))}
                 "{l.consent}"
+            }
+            automation::OptIn {language,settings:settings.clone(),checked:automate,disabled:blocked,
+                onchange:move|enabled| {
+                    if !blocked && let Some(grant)=authorized.write().as_mut(){grant.automate=enabled;}
+                }
             }
             if let Some(problem)=error.read().as_ref() {p {role:"alert",class:"notice","{language.plan_error(problem)}"}}
             button {id:"generate-plan",class:"primary",disabled:blocked,onclick:move |_|{
-                if blocked || *busy.peek() || !authorized.peek().as_ref().is_some_and(|(saved,p)|saved==&*draft.peek()&&p==&project){return;}
+                if blocked || *busy.peek() || !authorized.peek().as_ref().is_some_and(|grant|grant.automate==automate && grant.matches(&draft.peek(),&project,&settings)){return;}
                 let project=project.clone();
                 let settings=settings.clone();
                 let submitted=draft.peek().clone();
@@ -361,12 +410,12 @@ pub(crate) fn Generate(
                 error.set(None);
                 let mounted=mounted.clone();
                 crate::canvas::spawn_for_tool(busy,async move{
-                    let result=start(project,submitted,settings).await;
+                    let result=start(project,submitted,settings,automate).await;
                     let visible=remember_launch(draft,&mounted,result);
                     drop(pending);
                     if let Some(result)=visible {match result {Ok(run)=>review.call(run),Err(e)=>error.set(Some(e))}}
                 });
-            },if busy(){"{language.messages().contacting}"}else{"{l.generate}"}}
+            },if busy(){"{language.messages().contacting}"}else if automate {{language.translated("Start feature","Avvia funzionalità")}}else{"{l.generate}"}}
         }
     }
 }
@@ -438,6 +487,7 @@ pub(crate) fn Review(
                     button {disabled:busy(), onclick:move |_|{feedback.set(None);reload();},"{language.workspace().refresh}"}
                 }
             }
+            automation::Receipt { key:"{run}",run,language }
             if let Some(e)=feedback.read().as_ref(){p {role:"alert",class:"notice","{language.plan_error(e)}"}}
             match snapshot.read().as_ref(){
                 None=>rsx!{ p {role:"status","{language.catalog().loading}"} },
@@ -497,7 +547,8 @@ fn Content(
     let snapshot = data.as_ref().and_then(|r| r.as_ref().ok());
     let schedule = snapshot.and_then(|s| s.schedule.as_ref());
     let eligibility = snapshot.map(|s| s.eligibility).unwrap_or_default();
-    let blocked = blocked || schedule.is_some();
+    let automated = snapshot.is_some_and(|s| s.automated);
+    let blocked = blocked || schedule.is_some() || automated;
     rsx! {
         if stale {p {id:"plan-stale",role:"alert",class:"notice","{l.outdated}"}}
         div {class:"plan-overview",
@@ -531,7 +582,7 @@ fn Content(
                 button {class:"primary",disabled:blocked, onclick:move |_|inbox.call(decision.context.id),"{language.inbox().title} →"}
             }
         } else if g.state.pending(){
-            p {"{l.waiting}"}
+            if !automated { p {"{l.waiting}"} }
             if offline {p {class:"notice","{language.workspace().offline}"}}
             button {id:"inspect-plan",class:"primary",disabled:offline||blocked,onclick:move |_|command.call(Action::Inspect),"{l.inspect}"}
         } else if let State::Clarified(resolution)=&g.state {
@@ -545,7 +596,11 @@ fn Content(
                 if g.workspace.is_some(){
                     if offline {p {class:"notice","{language.workspace().offline}"}}
                     code {"T3 Code · {g.t3_project}"}
-                    small {"{l.billing}"}
+                    details {
+                summary {{language.translated("Input and review limits","Limiti di input e revisione")}}
+                small {{language.translated("Plan up to 16 KiB including instructions. Each worker allows 4,096 bytes per brief or criteria field, 7,500 combined. Independent review needs the full change and checks within 128 KiB or the model’s smaller limit. Split large changes before starting.","Piano fino a 16 KiB incluse le istruzioni. Ogni agente ammette 4.096 byte per richiesta o criteri, 7.500 in totale. La revisione indipendente richiede tutte le modifiche e verifiche entro 128 KiB o il limite inferiore del modello. Dividi le modifiche estese prima di avviare.")}}
+            }
+            small {"{l.billing}"}
                     label {class:"plan-check",input {r#type:"checkbox",checked:authorized(),disabled:blocked,onchange:move |e|authorized.set(e.checked())}"{l.consent}"}
                     button {id:"continue-plan",class:"primary",disabled:blocked||offline||!authorized(),onclick:move |_|{
                         if *authorized.peek(){authorized.set(false);command.call(Action::Resume);}
@@ -578,7 +633,7 @@ fn Content(
                         PlanGraph {language,schedule:schedule.cloned(),eligibility,tasks:p.tasks.clone(),selected:Some(task.id.clone()),onselect:move|id|select_task(focus,editing,run,id)}
                     }
                     p {"{p.rationale}"}
-                    if schedule.is_none(){small {"{l.no_execution}"}}
+                    if schedule.is_none() && !automated {small {"{l.no_execution}"}}
                 }
                 inspector::Inspector {key:"{task.id}",execution:snapshot.cloned(),language,task:task.clone(),g:g.clone(),editing,stale,feedback,disabled:blocked,submit:move|edit|command.call(Action::Edit(Box::new(edit)))}
             }
@@ -598,6 +653,22 @@ mod tests {
     use super::*;
     use axiom_engine::{catalog::Registration, clarification::ProjectId};
     use std::time::Duration;
+
+    #[test]
+    fn a_plain_request_keeps_its_criterion_and_references_never_change_scope() {
+        let mut draft = RequestDraft {
+            brief: "Support two dates\nincluding boundaries".into(),
+            references: "src/notes.md".into(),
+            ..Default::default()
+        };
+        assert_eq!(criteria(&draft), [draft.brief.clone()]);
+        assert!(conventions(&draft).ends_with("src/notes.md"));
+        assert!(draft.planning.grants.is_empty());
+        draft.criteria = " A \n B".into();
+        draft.conventions = "No new dependencies".into();
+        assert_eq!(criteria(&draft), ["A", "B"]);
+        assert!(conventions(&draft).starts_with("No new dependencies\n"));
+    }
 
     #[test]
     fn permission_fields_keep_empty_writes_and_expire_on_reattachment() {
@@ -628,7 +699,7 @@ mod tests {
             },
         );
         let scopes = options.scopes(&project, &[b.id, a.id]).unwrap();
-        assert_eq!(scopes[0].write, ["."]);
+        assert!(scopes[0].write.is_empty());
         assert_eq!(scopes[1].read, ["docs"]);
         assert!(scopes[1].write.is_empty());
         options.grants.insert(

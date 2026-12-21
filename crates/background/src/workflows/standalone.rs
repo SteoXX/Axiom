@@ -126,6 +126,81 @@ pub async fn plan(ctx: &Context, input: NewPlan) -> Result<(), planning::Error> 
     Ok(())
 }
 
+/// Keep the scope on a private journal clone. Ordinary observations,
+/// answers and restarts have no way to acquire this permission.
+pub(super) async fn automate(
+    ctx: &Context,
+    command: axiom_engine::ids::RequestId,
+    input: NewPlan,
+) -> Result<(), planning::Error> {
+    if !input.settings.permits_feature_automation() {
+        return Err(planning::Error::Stale);
+    }
+    let run = input.request.run;
+    let permit = ctx.runs.claim(run).map_err(|_| planning::Error::Stale)?;
+    let mut owner = ctx.clone();
+    owner.db = owner.db.with_feature_automation(run, command);
+    let planner = planner(&owner).await?;
+    let mut current = match planner
+        .request(&input.project, input.request, input.model, input.settings)
+        .await
+    {
+        Ok(current) => current,
+        Err(error) => {
+            owner
+                .db
+                .finish_automation()
+                .await
+                .map_err(|_| planning::Error::Storage)?;
+            return Err(error);
+        }
+    };
+    ctx.spawn(async move {
+        for _ in 0..150 {
+            if current.state != State::Running
+                || owner.stopping()
+                || !matches!(
+                    owner.db.automation(run).await,
+                    Ok(Some(axiom_infrastructure::automation::State::Planning))
+                )
+            {
+                break;
+            }
+            tokio::time::sleep(INTERVAL).await;
+            match planner.inspect_exact(&current).await {
+                Ok(next) => current = next,
+                Err(error) => {
+                    note_planning(&owner, &current, &error).await;
+                    break;
+                }
+            }
+        }
+        owner.changed();
+        if current.state == State::Review
+            && let Err(error) = super::review::follow_feature(&owner, &current, &permit).await
+            && let Some(cause) = recovery::feature_problem(error)
+        {
+            recovery::note(
+                &owner,
+                |item| matches!(item, Pending::Review(review) if review.candidate().run == run),
+                cause,
+            )
+            .await;
+        }
+        if owner.db.finish_automation().await.is_err() {
+            // Terminal evidence could be unreadable. The scheduler also
+            // checks the live owner before another grant. Do not retry any
+            // operation to repair a missing local status.
+            owner.driver().storage_failure();
+            if owner.db.interrupt_automation(run).await.is_err() {
+                owner.wake_workers();
+            }
+        }
+        owner.changed();
+    });
+    Ok(())
+}
+
 pub async fn revise(
     ctx: &Context,
     expected: Generation,

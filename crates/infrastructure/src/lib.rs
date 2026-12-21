@@ -1,5 +1,6 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
 mod analytics;
+pub mod automation;
 mod backup;
 pub mod bootstrap;
 mod candidate;
@@ -109,9 +110,12 @@ pub struct SqliteJournal {
     instance: axiom_engine::ids::RequestId,
     pool: SqlitePool,
     start_profile: StartProfile,
+    automation: Option<std::sync::Arc<automation::Grant>>,
+    automation_owners: automation::Owners,
+    input: Option<analytics::Receipt>,
 }
 
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_VERSION: i64 = 26;
 
 impl SqliteJournal {
     /// The profile lock holder and all its journal clones share this identity.
@@ -337,8 +341,23 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
+        if version < 25 {
+            sqlx::raw_sql(include_str!("../migrations/0025_automation.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 26 {
+            sqlx::raw_sql(include_str!("../migrations/0026_interactions.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
         tx.commit().await.map_err(|_| Error::Storage)?;
         Ok(Self {
+            automation: None,
+            input: None,
+            automation_owners: Default::default(),
             instance: axiom_engine::ids::RequestId::new(),
             pool,
             start_profile: || {

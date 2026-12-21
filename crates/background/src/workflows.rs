@@ -85,6 +85,8 @@ pub enum Command {
     RepairReport(ProjectId, OperationId, String),
     Promote(defects::Promotion),
     Plan(Box<NewPlan>),
+    Automate(Box<NewPlan>),
+    Revoke(RunId),
     Revise(Box<Generation>, Revision),
     Decide(Box<decisions::Context>, Option<Answer>),
     Budget(Exhaustion, Resolution),
@@ -198,6 +200,7 @@ impl Command {
                 | Self::RepairReport(..)
                 | Self::Promote(_)
                 | Self::Plan(_)
+                | Self::Automate(_)
                 | Self::Revise(_, Revision::Resume)
                 | Self::Review(
                     _,
@@ -283,6 +286,13 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
             Reply::RepairReport(db.repair_report(project, operation, write).await)
         }
         Command::Promote(selection) => Reply::RepairReport(promote(ctx, request, selection).await),
+        Command::Revoke(run) => Reply::Effect(db.revoke_automation(run).await),
+        Command::Automate(input) => {
+            let run = input.request.run;
+            let result = standalone::automate(ctx, request, *input).await;
+            note_plan(ctx, run, planning::Revision::FIRST, &result).await;
+            Reply::Plan(result)
+        }
         Command::Plan(input) => {
             let run = input.request.run;
             let result = standalone::plan(ctx, *input).await;

@@ -80,6 +80,9 @@ impl SqliteJournal {
         .execute(&mut *tx)
         .await
         .map_err(storage)?;
+        crate::automation::expire(&mut tx, Some(project))
+            .await
+            .map_err(storage)?;
         tx.commit().await.map_err(storage)?;
         Ok(next)
     }

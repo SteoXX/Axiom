@@ -268,6 +268,7 @@ impl SqliteJournal {
         expected: &Exhaustion,
         answer: Resolution,
     ) -> Result<(), Error> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
         let result = sqlx::query(
             "INSERT INTO budget_answers(command_id,decision,answer)
              SELECT ?,id,? FROM active_budget_decisions WHERE id=? AND run_id=? AND state=?
@@ -278,13 +279,16 @@ impl SqliteJournal {
         .bind(expected.id.to_string())
         .bind(expected.run.to_string())
         .bind(encode(expected)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage)?;
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
         }
-        Ok(())
+        self.record_input(&mut tx, expected.run)
+            .await
+            .map_err(storage)?;
+        tx.commit().await.map_err(storage)
     }
 }
 

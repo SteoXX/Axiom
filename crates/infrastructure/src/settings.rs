@@ -140,6 +140,11 @@ impl SqliteJournal {
         settings.replace(scope, patch);
         settings.effective().map_err(Error::Invalid)?;
         write(&mut tx, project, scope, settings.layer(scope)).await?;
+        if scope != Scope::NextRun {
+            crate::automation::expire(&mut tx, (scope == Scope::Project).then_some(project))
+                .await
+                .map_err(storage)?;
+        }
         if attempts_changed {
             let affected = (scope == Scope::Project).then_some(project);
             crate::scheduler::apply_attempt_limits(&mut tx, affected)

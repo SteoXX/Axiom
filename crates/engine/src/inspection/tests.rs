@@ -1164,3 +1164,50 @@ diff --git a/src/other b/src/other
         assert_eq!(fixed[0].disposition, Disposition::Resolved);
     }
 }
+
+#[test]
+fn a_lockfile_and_sql_migration_both_need_exact_review_coverage() {
+    let mut packet = packet();
+    let owner = packet.candidate.checks[0].owner.clone();
+    let change = packet.candidate.changes.values_mut().next().unwrap();
+    change.owners.clear();
+    change.diff.clear();
+    for (path, line) in [
+        ("src/web/package-lock.json", r#"{"lockfileVersion":3}"#),
+        (
+            "src/db/migrations/001 add città.sql",
+            "ALTER TABLE sale ADD COLUMN city TEXT;",
+        ),
+    ] {
+        change.owners.insert(path.to_owned(), owner.clone());
+        change.diff.push_str(&format!(
+            "diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+{line}\n"
+        ));
+    }
+    let mut job = Job {
+        context: None,
+        agent: None,
+        routing: None,
+        id: OperationId::new(),
+        project: packet.candidate.input.project,
+        packet,
+    };
+    job.prepare().unwrap();
+    let prompt = job.prompt().unwrap();
+    let (_, encoded) = prompt.split_once("\nPacket:\n").unwrap();
+    let data: serde_json::Value = serde_json::from_str(encoded).unwrap();
+    assert_eq!(
+        data["candidate"]["changes"],
+        json!(job.packet.candidate.changes)
+    );
+    assert_eq!(job.context.as_ref().unwrap().files.len(), 2);
+    let mut assessment = report(&job.packet);
+    assessment.findings.clear();
+    assessment.coverage = Some(Coverage {
+        files: vec![1, 2],
+        integration: "Checked database and client changes".into(),
+    });
+    assert!(job.assess(assessment.clone()).is_ok());
+    assessment.coverage.as_mut().unwrap().files.pop();
+    assert!(job.assess(assessment).is_err());
+}

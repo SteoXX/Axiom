@@ -19,18 +19,26 @@ impl SqliteJournal {
     }
 
     pub async fn pause_engine(&self, revision: i64, paused: bool) -> Result<(), Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
         let written = sqlx::query(
             "UPDATE engine_control SET revision=revision+1,paused=? WHERE id=1 AND revision=?",
         )
         .bind(paused)
         .bind(revision)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|_| Error::Storage)?;
         if written.rows_affected() != 1 {
             return Err(Error::Stale);
         }
-        Ok(())
+        if paused {
+            crate::automation::expire(&mut tx, None).await?;
+        }
+        tx.commit().await.map_err(|_| Error::Storage)
     }
 
     /// Refuse a repeated envelope even if its first caller disconnected.

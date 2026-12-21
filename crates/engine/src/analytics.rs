@@ -1,10 +1,12 @@
 //! Run analytics are observations. Neither a reservation nor a verified turn
 //! establishes a token count, a charge, or independent acceptance.
+mod inputs;
 use crate::{
     history::{Status, Workflow},
     ids::RunId,
     planning::Model,
 };
+pub use inputs::{Input, Inputs, Origin};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -81,6 +83,7 @@ pub struct Run {
     pub status: Status,
     pub elapsed_secs: Option<u64>,
     pub work: Work,
+    pub inputs: Option<Inputs>,
     pub interventions: u64,
     pub approvals: u64,
     pub retries: u64,
@@ -101,6 +104,8 @@ pub struct Report {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Totals {
     pub runs: u64,
+    pub operator_actions: Option<u64>,
+    pub test_actions: Option<u64>,
     /// Subtotals for the two reported groups, with missing runs counted apart.
     pub measured_secs: Option<u64>,
     pub estimated_secs: Option<u64>,
@@ -128,6 +133,16 @@ impl Report {
         };
         let mut totals = Totals {
             runs: self.runs.len() as u64,
+            operator_actions: self
+                .runs
+                .iter()
+                .map(|r| r.inputs.map(|i| i.operator_actions))
+                .sum(),
+            test_actions: self
+                .runs
+                .iter()
+                .map(|r| r.inputs.map(|i| i.test_actions))
+                .sum(),
             measured_secs: subtotal(Method::Measured),
             estimated_secs: subtotal(Method::Estimated),
             ..Totals::default()
@@ -208,6 +223,7 @@ impl Report {
             status: Status,
             elapsed_secs: Option<u64>,
             active: Option<Time>,
+            inputs: Option<Inputs>,
             interventions: u64,
             approvals: u64,
             retries: u64,
@@ -228,6 +244,7 @@ impl Report {
                     method: t.method,
                     seconds: t.seconds,
                 }),
+                inputs: r.inputs,
                 interventions: r.interventions,
                 approvals: r.approvals,
                 retries: r.retries,
@@ -239,7 +256,7 @@ impl Report {
             })
             .collect();
         serde_json::to_string_pretty(&Export {
-            schema_version: 1,
+            schema_version: 2,
             units: Units {
                 time: "seconds",
                 money: "millionths of USD",

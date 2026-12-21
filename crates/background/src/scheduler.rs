@@ -102,6 +102,10 @@ impl Driver {
         self.state.lock().unwrap().worker_result(run, op, result);
     }
 
+    pub(crate) fn storage_failure(&self) {
+        self.state.lock().unwrap().error = Some(Error::Storage);
+    }
+
     pub(crate) fn wake(&self) {
         let mut state = self.state.lock().unwrap();
         state.requested = true;
@@ -303,6 +307,11 @@ async fn coordinate(ctx: &Context, cli: Option<&WorkerCli>) -> Result<(), Error>
                     .await
                 }
             };
+            if !matches!(result, Ok(Observation::Running | Observation::Succeeded)) {
+                db.interrupt_automation(owner.0)
+                    .await
+                    .map_err(worker_error)?;
+            }
             recovery::worker_result(&db, &launch, result).await?;
             result.map_err(worker_error)
         });

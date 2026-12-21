@@ -117,10 +117,12 @@ impl Request {
 }
 
 pub(super) async fn run(ctx: &Context, request: Request, action: Action) -> Result<(), Error> {
+    let _permit = ctx.runs.claim(request.run)?;
     dispatch(ctx, request, action, None).await
 }
 
 pub(super) async fn product(ctx: &Context, request: Request, sequence: i64) -> Result<(), Error> {
+    let _permit = ctx.runs.claim(request.run)?;
     dispatch(ctx, request, Action::Only, Some(sequence)).await
 }
 
@@ -131,7 +133,6 @@ async fn dispatch(
     product_sequence: Option<i64>,
 ) -> Result<(), Error> {
     let Request { run, limits, .. } = request;
-    let _permit = ctx.runs.claim(run)?;
     let db = &ctx.db;
     if db.review(run).await?.map(|r| r.revision) != request.revision {
         return Err(Error::Stale);
@@ -234,6 +235,49 @@ async fn dispatch(
         }
     }
     Ok(())
+}
+
+/// Called under the original planning permit. A second window cannot
+/// take over the review between enqueue and the first completed batch.
+pub(super) async fn follow_feature(
+    ctx: &Context,
+    plan: &axiom_engine::planning::Generation,
+    _permit: &super::Permit,
+) -> Result<(), Error> {
+    use axiom_engine::planning::review::Disposition;
+    let run = plan.input.run;
+    if !plan
+        .plan()
+        .is_some_and(|p| p.disposition == Disposition::Automatic)
+        || !ctx.db.automation(run).await?.is_some_and(|s| s.active())
+    {
+        return Err(Error::Stale);
+    }
+    admission(ctx).await?;
+    let limits = ctx.db.review_limits(run).await?;
+    crate::scheduler::worker()
+        .await
+        .map_err(|_| Error::Busy)?
+        .pool()
+        .await
+        .map_err(|_| Error::Busy)?;
+    ctx.db
+        .enqueue_local(RequestId::new(), plan, Default::default(), false)
+        .await
+        .map_err(|_| Error::Stale)?;
+    let sequence = finish_batch(&ctx.db, ctx, run, 0, Batch::Initial).await?;
+    dispatch(
+        ctx,
+        Request {
+            run,
+            sequence,
+            revision: None,
+            limits,
+        },
+        Action::Automatic,
+        None,
+    )
+    .await
 }
 
 #[test]

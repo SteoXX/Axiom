@@ -313,3 +313,113 @@ main {
 .agent-restrictions > div {display:grid; gap:.2rem; padding:.75rem 0; border-bottom:1px solid var(--line);}
 .agent-restrictions small {display:block; font-size:.81rem;}
 .agent-restrictions > small {padding-top:.6rem;}
+.request .workspace-title {margin-bottom:1.55rem;}
+.request .request-grid {grid-template-columns:minmax(0,1.65fr) minmax(20rem,1fr);}
+.request .request-editor {gap:.8rem;min-width:0;}
+.request-editor .request-advanced {display:block;}
+.request-editor .request-advanced label {display:block;margin:.9rem 0 .4rem;}
+.request .request-editor label,.request .request-scope h2 {margin:0;font-size:1.02rem;}
+.request .request-editor textarea {margin:0;padding:1rem;line-height:1.55;}
+.request .request-editor > strong {margin-top:.7rem;}
+.request-workflow,.request-links {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.45rem;color:var(--muted);font-size:.87rem;}
+.request-workflow {margin-bottom:.75rem;}
+.request-workflow strong {color:#dae5f7;}
+.request-workflow button,.request-links button {margin:0;padding:0;}
+.request-advanced summary {color:var(--accent);cursor:pointer;font-size:.92rem;}
+.request-scope,.request-scope .plan-generate,.request-mode {gap:.65rem;}
+.request-mode {display:grid;min-width:0;}
+.request-mode select {min-width:0;padding:.6rem;font:inherit;color:inherit;background:#101113;border:1px solid #474b53;border-radius:.4rem;}
+.request-scope > *, .request-advanced, .request-mode > * {min-width:0;}
+.request-links {padding-bottom:.7rem;border-bottom:1px solid var(--line);}
+.request-scope .plan-grant {margin:0;}
+.request-scope .plan-grant code {white-space:pre-wrap;}
+.request-scope .plan-generate .plan-check {display:flex;}
+@media (max-width:760px) { .request .request-grid {grid-template-columns:minmax(0,1fr);} }
+.request .grant-list {padding:0;}
+.request .plan-grant textarea {font-size:.92rem;padding:.55rem;background:#111317;border-color:#474b53;border-radius:.4rem;}
+.request .plan-grant label {font-size:.9rem;margin:.5rem 0 .25rem;}
+.monitor {margin-bottom:1.55rem;}
+.monitor h2, .monitor-top, .monitor-work button {display:flex;align-items:center;gap:.65rem;justify-content:space-between;text-align:left;}
+.monitor h2 {flex-wrap:wrap;}
+.monitor-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr));gap:.9rem;}
+.monitor-project {padding:.8rem 1rem;min-width:0;}
+.monitor-top button {margin:0;padding:.1rem 0;flex:none;}
+.monitor-project small {font-size:.8rem;}
+.monitor-work {border-top:1px solid var(--line);margin-top:.55rem;padding-top:.45rem;}
+.monitor-work button {width:100%;padding:.28rem .2rem;border:0;font-size:.88rem;}
+.monitor-work button strong, .monitor-task span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.monitor-work .run-status {max-width:60%;text-align:right;font-size:.81rem;}
+.monitor-task small {max-width:60%;text-align:right;color:var(--accent);}
+.monitor-top, .monitor-work button {overflow-wrap:anywhere;}
+.thread-receipt {min-width:0;font-size:.88rem;}
+.thread-receipt code {display:block;margin-top:.35rem;overflow-wrap:anywhere;}
+.thread-receipt > summary {color:var(--accent);}
+.thread-receipt > dl,.thread-receipt > .fact-section {margin-top:.7rem;}
+
+/* Keep the primary routes and project picker in view. The complete route
+   list also remains keyboard accessible in Navigate at every size. */
+.workspace-nav .nav-cluster {gap:.12rem;}
+.workspace-nav button {padding:.45rem .62rem;}
+.workspace-nav .wordmark {margin-bottom:.55rem;}
+.workspace-title .implementation-actions button {display:flex;align-items:center;gap:.55rem;}
+.workspace-title .implementation-actions svg {flex:none;}
+.workspace-bar .crumbs {flex-wrap:wrap;max-width:100%;row-gap:.4rem;}
+.crumbs select {padding:.3rem .45rem;border:1px solid var(--line);border-radius:.4rem;}
+.crumbs strong {overflow-wrap:anywhere;}
+.workspace-bar > * {max-width:100%;}
+.catalog-recovery {width:100%;display:grid;gap:.45rem;font-size:.88rem;padding:.85rem 0;border-top:1px solid var(--line);}
+.catalog-recovery > code {color:var(--muted);}
+.catalog-recovery > button {justify-self:start;}
+.catalog-recovery > * {min-width:0;}
+.workspace .workspace-title {margin-bottom:1.55rem;}
+.workspace-title + .workspace-offline {margin:-.45rem 0 1.15rem;}
+.decision-cards {gap:.8rem;margin-bottom:1.55rem;}
+.decision-card {padding:1rem 1.1rem;min-height:6.25rem;}
+.decision-card strong {font-size:1.02rem;}
+.delivery-line {width:100%;text-align:left;overflow-wrap:anywhere;}
+.delivery-line + .delivery-line {margin-top:.55rem;}
+.workspace .delivery-line span {margin-inline:0;}
+.workspace .run-row {padding:1rem;gap:.7rem;}
+.workspace-nav button:focus-visible {outline-offset:0;}
+@media (min-width:901px) and (max-height:850px) {
+  .workspace-nav {gap:.85rem;padding-block:.85rem;}
+  .workspace-nav .wordmark {margin-bottom:.2rem;}
+  .workspace-nav .nav-cluster small {margin-bottom:.25rem;}
+  .workspace-nav button {padding-block:.38rem;}
+}
+@media (max-width:1150px) {
+  #open-menu kbd {display:none;}
+  .workspace-bar {gap:.55rem;padding:.75rem 1rem;min-height:auto;}
+  .workspace-bar button {padding:.4rem .6rem;}
+  .workspace-bar .crumbs {gap:.55rem;}
+}
+@media (max-width:900px) {
+  .workspace-nav {flex-wrap:wrap;justify-content:space-evenly;gap:.25rem;overflow:visible;}
+  .workspace-nav button:not(#overview):not(#projects):not(#new-request):not(#pipeline):not(#inbox):not([aria-pressed=true]) {display:none;}
+  .workspace-nav button {max-width:100%;padding:.4rem .55rem;gap:.25rem;overflow-wrap:anywhere;}
+  .workspace-nav .badge {right:-.45rem;}
+}
+@media (max-width:780px) {
+  .workspace-bar .crumbs {width:100%;margin-right:0;}
+  .workspace-bar #language {margin-left:auto;}
+  .workspace-nav button {font-size:.8rem;padding:.4rem;}
+}
+@media (max-width:520px) {
+  .workspace-nav button:not(#overview):not(#new-request):not(#inbox):not([aria-pressed=true]) {display:none;}
+  .workspace {padding:1rem;}
+  .workspace-bar {padding:.65rem;}
+  .workspace-bar .crumbs select {max-width:60vw;}
+  .workspace .run-row {padding:.8rem;gap:.5rem;}
+  .workspace-title .implementation-actions button {padding:.45rem .55rem;}
+  .decision-card {padding:.75rem;gap:.65rem;}
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {scroll-behavior:auto !important;transition:none !important;animation:none !important;}
+}
+
+.monitor h2 small,.request-repo small {font-weight:400;}
+.request .request-editor label.request-repo {font-size:.94rem;}
+@media (max-width:1100px) {
+  .overview-grid .run-row {grid-template-columns:minmax(0,1fr) auto;}
+  .overview-grid .run-row strong {grid-column:1/-1;grid-row:2;white-space:normal;}
+}

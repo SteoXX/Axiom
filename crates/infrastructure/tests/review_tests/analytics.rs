@@ -216,3 +216,66 @@ async fn v20_upgrade_preserves_run_and_does_not_infer_human_time_from_wall_time(
     assert!(report.runs[0].elapsed_secs.is_some());
     assert_eq!(report.runs[0].providers[0].confirmed_turns, 1);
 }
+
+#[tokio::test]
+async fn distinguish_a_single_operator_grant_from_its_writes_and_marked_test_commands() {
+    use axiom_engine::analytics::{Input, Inputs};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, a, mut request) = setup(dir.path()).await;
+    let db = p.journal.clone();
+    p.journal = db.clone().with_input(RequestId::new(), Input::Plan, false);
+    request.impacts.insert(Impact::SharedContract);
+    let g = scheduler::graph(&p, &a, &request, &["src"]).await;
+    let approve = db
+        .clone()
+        .with_input(RequestId::new(), Input::Approve, false);
+    let approved = edit(&approve, &g, Edit::Approve).await.unwrap();
+    let stale = db
+        .clone()
+        .with_input(RequestId::new(), Input::Approve, false);
+    assert!(edit(&stale, &g, Edit::Approve).await.is_err());
+    let launch = db
+        .clone()
+        .with_input(RequestId::new(), Input::Execute, false);
+    launch
+        .enqueue(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    let lease = db.reserve(&scheduler::provider()).await.unwrap().unwrap();
+    db.observe(lease.lease.operation, Observation::Failed)
+        .await
+        .unwrap();
+    let current = scheduler::view(&db, &approved).await;
+    let retry = db.clone().with_input(RequestId::new(), Input::Retry, true);
+    retry
+        .control(RequestId::new(), &current, Control::Retry(lease.task.id))
+        .await
+        .unwrap();
+    let report = db.analytics(a.id).await.unwrap();
+    assert_eq!(
+        report.runs[0].inputs,
+        Some(Inputs {
+            operator_actions: 3,
+            policy_approvals: 1,
+            execution_consents: 1,
+            test_actions: 1,
+            ..Default::default()
+        })
+    );
+    assert_eq!(report.totals().interventions, 0);
+    assert_eq!(report.totals().operator_actions, Some(3));
+    assert_eq!(report.totals().test_actions, Some(1));
+    // A project containing an older run must not present a partial total.
+    p.journal = db.clone();
+    let old = scheduler::graph(&p, &a, &request, &["historical"]).await;
+    edit(&stale, &old, Edit::Approve).await.unwrap();
+    let mixed = db.analytics(a.id).await.unwrap();
+    assert!(
+        mixed
+            .runs
+            .iter()
+            .any(|r| r.run == old.input.run && r.inputs.is_none())
+    );
+    assert_eq!(mixed.totals().operator_actions, None);
+    assert_eq!(mixed.totals().test_actions, None);
+}

@@ -769,3 +769,7 @@ async fn a_live_engine_reports_a_lost_start_receipt_without_dispatching_again() 
     client.quit(&client.status().await.unwrap()).await.unwrap();
     assert!(engine.0.wait().unwrap().success());
 }
+
+#[cfg(target_os = "linux")]
+#[path = "reattach/automation.rs"]
+mod automation;

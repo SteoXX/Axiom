@@ -131,3 +131,21 @@ impl Policy<'_> {
         if confirm { Confirm } else { Continue }
     }
 }
+
+impl EffectiveSettings {
+    /// A request can opt into following an automatically approved local plan.
+    /// The actual proposal still has to pass its own impact assessment.
+    pub fn permits_feature_automation(&self) -> bool {
+        Policy {
+            settings: self,
+            permitted: true,
+            paid_usage_allowed_or_unused: true,
+            within_limits: true,
+            material_ambiguity: false,
+        }
+        .evaluate(Action::Plan {
+            complex: false,
+            require_confirmation: false,
+        }) == Outcome::Continue
+    }
+}

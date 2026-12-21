@@ -12,6 +12,8 @@ The shell opens offline with an empty project list. A setup check distinguishes 
 
 ## Autonomy
 
+[One-request automation](adr/028-feature-automation.md) can join an eligible local plan to execution and bounded independent review. Plan-only remains the default. The operator sees the destinations, limits and allowed actions, can withhold the additional grant and can revoke it while active. No mode or saved profile grants permission to run by itself. The [workflow audit](m12c.md#intervention-audit) describes other entry points.
+
 | Mode | Plan | Routine work | Delivery |
 | --- | --- | --- | --- |
 | Assisted | Confirm | Confirm major stages | Confirm publication and merge |

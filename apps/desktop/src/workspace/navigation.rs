@@ -115,10 +115,10 @@ pub(crate) fn Frame(
     let scoped = !matches!(current, Implementation | Clarification | Linked);
     let id = active.map(|p| p.id);
     let groups: [(&str, &[WorkspaceView]); 4] = [
-        (copy.workspace, &[Overview, Projects, Product, Request]),
+        (copy.workspace, &[Overview, Projects, Request, Product]),
         (
             copy.delivery,
-            &[Runs, Pipeline, Inbox, Changes, Defects, History, Analytics],
+            &[Inbox, Runs, Pipeline, Changes, Defects, History, Analytics],
         ),
         (copy.tools, &[Clarification, Implementation, Linked]),
         ("", &[Agents, Settings]),
@@ -214,7 +214,7 @@ pub(crate) fn Frame(
                 button {onclick:move |_|{dioxus_document::eval("document.getElementById('command-menu').close()");},"{language.catalog().cancel}"}
             }
             for view in groups.iter().flat_map(|(_,group)|group.iter().copied()) {
-                button {disabled:disabled(view),onclick:move |_|{
+                button {"data-menu":item(view).0,disabled:disabled(view),onclick:move |_|{
                     dioxus_document::eval("document.getElementById('command-menu').close()");
                     navigate.call(view);
                 },Icon{view} "{language.view(view)}"}

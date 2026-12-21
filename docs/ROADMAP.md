@@ -151,6 +151,10 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 | [#40](https://github.com/SteoXX/Axiom/issues/40) | Run the paired benchmark and publish reproducible results | [#32](https://github.com/SteoXX/Axiom/issues/32), [#35](https://github.com/SteoXX/Axiom/issues/35), [#38](https://github.com/SteoXX/Axiom/issues/38), [#28](https://github.com/SteoXX/Axiom/issues/28) |
 | [#41](https://github.com/SteoXX/Axiom/issues/41) | Make the v1.0 release decision from evidence | [#39](https://github.com/SteoXX/Axiom/issues/39), [#40](https://github.com/SteoXX/Axiom/issues/40) |
 
+### M12C · Autonomy, usability and stabilization
+
+[Issue #86](https://github.com/SteoXX/Axiom/issues/86) follows the [completed M12B exercise](m12b.md#final-hosted-results). It covers explicit per-request automation, desktop project profiles and workflow suggestions, cross-project monitoring, interaction accounting, and offline interruption checks. See [getting started](GETTING_STARTED.md) and the [operational audit](m12c.md). This stage authorizes no live AI turn. M9 remains on hold. Internal candidates do not satisfy the remaining physical platform, paired benchmark or release gates above.
+
 ## Closing a milestone
 
 Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.

@@ -309,6 +309,21 @@ pub(crate) fn Projects(
     let draft = &view.draft;
     let selected = draft.project.and_then(|id| view.data.project(id));
     let ready = crate::setup::worker_ready();
+    let mut unassigned = Vec::<(ProjectId, Vec<RunId>)>::new();
+    if selected.is_none() {
+        for entry in &view.data.unassigned {
+            if let Some((_, runs)) = unassigned.iter_mut().find(|(id, _)| *id == entry.project) {
+                runs.push(entry.run);
+            } else {
+                unassigned.push((entry.project, vec![entry.run]));
+            }
+        }
+    }
+    let unchanged = !draft.registering
+        && selected.is_some_and(|p| {
+            draft.name.trim() == p.name
+                && draft.t3 == p.local_t3.map(|id| id.to_string()).unwrap_or_default()
+        });
     let revision = view.data.revision;
     let archived = selected.is_some_and(|p| p.archived);
     let active = selected.is_some_and(|p| view.data.busy(p.id));
@@ -368,26 +383,25 @@ pub(crate) fn Projects(
                 }
             } else {
             section { class: "catalog-center",
-                if selected.is_none() && !view.data.unassigned.is_empty() {
+                if selected.is_none() {
+                    h1 { {copy.setup} }
+                    p { {copy.setup_hint} }
+                }
+                if !unassigned.is_empty() {
                     h2 { {copy.unassigned} }
                     p { {copy.recovery_hint} }
-                    for item in &view.data.unassigned {
-                        {{
-                            let id = item.project;
-                            rsx! {
-                                div { key: "{item.run}",
-                                    code { "{id}" }
-                                    PendingPlan { language, run: item.run }
-                                    button { "data-recover": "{id}", disabled: busy || draft.name.trim().is_empty() || !draft.t3.is_empty(),
-                                        onclick: move |_| {
-                                            let name = state.peek().draft.name.trim().to_owned();
-                                            send(Change::Recover(id, name));
-                                        },
-                                        {copy.recover}
-                                    }
-                                }
+                    for (id,runs) in unassigned {
+                        div { key:"{id}",class:"catalog-recovery",
+                            code { "{id}" }
+                            for run in runs { PendingPlan {key:"{run}",language,run} }
+                            button { "data-recover": "{id}", disabled: busy || draft.name.trim().is_empty() || !draft.t3.is_empty(),
+                                onclick: move |_| {
+                                    let name = state.peek().draft.name.trim().to_owned();
+                                    send(Change::Recover(id, name));
+                                },
+                                {copy.recover}
                             }
-                        }}
+                        }
                     }
                 }
                 if let Some(project) = selected {
@@ -396,10 +410,13 @@ pub(crate) fn Projects(
                         rsx! {
                             h1 { "{project.name}" }
                             div { class: "implementation-actions",
-                                button { disabled: busy, onclick: move |_| state.write().select(Some(id)),
-                                    {copy.details}
+                                if draft.registering {
+                                    button { disabled:busy, onclick:move |_|state.write().select(Some(id)),{copy.details} }
                                 }
                                 if !project.archived {
+                                    button { id: "project-request", class:"primary", disabled: busy, onclick: move |_| reopen.call(WorkspaceView::Request),
+                                        {language.view(WorkspaceView::Request)}
+                                    }
                                     button { id: "project-product", disabled: busy, onclick: move |_| reopen.call(WorkspaceView::Product),
                                         {language.view(WorkspaceView::Product)}
                                     }
@@ -467,9 +484,6 @@ pub(crate) fn Projects(
                             }
                         }
                     }}
-                } else {
-                    h1 { {copy.setup} }
-                    p { {copy.setup_hint} }
                 }
             }
             {rsx! { section { class: "inspector catalog-editor", key: "{generation}",
@@ -489,8 +503,8 @@ pub(crate) fn Projects(
                     input { id: "catalog-t3", disabled: busy || archived || active, initial_value: "{draft.t3}",
                         oninput: move |e| state.write().draft.t3 = e.value()
                     }
-                    small { {copy.t3_hint} }
-                    if let Some(project)=selected.filter(|p|!p.archived && p.local_t3.is_none()
+                    if !active {small { {copy.t3_hint} }}
+                    if let Some(project)=selected.filter(|p|!active && !p.archived && p.local_t3.is_none()
                         && !p.repositories.is_empty() && p.repositories.iter().all(|r| matches!(r.registration.target,Target::Local(_)))) {
                         {{
                             let id=project.id;
@@ -516,7 +530,7 @@ pub(crate) fn Projects(
                     }
                 }
                 if !archived {
-                    button { class: "primary", id: "catalog-save", disabled: busy || (active && draft.repository.is_some()),
+                    button { class: "primary", id: "catalog-save", disabled: busy || unchanged || (active && draft.repository.is_some()),
                         onclick: move |_| {
                             let next = state.peek().draft.save();
                             match next {
@@ -613,7 +627,7 @@ fn PendingPlan(language: Language, run: RunId) -> Element {
     let copy = language.catalog();
     rsx! {
         details {
-            summary { {copy.reopen_plan} }
+            summary { {copy.reopen_plan} " · " {run.to_string()[30..].to_owned()} }
             code { "{run}" }
             match saved.read().as_ref() {
                 Some(Some(plan)) => rsx! {
