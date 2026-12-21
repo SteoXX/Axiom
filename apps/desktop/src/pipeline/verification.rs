@@ -1,5 +1,5 @@
 use crate::{inbox::RunTarget, messages::Language, profile_path};
-use axiom_background::workflows::{Command, Reply};
+use axiom_background::workflows::Command;
 use axiom_engine::{clarification::ProjectId, feature::Error, ids::OperationId};
 use axiom_infrastructure::verification::{Block, Failure, Recovery, Stage};
 use dioxus::prelude::*;
@@ -49,7 +49,7 @@ pub(crate) fn Panel(
     language: Language,
     view: Recovery,
     disabled: bool,
-    online: bool,
+    mut discovery: crate::discovery::Report,
     #[props(default)] open_run: Option<EventHandler<RunTarget>>,
 ) -> Element {
     let labels = language.verification();
@@ -61,9 +61,11 @@ pub(crate) fn Panel(
         .read()
         .as_ref()
         .is_none_or(|s| s.paused || s.reconciling);
+    let online = crate::workspace::ready(discovery);
     let ready = crate::setup::worker_ready();
-    let unavailable = disabled || !online || paused || pending();
-    let disabled = unavailable || !ready || submission_locked(outcome());
+    let checking = discovery.read().is_none();
+    let unavailable = disabled || checking || paused || pending();
+    let disabled = unavailable || !online || !ready || submission_locked(outcome());
     let run = view.run;
     let case = language.verification_stage(view.stage);
     let operation = authorizable_operation(&view);
@@ -129,7 +131,9 @@ pub(crate) fn Panel(
             }
             if operation.is_some() {
                 p {"{labels.authorization}"}
-                if !online || !ready {
+                if checking {
+                    small {role:"status",{super::Eligibility::checking(language)}}
+                } else if !online || !ready {
                     small {role:"status","{labels.offline}"}
                 }
                 p {small {"{language.inbox().write}"} code { {view.write_scope.join(", ")} }}
@@ -139,16 +143,16 @@ pub(crate) fn Panel(
                     if let Some(open)=open_run {
                         button {onclick:move |_|open.call(target.clone()), "{language.inbox().open_run}"}
                     }
-                    if operation.is_some() && matches!(outcome(),Some(Err(Error::Provider(_)))) && submission_locked(outcome()) {
-                        button {disabled:unavailable,onclick:move |_|{
+                    if operation.is_some() && ((!online || !ready) || matches!(outcome(),Some(Err(Error::Provider(_))))) {
+                        button {"data-check-worker":"{run}",disabled:unavailable,onclick:move |_|{
                             if *pending.peek() || unavailable {return;}
-                            pending.set(true);
-                            spawn(async move {
-                                if matches!(crate::lifecycle::submit(Command::Eligibility).await,Ok(Reply::Eligibility(Ok(_)))) {
-                                    outcome.set(None);
-                                }
-                                pending.set(false);
-                            });
+                            // Refresh both server and pool diagnostics. Never submit the
+                            // failed operation or clear an uncertain outcome on discovery.
+                            discovery.clear();
+                            discovery.restart();
+                            if matches!(*outcome.peek(),Some(Err(Error::Provider(_)))) {
+                                outcome.set(None);
+                            }
                         }, "{labels.recheck}"}
                     }
                     if operation.is_some() && let Some(failure)=receipt {
@@ -167,9 +171,7 @@ pub(crate) fn Panel(
                     }
                 }
             }
-            if pending() {
-                p {role:"status",{if submission_locked(outcome()) {super::Eligibility::checking(language)} else {labels.submitting}}}
-            }
+            if pending() {p {role:"status","{labels.submitting}"}}
             else if let Some(result)=outcome() {
                 match result{
                     Ok(())=>rsx!{p {role:"status","{labels.accepted}"}},

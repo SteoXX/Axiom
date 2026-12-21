@@ -239,7 +239,7 @@ fn Queue(
                     for row in rows {
                         crate::pipeline::verification::Panel {
                             key:"{row.run}-{row.sequence}-{row.operation:?}", language, view:row.clone(),
-                            disabled:cannot_submit, online:crate::workspace::ready(discovery), open_run
+                            disabled:cannot_submit, discovery, open_run
                         }
                     }
                 },

@@ -45,7 +45,7 @@ See the [offline fixture and known gap](m10-fixture.md) and [desktop captures](D
 
 ## Inspect a failed integration
 
-Open **Inbox** and compare the retained revision, failed criteria, wider controls and remaining limits. In [English](images/m12f1/inbox-en.png) or [Italian](images/m12f1/inbox-it.png), tab to the check summary to expand it or to **View affected run** to inspect the failed task in Pipeline. A worker claim and an independent result can differ. The independent result determines eligibility. Recovery is disabled while offline.
+Open **Inbox** and compare the retained revision, failed criteria, wider controls and remaining limits. In [English](images/m12f1/inbox-en.png) or [Italian](images/m12f1/inbox-it.png), tab to the check summary to expand it or to **View affected run** to inspect the failed task in Pipeline. A worker claim and an independent result can differ. The independent result determines eligibility. Recovery is disabled while offline. **Check worker availability** refreshes server and worker profile diagnostics. It does not submit a repair. Once the worker is eligible, authorize the displayed recovery explicitly. Inspect the original operation if its outcome is unknown. A failed criterion retains its previous attempts even when its latest check is inconclusive or blocked by the environment.
 
 The captures show the native Linux WebView with a synthetic failed run and a missing T3 executable. The display source is revision `3db39f3eed9048b58377dbb5c5635e362a31bc92` of Axiom. The capture build used a temporary smoke driver for keyboard and screenshot timing. It did not submit a recovery.
 

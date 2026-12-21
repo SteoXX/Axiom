@@ -533,7 +533,7 @@ pub(crate) fn ScheduleControls(
         }}
         if let Some(view)=snapshot.verification {
             verification::Panel {
-                key:"{view.run}-{view.sequence}-{view.operation:?}", language, view, disabled, online
+                key:"{view.run}-{view.sequence}-{view.operation:?}", language, view, disabled, discovery
             }
         }
     }
