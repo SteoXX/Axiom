@@ -4,8 +4,6 @@ use super::*;
 use crate::pipeline::{self, Eligibility};
 use axiom_engine::{
     history::Workflow,
-    planning::Journal,
-    product::Status as ProductStatus,
     profiles::Slot,
     scheduler::{Provider, TaskState},
     settings::Limit,
@@ -53,10 +51,7 @@ async fn read(provider: Provider) -> Result<Vec<Activity>, Error> {
     for project in catalog.projects.into_iter().filter(|p| !p.archived) {
         let id = project.id;
         let product = db.product(id).await.map_err(|_| Error::Storage)?;
-        let product_pending = product.status == ProductStatus::Questions
-            || (product.status == ProductStatus::Proposed
-                && product.brief.visual
-                && product.reference().is_none());
+        let product_pending = crate::product::needs_decision(&product);
         let pending = usize::from(product_pending)
             + decisions.iter().filter(|d| d.context.project == id).count()
             + stops.iter().filter(|d| d.project == id).count()
@@ -69,28 +64,27 @@ async fn read(provider: Provider) -> Result<Vec<Activity>, Error> {
         let settings = db.settings(id).await?.effective().map_err(Error::Invalid)?;
         let mut runs = Vec::new();
         let mut seen = false;
-        for entry in db
-            .history(id)
-            .await?
-            .entries
-            .into_iter()
-            .filter(|entry| include(entry.status, &mut seen))
-        {
+        let plans = db.execution_plans(id).await?;
+        for entry in db.history(id).await?.entries {
             let run = entry.run;
+            let recovering = recovery
+                .iter()
+                .any(|r| r.project == Some(id) && r.target.run() == run && !r.terminal);
+            if !recovering && !include(entry.status, &mut seen) {
+                continue;
+            }
             let mut work = Work {
                 run,
                 title: entry.request.brief,
                 workflow: entry.request.workflow,
                 state: entry.status,
-                recovery: recovery
-                    .iter()
-                    .any(|r| r.project == Some(id) && r.target.run() == run && !r.terminal),
+                recovery: recovering,
                 role: None,
                 planning_model: None,
                 tasks: vec![],
             };
             if work.workflow == Workflow::Planning
-                && let Some(g) = db.generation(run).await.map_err(|_| Error::Storage)?
+                && let Some(g) = plans.iter().find(|g| g.input.run == run)
             {
                 if g.input.project != id {
                     return Err(Error::Stale);
@@ -116,17 +110,14 @@ async fn read(provider: Provider) -> Result<Vec<Activity>, Error> {
                         work.role = Some(Slot::Reviewer);
                     }
                     for task in schedule.tasks {
+                        let definition = tasks(g).iter().find(|t| t.id == task.id);
                         if matches!(task.state, TaskState::Active(_))
-                            && tasks(&g)
-                                .iter()
-                                .find(|t| t.id == task.id)
+                            && definition
                                 .is_some_and(|t| axiom_engine::execution::writer(t).is_some())
                         {
                             work.role.get_or_insert(Slot::Worker);
                         }
-                        let name = tasks(&g)
-                            .iter()
-                            .find(|t| t.id == task.id)
+                        let name = definition
                             .map(|t| t.title.clone())
                             .unwrap_or_else(|| task.id.to_string());
                         work.tasks.push((task.id, name, task.state));

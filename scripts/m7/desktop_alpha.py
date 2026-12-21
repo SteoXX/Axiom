@@ -297,6 +297,9 @@ def check_scheduled_run(app):
     app.pressed(r"^contract · contract · Verified")
     app.button(r"^backend · backend · Outcome unknown")
     app.button(r"^integration · integration · Waiting for dependencies")
+    for section in ("Recorded evidence · Checks", "Agent, usage and dependencies"):
+        app.focus(app.text(section))
+        app.key("Return")
     for label in ("gpt-6.2-sol · Medium", "Observed cost", "Exit code 0"):
         app.text(label)
     app.button(r"^Pause new starts$")
@@ -324,6 +327,8 @@ def check_desktop(app):
     app.pressed(TASKS[2])
     app.button(REVIEW_DECISION)
     app.screenshot("pipeline-en-1920x1080")
+    app.focus(app.text("Agent, usage and dependencies"))
+    app.key("Return")
     for label in ("Machine", "Local", "Model", "Observed cost", "Unknown"):
         app.text(label)
 

@@ -47,6 +47,9 @@ impl SqliteJournal {
             .await
             .map_err(storage)?;
         append(&mut tx, p, request).await?;
+        self.record_input(&mut tx, p.destination.run)
+            .await
+            .map_err(storage)?;
         tx.commit().await.map_err(storage)
     }
 }

@@ -76,9 +76,9 @@ Use **Pipeline → Revoke automation** to stop new starts. Already admitted work
 
 ![Overview with two synthetic projects](images/m12c/overview.png)
 
-In **Pipeline**, read from top to bottom. Side-by-side tasks may run together. A join waits for every incoming dependency. Select a node or switch to **Task list**. Use arrow keys, Home and End. The inspector shows the selected task, dependencies, checks and activity. **Changes & delivery** opens its evidence. The graph's percentage control changes zoom.
+In **Pipeline**, read from top to bottom. In this example the contract comes first, then the backend and interface can proceed together once the design question is answered. Side-by-side tasks may run together. A join waits for every incoming dependency. Select a node or switch to **Task list**. Use arrow keys, Home and End. The inspector shows the selected task, dependencies, checks and activity. **Changes & delivery** opens its evidence. The graph's percentage control changes zoom.
 
-![Pipeline showing dependencies and a task inspector](images/m12c/pipeline.png)
+![Pipeline showing dependencies and a task inspector](images/m12c/fork.png)
 
 Use **Inbox** to answer questions. Check the affected request and options, then save an answer once. If a revised plan is needed, reopen it and choose **Update plan with answer**. Use **Open in T3 Code** for a provider-owned question when a link is available. Otherwise locate the original project and thread in T3. Check its status in Axiom after answering. A missing reply is never a reason to launch again.
 
@@ -104,7 +104,7 @@ Answer open questions and choose a design when relevant. In **Roadmap** check wh
 
 Open **Plan review**. Choose **Review only** for one independent assessment, or **Review and repair** to permit bounded fixes and fresh checks. Inspect the exact commit, changed files, integrated checks and unresolved findings in **Review evidence**. A new revision needs fresh evidence.
 
-Keep the result local or open **Changes & delivery → Preview locally**. For GitHub, configure a trusted HTTPS origin and sign in to Git and GitHub CLI outside Axiom. Verify the repository, base, title and exact commit for each destination. Authorize **Publish** only when ready to share. Check the recorded PR and its CI. Merge requires Full Autonomous, explicit project opt-in, authorization covering the candidate, current evidence and passing repository rules. Otherwise handle merge in GitHub. If CI is pending, refresh the original destination first. A refresh reads status only.
+Keep the result local or choose **Preview locally** in **Plan review**. For GitHub, configure a trusted HTTPS origin and sign in to Git and GitHub CLI outside Axiom. Verify the repository, base, title and exact commit for each destination. Authorize **Publish** only when ready to share. Check the recorded PR and its CI. Merge requires Full Autonomous, explicit project opt-in, authorization covering the candidate, current evidence and passing repository rules. Otherwise handle merge in GitHub. If CI is pending, refresh the original destination first. A refresh reads status only.
 
 In **Analytics**, open **Decisions and permissions** to distinguish operator actions, approvals, individual permissions, automatic plan approvals, repairs and test actions. One action can grant several permissions. Older or partially covered selections show unknown.
 

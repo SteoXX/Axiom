@@ -4,6 +4,11 @@ use axiom_engine::decisions::Question;
 
 type Pending = Resource<Result<Vec<(String, Product)>, Error>>;
 
+pub(crate) fn needs_decision(p: &Product) -> bool {
+    p.status == Status::Questions
+        || (p.status == Status::Proposed && p.brief.visual && p.reference().is_none())
+}
+
 pub(crate) fn use_pending(project: Option<ProjectId>) -> Pending {
     use_resource(move || {
         crate::lifecycle::epoch();
@@ -16,9 +21,7 @@ pub(crate) fn use_pending(project: Option<ProjectId>) -> Pending {
                     continue;
                 }
                 let p = db.product(entry.id).await?;
-                if p.status == Status::Questions
-                    || (p.status == Status::Proposed && p.brief.visual && p.reference().is_none())
-                {
+                if needs_decision(&p) {
                     rows.push((entry.name, p));
                 }
             }

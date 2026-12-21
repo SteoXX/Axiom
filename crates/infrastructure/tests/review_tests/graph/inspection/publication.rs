@@ -28,6 +28,7 @@ struct Forge<'a> {
     reads: Cell<usize>,
     simultaneous_reads: Option<tokio::sync::Barrier>,
     effects: RefCell<Vec<Effect>>,
+    unavailable: bool,
     lose_receipt: bool,
     revoke_during_read: bool,
     delayed: RefCell<Option<Remote>>,
@@ -48,6 +49,7 @@ impl<'a> Forge<'a> {
             reads: Cell::new(0),
             simultaneous_reads: None,
             effects: RefCell::new(vec![]),
+            unavailable: false,
             lose_receipt: false,
             revoke_during_read: false,
             delayed: RefCell::new(None),
@@ -58,6 +60,9 @@ impl<'a> Forge<'a> {
 impl<'a> Publisher<axiom_infrastructure::publication::Grant<'a>> for Forge<'_> {
     async fn observe(&self, root: &Path, dest: &Destination) -> Result<Remote, Error> {
         self.reads.set(self.reads.get() + 1);
+        if self.unavailable {
+            return Err(Error::Uncertain);
+        }
         assert_eq!(git(root, &["rev-parse", "HEAD"]), dest.base.as_str());
         let snapshot = self.remote.borrow().clone();
         if self.reads.get() <= 2
@@ -235,6 +240,39 @@ pub(super) async fn two_repositories(dir: &Path) -> (SqliteJournal, RunId) {
     writer(dir, db, VERSION, true).await;
     writer(dir, db, "filter-v1 consumer", true).await;
     (planner.journal, approved.input.run)
+}
+
+#[tokio::test]
+async fn a_blocked_first_read_still_records_the_single_publication_request() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let (db, run) = two_repositories(dir.path()).await;
+    let release = &db.delivery_candidates(run).await.unwrap()[0];
+    let mut forge = Forge::new(dir.path(), release);
+    forge.unavailable = true;
+    let id = RequestId::new();
+    let db = db.with_input(id, axiom_engine::analytics::Input::Publish, false);
+    let saved = db
+        .publish(release, github(release), id, None, &forge)
+        .await
+        .unwrap();
+    assert_eq!(saved.state, State::Blocked(Block::Unknown));
+    assert!(forge.effects.borrow().is_empty());
+    let mut audit = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(dir.path().join("clarifications.sqlite3"))
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT command_id FROM run_inputs WHERE run_id=? AND action='Publish'")
+            .bind(run.to_string())
+            .fetch_all(&mut audit)
+            .await
+            .unwrap();
+    assert_eq!(ids, vec![id.to_string()]);
+    audit.close().await.unwrap();
 }
 
 #[tokio::test]

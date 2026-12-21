@@ -61,8 +61,10 @@ impl Receipt {
         // The same scoped clone can append multiple snapshots, checks and
         // re-reviews. Reject a conflicting binding rather than relabelling it.
         let result = sqlx::query(
-            "INSERT INTO run_inputs(command_id,run_id,origin,action)
-            VALUES(?,?,json_extract(?,'$'),json_extract(?,'$'))
+            "INSERT INTO run_inputs(command_id,run_id,origin,action,review_retry)
+            VALUES(?1,?2,json_extract(?3,'$'),json_extract(?4,'$'),
+              ?5 AND EXISTS(SELECT 1 FROM current_reviews r JOIN current_schedules s USING(run_id)
+                WHERE r.run_id=?2 AND r.schedule_sequence=s.sequence AND json_extract(r.state,'$.stage')='Unsent'))
             ON CONFLICT(command_id) DO UPDATE SET action=excluded.action
             WHERE run_id=excluded.run_id AND action=excluded.action AND origin=excluded.origin",
         )
@@ -70,6 +72,7 @@ impl Receipt {
         .bind(run.to_string())
         .bind(origin)
         .bind(action)
+        .bind(matches!(self.action, Input::Review | Input::ReviewAndRepair))
         .execute(db)
         .await
         .map_err(storage)?;
@@ -84,8 +87,8 @@ pub(super) async fn read(
     db: &mut SqliteConnection,
     project: ProjectId,
 ) -> Result<std::collections::BTreeMap<String, Inputs>, Error> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT i.run_id,json_quote(i.origin),json_quote(i.action)
+    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
+        "SELECT i.run_id,json_quote(i.origin),json_quote(i.action),i.review_retry
          FROM requests q JOIN runs r USING(request_id) JOIN run_inputs i USING(run_id)
          WHERE q.project_id=? ORDER BY i.rowid",
     )
@@ -94,7 +97,7 @@ pub(super) async fn read(
     .await
     .map_err(storage)?;
     let mut counts = std::collections::BTreeMap::<String, Inputs>::new();
-    for (run, origin, action) in rows {
+    for (run, origin, action, review_retry) in rows {
         let action: Input = serde_json::from_str(&action).map_err(storage)?;
         let origin = serde_json::from_str(&origin).map_err(storage)?;
         // A post-upgrade action on an earlier run is not complete coverage.
@@ -103,6 +106,11 @@ pub(super) async fn read(
         }
         if let Some(inputs) = counts.get_mut(&run) {
             inputs.record(origin, action);
+            // The same explicit review action both consents and retries.
+            if review_retry && origin == Origin::Operator {
+                inputs.manual_retry_requests += 1;
+                inputs.interventions += 1;
+            }
         }
     }
     let approvals: Vec<(String, i64)> = sqlx::query_as(
