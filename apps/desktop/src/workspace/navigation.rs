@@ -134,6 +134,7 @@ pub(crate) fn Frame(
             || (view == Linked && discovery.read().is_none())
     };
     let actions = language.live().actions;
+    let mut close_on_release = use_signal(|| false);
     rsx! {
         style { {include_str!("workspace.css")} }
         nav { class: "workspace-nav", aria_label: "{copy.workspace}",
@@ -206,7 +207,28 @@ pub(crate) fn Frame(
                 onclick:move |_|{dioxus_document::eval("document.getElementById('command-menu').showModal()");},
                 "{actions}" kbd {"⌘ / Ctrl K"}
             }
-            button { id: "close", onclick: |_| dioxus_desktop::window().close(), "{messages.close}" }
+            button {
+                id: "close",
+                // On X11, exiting on Enter down can race the native input thread
+                // handling Enter up. Keep pointer and accessibility clicks intact.
+                onkeydown: move |event| {
+                    if cfg!(target_os = "linux") && event.key() == Key::Enter {
+                        event.prevent_default();
+                        if !event.is_auto_repeating() && !event.is_composing() {
+                            close_on_release.set(true);
+                        }
+                    }
+                },
+                onblur: move |_| close_on_release.set(false),
+                onkeyup: move |event| {
+                    if event.key() == Key::Enter && *close_on_release.peek() {
+                        close_on_release.set(false);
+                        dioxus_desktop::window().close();
+                    }
+                },
+                onclick: |_| dioxus_desktop::window().close(),
+                "{messages.close}"
+            }
         }
         dialog {id:"command-menu",aria_label:actions,
             div {
