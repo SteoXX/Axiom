@@ -31,8 +31,13 @@ pub fn use_report() -> Report {
     report
 }
 
+pub(crate) fn refresh(mut report: Report) {
+    report.clear();
+    report.restart();
+}
+
 #[component]
-pub fn DiscoveryPanel(language: Language, mut discovery: Report, busy: bool) -> Element {
+pub fn DiscoveryPanel(language: Language, discovery: Report, busy: bool) -> Element {
     let messages = language.messages();
     let report = discovery.read();
     let pending = report.is_none();
@@ -73,7 +78,7 @@ pub fn DiscoveryPanel(language: Language, mut discovery: Report, busy: bool) -> 
             }
             button {
                 disabled: pending || busy,
-                onclick: move |_| { discovery.clear(); discovery.restart(); },
+                onclick: move |_| refresh(discovery),
                 "{messages.retry}"
             }
         }

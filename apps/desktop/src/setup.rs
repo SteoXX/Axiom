@@ -74,9 +74,8 @@ pub(crate) fn title(language: Language) -> &'static str {
 }
 
 impl State {
-    fn recheck(mut self) {
-        self.report.clear();
-        self.report.restart();
+    fn recheck(self) {
+        crate::discovery::refresh(self.report);
     }
 
     fn perform(mut self, revision: RequestId, action: Action) {
