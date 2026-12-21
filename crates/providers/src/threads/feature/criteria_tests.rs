@@ -206,6 +206,19 @@ async fn grouped_criteria_reach_the_worker_over_stdin() {
                     .map(|(&id, &(_, status))| (id, status))
                     .collect()
             );
+            for status in ["failed", "interrupted"] {
+                let mut stopped = projection.clone();
+                stopped["thread"]["status"] = json!(status);
+                stopped["messages"].as_array_mut().unwrap().truncate(1);
+                let binding = inspect(&stopped, &run, receipt.thread).unwrap();
+                assert_eq!(
+                    binding.dispositions,
+                    selected_ids
+                        .iter()
+                        .map(|&id| (id, WorkerDisposition::Unverified))
+                        .collect()
+                );
+            }
             if let [first, second, third, fourth, ..] = selected_ids.as_slice() {
                 let mut excerpts = projection["messages"].as_array().unwrap().clone();
                 let mut final_answer = excerpts[1].clone();
@@ -454,4 +467,34 @@ async fn bad_correction_requests_do_not_reach_the_worker() {
         assert_eq!(request, Err(Error::InvalidInput));
     }
     assert!(!dir.path().join("started").exists());
+}
+
+#[test]
+fn distinct_registered_diagnostics_keep_their_own_exact_command_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut project, mut observations) =
+        selected(dir.path(), launch_fixture().0.project.unwrap(), 2);
+    let repo = &mut project.repositories[0];
+    repo.registration.checks[1] = "check 'case-1'".into();
+    for (i, row) in observations.iter_mut().enumerate() {
+        row.probe.repository = repo.clone();
+        row.probe.command.clone_from(&repo.registration.checks[i]);
+        let Source::Reported { failure_line, .. } = &mut row.probe.source else {
+            unreachable!()
+        };
+        *failure_line = format!("failure {i}");
+        for receipt in &mut row.receipts {
+            receipt.exit = Some(1);
+            receipt.output = "failure 0\nfailure 1\n".into();
+        }
+    }
+    let g = plan(&project, &observations).unwrap();
+    let request = execution::request(&g, &g.plan().unwrap().tasks[0]).unwrap();
+    for row in observations {
+        assert!(
+            request
+                .criteria
+                .contains(&format!("Regression: {:?}", row.probe.command))
+        );
+    }
 }

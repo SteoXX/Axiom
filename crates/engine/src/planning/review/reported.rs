@@ -234,7 +234,7 @@ impl Generation {
                 return Err(DefectError::Denied);
             }
             let parsed = TestCommand::parse(cmd).map_err(|_| DefectError::Invalid)?;
-            if commands.contains(&parsed) {
+            if assertions.contains_key(cmd) {
                 return Err(DefectError::Denied);
             }
             commands.push(parsed);

@@ -163,6 +163,9 @@ fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Bind
         {
             dispositions(&work.request.repair_defects, &answer.text)
         }
+        (AgentStatus::Failed | AgentStatus::Interrupted, Some(work), _) => {
+            dispositions(&work.request.repair_defects, "")
+        }
         _ => BTreeMap::new(),
     };
     Ok(Binding {

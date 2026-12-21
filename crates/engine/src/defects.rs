@@ -110,21 +110,18 @@ pub enum Assertion {
 }
 
 impl Assertion {
-    pub(crate) fn pass_condition(&self) -> String {
+    /// The matching exit from the two original receipts and the condition
+    /// that must hold independently on the repaired candidate.
+    pub(crate) fn repair_expectation(&self) -> (i32, String) {
         match self {
-            Self::Output(_) => {
-                "Exits 0 and prints the expected output, ignoring one final line ending.".into()
+            Self::Output(_) => (
+                0,
+                "Exits 0 and prints the expected output, ignoring one final line ending.".into(),
+            ),
+            Self::FailureLine(line) => {
+                (1, format!("Exits 0 without the diagnostic line {line:?}."))
             }
-            Self::FailureLine(line) => format!("Exits 0 without the diagnostic line {line:?}."),
-            Self::Journey => "Exits 0 without an AXIOM_JOURNEY marker.".into(),
-        }
-    }
-
-    /// The matching exit status from the two original reproduction receipts.
-    pub(crate) fn reproduction_exit(&self) -> i32 {
-        match self {
-            Self::Output(_) => 0,
-            Self::FailureLine(_) | Self::Journey => 1,
+            Self::Journey => (1, "Exits 0 without an AXIOM_JOURNEY marker.".into()),
         }
     }
 

@@ -118,7 +118,7 @@ fn render_repair_criteria(
     let mut acceptance = String::new();
     for row in rows {
         let report = &row.report;
-        let assertion = &plan.assertions[&row.check.command];
+        let (exit, condition) = plan.assertions[&row.check.command].repair_expectation();
         write!(
             brief,
             "\nDefect {} · Observation {} · {:?}\nTitle: {:?}\nBehavior: {:?}\nSteps: {:?}\nEnvironment: {:?}\nImpact: {:?}",
@@ -138,7 +138,7 @@ fn render_repair_criteria(
             write!(
                 brief,
                 "\nEvidence: Confirmed twice on the original revision, exit {} both times.",
-                assertion.reproduction_exit(),
+                exit,
             )
             .unwrap();
         } else {
@@ -155,7 +155,7 @@ fn render_repair_criteria(
             report.expected,
             report.observed,
             row.check.command,
-            assertion.pass_condition(),
+            condition,
         )
         .unwrap();
     }

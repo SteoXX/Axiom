@@ -14,6 +14,6 @@ Compose the worker acceptance section from that list. Keep the executable worker
 
 ## Compatibility and verification
 
-Earlier fixed plans and their saved prompts remain readable. A future worker on an earlier plan receives the complete numbered list and original reproduction context. The composer can omit the added disposition instruction for an older prompt at the size limit. If the required context exceeds the worker envelope, stop before dispatch with no partial prompt. Saved review prompts reconcile under their original contract.
+Earlier fixed plans and their saved prompts remain readable. A future worker on an earlier plan receives all criteria and original reproduction context. Earlier groups use a numbered list. A single legacy criterion keeps its original unnumbered text. The composer can omit the added disposition instruction for an older prompt at the size limit. If the required context exceeds the worker envelope, stop before dispatch with no partial prompt. Saved review prompts reconcile under their original contract.
 
 The [offline provider fixture](../../crates/providers/src/threads/feature/criteria_tests.rs) captures requests over standard input for groups of one, three and eight, with denial cases and a size boundary for legacy input. The [reported repair tests](../../crates/infrastructure/tests/review_tests/graph/inspection/reported.rs) exercise exact Git candidates and reject substituted check evidence. The SQLite schema is unchanged.
