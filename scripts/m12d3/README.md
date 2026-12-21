@@ -26,3 +26,5 @@ After the first repair, retain the original commands and add `python3 -B DRIVER/
 ## Third registration
 
 The second repair restored reset and passed the original activity fixture. Keyboard input regressed and review identified a distinct standalone clarification case. Preserve the earlier checks and add `python3 -B DRIVER/verify.py clarification`. Compare a provider turn in Asking with a clarification in Waiting, each in a separate synthetic desktop profile with a matching project binding and no service. The command confirms a defect only after the positive control passes. Analyze clarification and typing at this revision. The typing report also includes the independent review requirements and the strict Clippy failure. No check receives an AI credential.
+
+Use [after_reset.py](after_reset.py) alongside the external binding on a fresh copy of the same five-project fixture. Pass the fixture directory and the candidate desktop binary, in that order. This adds three 12 ms keyboard trials after clearing an archived search. It compares actual rows, selection, draft, database dump and saved selection.
