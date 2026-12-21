@@ -110,6 +110,24 @@ pub enum Assertion {
 }
 
 impl Assertion {
+    pub(crate) fn pass_condition(&self) -> String {
+        match self {
+            Self::Output(_) => {
+                "Exits 0 and prints the expected output, ignoring one final line ending.".into()
+            }
+            Self::FailureLine(line) => format!("Exits 0 without the diagnostic line {line:?}."),
+            Self::Journey => "Exits 0 without an AXIOM_JOURNEY marker.".into(),
+        }
+    }
+
+    /// The matching exit status from the two original reproduction receipts.
+    pub(crate) fn reproduction_exit(&self) -> i32 {
+        match self {
+            Self::Output(_) => 0,
+            Self::FailureLine(_) | Self::Journey => 1,
+        }
+    }
+
     pub fn accepts(&self, output: &str) -> bool {
         complete_output(output)
             && match self {
@@ -118,6 +136,16 @@ impl Assertion {
                 Self::Journey => !crate::journeys::has_marker(output),
             }
     }
+}
+
+/// A worker's claim about a selected defect. Independent checks and review
+/// determine whether the candidate met that criterion.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WorkerDisposition {
+    Addressed,
+    Unresolved,
+    #[default]
+    Unverified,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

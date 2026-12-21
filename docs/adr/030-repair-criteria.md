@@ -10,7 +10,7 @@ The grouped repair in [M12D.3](../m12d3.md) sent one writer probe, three descrip
 
 Freeze a versioned criterion list with the fixed repair plan. Each item records the defect ID, selected observation, original commit, report and exact regression check. The check links to the original criterion number and the separate assertion in the plan. Reject incomplete, duplicate, inconsistent or oversized selections before a worker can spend a turn. Require the criterion list when the version marker is present.
 
-Compose the worker acceptance section from that list. Keep the executable worker probe separate and preserve the complete registered suite for each integrated candidate. The worker reports a disposition for each defect. Independent verification and review determine whether the candidate met the criteria. A review decision cites the criterion's own regression instead of a wider control.
+Compose the worker acceptance section from that list. Keep the executable worker probe separate and preserve the complete registered suite for each integrated candidate. The worker receives an instruction to report one disposition per defect. The adapter compares the final response for the matched turn against the IDs saved with that exact prompt. From the response it records only the dispositions. Missing, invalid or duplicate claims are unverified. Independent verification and review determine whether the candidate met the criteria. A review decision cites the criterion's own regression instead of a wider control.
 
 ## Compatibility and verification
 

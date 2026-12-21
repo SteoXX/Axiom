@@ -171,6 +171,7 @@ impl FeatureThreads for &Fake {
         Ok(Some(Binding {
             project: project(),
             thread: ThreadId::try_from(run.id.to_string()).unwrap(),
+            dispositions: Default::default(),
             turn: TurnId(
                 if self.shifted.get() {
                     "different"
@@ -642,6 +643,7 @@ fn request(script: &str) -> Request {
         brief: "Add a file".into(),
         criteria: "Contains implementation".into(),
         command: format!("{python} -c \"{script}\""),
+        repair_defects: vec![],
     }
 }
 

@@ -1,7 +1,10 @@
 use super::{LocalCli, inspect, tests::launch_fixture, title};
 use axiom_engine::{
     catalog::{Project, Registration, Repository, Target},
-    defects::{Error as DefectError, Impact, Observation, Outcome, Probe, Receipt, Report, Source},
+    defects::{
+        Error as DefectError, Impact, Observation, Outcome, Probe, Receipt, Report, Source,
+        WorkerDisposition,
+    },
     execution,
     feature::{AgentStatus, Error},
     ids::{DefectId, OperationId, RepositoryId},
@@ -147,6 +150,8 @@ async fn grouped_criteria_reach_the_worker_over_stdin() {
         for task in [worker, &correction] {
             let work = execution::request(&generation, task).unwrap();
             assert_eq!(work.command, observations[0].probe.command);
+            let selected_ids: Vec<_> = observations.iter().map(|row| row.defect.unwrap()).collect();
+            assert_eq!(work.repair_defects, selected_ids);
             let mut run = run.clone();
             let text = work.prompt();
             run.implementation = Some(Implementation {
@@ -179,10 +184,59 @@ async fn grouped_criteria_reach_the_worker_over_stdin() {
             projection["thread"]["branch"] = json!(run.branch);
             projection["thread"]["worktreePath"] = Value::Null;
             projection["messages"][0]["text"] = json!(sent);
-            assert_eq!(
-                inspect(&projection, &run, receipt.thread).unwrap().status,
-                AgentStatus::Completed
+            let statuses = [
+                ("addressed", WorkerDisposition::Addressed),
+                ("unresolved", WorkerDisposition::Unresolved),
+                ("unverified", WorkerDisposition::Unverified),
+            ];
+            let answers: Vec<_> = selected_ids.iter().zip(statuses.iter().cycle()).collect();
+            projection["messages"][1]["text"] = json!(
+                answers
+                    .iter()
+                    .map(|(id, (text, _))| format!("AXIOM_DISPOSITION {id} {text}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             );
+            let completed = inspect(&projection, &run, receipt.thread).unwrap();
+            assert_eq!(completed.status, AgentStatus::Completed);
+            assert_eq!(
+                completed.dispositions,
+                answers
+                    .into_iter()
+                    .map(|(&id, &(_, status))| (id, status))
+                    .collect()
+            );
+            if let [first, second, third, fourth, ..] = selected_ids.as_slice() {
+                let mut excerpts = projection["messages"].as_array().unwrap().clone();
+                let mut final_answer = excerpts[1].clone();
+                final_answer["text"] = json!(format!(
+                    "AXIOM_DISPOSITION {first} unresolved\nAXIOM_DISPOSITION {second} addressed\nAXIOM_DISPOSITION {second} unresolved\nAXIOM_DISPOSITION {third} malformed\nAXIOM_DISPOSITION {fourth} addressed extra\nAXIOM_DISPOSITION {} addressed",
+                    DefectId::new()
+                ));
+                excerpts.push(final_answer);
+                projection["messages"] = json!(excerpts);
+                let completed = inspect(&projection, &run, receipt.thread).unwrap();
+                assert_eq!(completed.status, AgentStatus::Completed);
+                assert_eq!(
+                    completed.dispositions,
+                    selected_ids
+                        .iter()
+                        .map(|&id| (
+                            id,
+                            if id == *first {
+                                WorkerDisposition::Unresolved
+                            } else {
+                                WorkerDisposition::Unverified
+                            },
+                        ))
+                        .collect()
+                );
+                let mut legacy = serde_json::to_value(completed).unwrap();
+                legacy.as_object_mut().unwrap().remove("dispositions");
+                let decoded: axiom_engine::feature::Binding =
+                    serde_json::from_value(legacy).unwrap();
+                assert!(decoded.dispositions.is_empty());
+            }
             projection["messages"][0]["text"] = json!(format!(
                 "{brief}\n\nAcceptance criteria\nfirst criterion only"
             ));
@@ -250,17 +304,21 @@ fn rejects_partial_duplicate_and_oversized_criteria_before_dispatch() {
     assert_eq!(plan(&project, &observations), Err(DefectError::Invalid));
 }
 
+fn old_plan(project: &Project, observations: &[Observation]) -> Generation {
+    let mut generation = serde_json::to_value(plan(project, observations).unwrap()).unwrap();
+    let saved = generation["workspace"]["plan"].as_object_mut().unwrap();
+    saved.remove("repair_criteria");
+    saved.remove("repair_criteria_version");
+    saved["tasks"][0]["objective"] = json!("Original reproduction instructions");
+    serde_json::from_value(generation).unwrap()
+}
+
 #[test]
 fn older_fixed_plans_keep_all_numbered_criteria_for_future_workers() {
     let dir = tempfile::tempdir().unwrap();
     let project_id = launch_fixture().0.project.unwrap();
     let (project, observations) = selected(dir.path(), project_id, 3);
-    let mut generation = serde_json::to_value(plan(&project, &observations).unwrap()).unwrap();
-    let saved = generation["workspace"]["plan"].as_object_mut().unwrap();
-    saved.remove("repair_criteria");
-    saved.remove("repair_criteria_version");
-    saved["tasks"][0]["objective"] = json!("Original reproduction instructions");
-    let mut generation: Generation = serde_json::from_value(generation).unwrap();
+    let mut generation = old_plan(&project, &observations);
     let mut correction = generation.plan().unwrap().tasks[0].clone();
     correction.id = "correct".to_owned().try_into().unwrap();
     correction.objective = "Correct the current failure".into();
@@ -276,7 +334,7 @@ fn older_fixed_plans_keep_all_numbered_criteria_for_future_workers() {
     );
     let shorter_brief = request
         .brief
-        .split_once("\nReport each numbered criterion")
+        .split_once("\nReport each criterion")
         .unwrap()
         .0;
     let original = &mut generation
@@ -329,4 +387,71 @@ fn empty_evidence_still_points_to_confirmed_original_receipts() {
     )));
     assert!(brief.contains(&format!("Observation {}", observations[0].operation)));
     assert!(brief.contains("Confirmed twice on the original revision, exit 0 both times."));
+}
+
+#[test]
+fn older_single_criterion_uses_the_original_size_allowance() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_id = launch_fixture().0.project.unwrap();
+    let (project, observations) = selected(dir.path(), project_id, 1);
+    let mut generation = old_plan(&project, &observations);
+    let request = execution::request(&generation, &generation.plan().unwrap().tasks[0]).unwrap();
+    let brief = request
+        .brief
+        .split_once("\nReport each criterion")
+        .unwrap()
+        .0;
+    generation.input.criteria[0] = "x".repeat(4_096);
+    let worker = &mut generation
+        .workspace
+        .as_mut()
+        .unwrap()
+        .plan
+        .as_mut()
+        .unwrap()
+        .tasks[0];
+    worker
+        .objective
+        .push_str(&"y".repeat(7_500 - 4_096 - brief.len()));
+    let request = execution::request(&generation, &generation.plan().unwrap().tasks[0]).unwrap();
+    assert_eq!(request.criteria, generation.input.criteria[0]);
+    assert_eq!(request.brief.len() + request.criteria.len(), 7_500);
+    assert!(request.repair_defects.is_empty());
+}
+
+#[tokio::test]
+async fn bad_correction_requests_do_not_reach_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("synthetic-t3");
+    fs::write(&script, "#!/bin/sh\ncat > started\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = LocalCli(script);
+    let (run, _) = launch_fixture();
+    let (project, observations) = selected(dir.path(), run.project.unwrap(), 3);
+    let generation = plan(&project, &observations).unwrap();
+    let mut malformed = generation.clone();
+    malformed
+        .workspace
+        .as_mut()
+        .unwrap()
+        .plan
+        .as_mut()
+        .unwrap()
+        .repair_criteria
+        .as_mut()
+        .unwrap()
+        .pop();
+    let mut correction = generation.plan().unwrap().tasks[0].clone();
+    correction.id = "correct".to_owned().try_into().unwrap();
+    let mut oversized = correction.clone();
+    oversized.objective = "z".repeat(4_096);
+
+    for (generation, task) in [(&malformed, &correction), (&generation, &oversized)] {
+        let request = execution::request(generation, task);
+        if let Ok(request) = &request {
+            let _ = cli.launch_feature(&run, &request.prompt(), 5).await;
+        }
+        assert_eq!(request, Err(Error::InvalidInput));
+    }
+    assert!(!dir.path().join("started").exists());
 }

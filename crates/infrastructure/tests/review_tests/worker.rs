@@ -163,6 +163,7 @@ impl FeatureThreads for &Threads {
             thread: turn.thread,
             turn: turn.turn,
             status: self.status.get(),
+            dispositions: Default::default(),
         }))
     }
 }
