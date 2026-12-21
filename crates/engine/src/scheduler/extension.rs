@@ -25,6 +25,9 @@ struct Addition {
     owner: TaskId,
     /// Only a correction has a prompt. Verification runs locally.
     objective: Option<String>,
+    /// Retain the failed terminal operation and inherit only its verified inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaces: Option<OperationId>,
 }
 
 impl Addition {
@@ -36,6 +39,7 @@ impl Addition {
                 .map_err(|_| Error::Invalid)?,
             owner: owner.clone(),
             objective,
+            replaces: None,
         })
     }
 
@@ -84,6 +88,16 @@ fn needs_check(owner: &TaskId, task: &Task, changed: &[(&TaskId, RepositoryId)])
         .any(|(writer, repo)| *writer != owner && task.scopes.iter().any(|s| s.repository == *repo))
 }
 
+impl ScheduledTask {
+    fn supersede(&mut self, failed: OperationId) -> Result<(), Error> {
+        if self.state != TaskState::Failed || self.operation != Some(failed) {
+            return Err(Error::Stale);
+        }
+        self.state = TaskState::Superseded;
+        Ok(())
+    }
+}
+
 impl Extension {
     pub fn repair(
         schedule: &Schedule,
@@ -118,6 +132,37 @@ impl Extension {
         Ok(Self(additions))
     }
 
+    pub fn recover(
+        schedule: &Schedule,
+        g: &Generation,
+        failed: OperationId,
+        objective: String,
+    ) -> Result<Self, Error> {
+        let plan = g
+            .plan()
+            .filter(|p| p.repair.is_some())
+            .ok_or(Error::Invalid)?;
+        let [worker, verifier, ..] = &plan.tasks[..] else {
+            return Err(Error::Invalid);
+        };
+        let last = schedule.tasks.last().ok_or(Error::Invalid)?;
+        if schedule.state != State::Running
+            || last.operation != Some(failed)
+            || last.state != TaskState::Failed
+            || schedule.derived.get(&last.id).unwrap_or(&last.id) != &verifier.id
+            || execution::writer(worker).is_none()
+            || execution::writer(verifier).is_some()
+            || !schedule.tasks[..schedule.tasks.len() - 1]
+                .iter()
+                .all(|t| matches!(t.state, TaskState::Succeeded | TaskState::Superseded))
+        {
+            return Err(Error::Stale);
+        }
+        let mut writer = Addition::new(&worker.id, Some(objective))?;
+        writer.replaces = Some(failed);
+        Ok(Self(vec![writer, Addition::new(&verifier.id, None)?]))
+    }
+
     pub fn verify(missing: &BTreeSet<TaskId>) -> Result<Self, Error> {
         missing
             .iter()
@@ -134,6 +179,10 @@ impl Extension {
         g: &mut Generation,
         root: Option<&std::path::Path>,
     ) -> Result<(), Error> {
+        if let Some(op) = self.0.first().and_then(|a| a.replaces) {
+            let last = schedule.tasks.last_mut().ok_or(Error::Stale)?;
+            last.supersede(op)?;
+        }
         if schedule.status() != Status::Finished || schedule.state == State::Cancelled {
             return Err(Error::Stale);
         }
@@ -188,8 +237,9 @@ impl Extension {
         let prior: BTreeSet<_> = tasks.iter().flat_map(|t| &t.dependencies).collect();
         let leaves: Vec<_> = tasks
             .iter()
-            .filter(|t| !prior.contains(&t.id))
-            .map(|t| t.id.clone())
+            .zip(&schedule.tasks)
+            .filter(|(t, s)| !prior.contains(&t.id) && s.state != TaskState::Superseded)
+            .map(|(t, _)| t.id.clone())
             .collect();
         let mut writers = Vec::new();
         for entry in &self.0 {
@@ -209,7 +259,22 @@ impl Extension {
             {
                 return Err(Error::Storage);
             }
-            let mut dependencies = if entry.objective.is_none() && !writers.is_empty() {
+            let mut dependencies = if let Some(op) = entry.replaces {
+                let (failed, receipt) = tasks
+                    .iter()
+                    .zip(&schedule.tasks)
+                    .next_back()
+                    .ok_or(Error::Storage)?;
+                if receipt.operation != Some(op)
+                    || receipt.state != TaskState::Superseded
+                    || execution::writer(failed).is_some()
+                    || entry.objective.is_none()
+                    || failed.dependencies.is_empty()
+                {
+                    return Err(Error::Storage);
+                }
+                failed.dependencies.clone()
+            } else if entry.objective.is_none() && !writers.is_empty() {
                 writers.clone()
             } else {
                 leaves.clone()
@@ -338,4 +403,22 @@ impl Schedule {
         }
         Ok(remaining)
     }
+}
+
+#[test]
+fn only_the_matching_failed_leaf_can_be_superseded_once() {
+    let op = OperationId::new();
+    let mut task = ScheduledTask {
+        id: "verify".to_owned().try_into().unwrap(),
+        requirements: Default::default(),
+        operation: Some(op),
+        attempts: 1,
+        state: TaskState::Failed,
+    };
+    assert_eq!(task.supersede(OperationId::new()), Err(Error::Stale));
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(task.supersede(op), Ok(()));
+    assert_eq!(task.current_operation(), Some(op));
+    assert_eq!(task.state, TaskState::Superseded);
+    assert_eq!(task.supersede(op), Err(Error::Stale));
 }

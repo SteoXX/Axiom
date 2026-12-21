@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub(crate) const VERSION: u16 = 10;
+pub(crate) const VERSION: u16 = 11;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -129,6 +129,8 @@ impl Command {
                 W::Plan(_) => Input::Plan,
                 W::Automate(_) => Input::Automate,
                 W::Revoke(_) => Input::Revoke,
+                W::PromoteRecovering(..) => Input::PromoteRecovering,
+                W::RecoverVerification(_) => Input::RecoverVerification,
                 W::Promote(group) if group.automatic => Input::Promote,
                 W::RepairReport(..) | W::Promote(_) => Input::PrepareRepair,
                 W::Decide(_, Some(_)) => Input::Answer,

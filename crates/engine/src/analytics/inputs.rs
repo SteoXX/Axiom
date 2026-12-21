@@ -7,6 +7,8 @@ pub enum Input {
     Automate,
     PrepareRepair,
     Promote,
+    PromoteRecovering,
+    RecoverVerification,
     Continue,
     Approve,
     Decline,
@@ -59,7 +61,11 @@ impl Input {
     pub fn begins_run(self) -> bool {
         matches!(
             self,
-            Self::Plan | Self::Automate | Self::PrepareRepair | Self::Promote
+            Self::Plan
+                | Self::Automate
+                | Self::PrepareRepair
+                | Self::Promote
+                | Self::PromoteRecovering
         )
     }
 }
@@ -79,17 +85,35 @@ impl Inputs {
                 self.operator_actions += 1;
                 self.interventions += u64::from(matches!(
                     action,
-                    Decline | Answer | Edit | Ask | Resolve | Retry | Revoke | Cancel
+                    Decline
+                        | Answer
+                        | Edit
+                        | Ask
+                        | Resolve
+                        | Retry
+                        | Revoke
+                        | Cancel
+                        | RecoverVerification
                 ));
                 self.policy_approvals += u64::from(action == Approve);
-                self.execution_consents +=
-                    u64::from(matches!(action, Automate | Promote | Execute));
+                self.execution_consents += u64::from(matches!(
+                    action,
+                    Automate | Promote | PromoteRecovering | Execute
+                ));
                 self.review_consents += u64::from(matches!(
                     action,
-                    Automate | Promote | Review | ReviewAndRepair | Repair
+                    Automate
+                        | Promote
+                        | PromoteRecovering
+                        | RecoverVerification
+                        | Review
+                        | ReviewAndRepair
+                        | Repair
                 ));
-                self.correction_consents +=
-                    u64::from(matches!(action, Automate | ReviewAndRepair | Repair));
+                self.correction_consents += u64::from(matches!(
+                    action,
+                    Automate | PromoteRecovering | RecoverVerification | ReviewAndRepair | Repair
+                ));
                 self.clarification_answers += u64::from(action == Answer);
                 self.plan_edits += u64::from(action == Edit);
                 self.manual_retry_requests += u64::from(action == Retry);

@@ -1,5 +1,6 @@
 //! Exercise the real check and approval path with a disposable shipping module.
 //! Only worker edits and reviewer responses are scripted.
+mod recovery;
 use super::*;
 use axiom_engine::{
     defects::{Observation as Finding, Promotion},
@@ -147,7 +148,9 @@ impl ReviewThreads for ShippingReview {
             .enumerate()
             .map(|(i, criterion)| {
                 let number = u16::try_from(i + 1).unwrap();
-                let case = if criterion.contains("threshold") {
+                let case = if criterion.contains("pickup") {
+                    "pickup"
+                } else if criterion.contains("threshold") {
                     "threshold"
                 } else {
                     "premium"
@@ -177,7 +180,7 @@ impl ReviewThreads for ShippingReview {
             resolutions: vec![],
         };
         let mut swapped = report.clone();
-        let [first, second] = swapped.criteria.as_mut_slice() else {
+        let [first, second, ..] = swapped.criteria.as_mut_slice() else {
             panic!("The fixture selects two regressions");
         };
         std::mem::swap(&mut first.evidence, &mut second.evidence);

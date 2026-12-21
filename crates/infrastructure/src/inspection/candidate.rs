@@ -42,7 +42,7 @@ pub(crate) async fn build(
 
 /// A pending review already has an immutable candidate. Inspect its actual
 /// commits and worker receipts without manufacturing missing Git objects.
-pub(super) async fn matches_recorded(db: &SqliteJournal, saved: &Candidate) -> bool {
+pub(crate) async fn matches_recorded(db: &SqliteJournal, saved: &Candidate) -> bool {
     collect(db, saved.run, Some(&saved.vector))
         .await
         .is_ok_and(|(current, missing)| missing.is_empty() && &current == saved)
@@ -86,6 +86,14 @@ async fn collect(
     for (scheduled, task) in schedule.tasks.iter().zip(tasks) {
         let op = scheduled.operation.ok_or(Error::Stale)?;
         operations.insert(task.id.clone(), op);
+        if scheduled.state == axiom_engine::scheduler::TaskState::Superseded {
+            // Keep the failure in the journal. Only its replacement can
+            // supply check evidence on the final vector.
+            if plan.repair.is_none() || execution::writer(task).is_some() {
+                return Err(Error::InvalidCandidate);
+            }
+            continue;
+        }
         let owner = schedule.derived.get(&task.id).unwrap_or(&task.id);
         let receipt = match receipt(db, run, task, op, &pins, owner).await {
             Ok(value) => value,
@@ -130,7 +138,12 @@ async fn collect(
         Ok(vector) => vector,
         Err(Failure::Conflict { .. }) => return Err(Error::InvalidCandidate),
         Err(Failure::Invalid(error)) => {
-            for op in operations.values() {
+            for op in operations.values().filter(|op| {
+                !schedule.tasks.iter().any(|t| {
+                    t.operation == Some(**op)
+                        && t.state == axiom_engine::scheduler::TaskState::Superseded
+                })
+            }) {
                 if !db.revalidate_worker(run, *op).await? {
                     return Err(Error::InvalidCandidate);
                 }

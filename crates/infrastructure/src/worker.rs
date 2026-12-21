@@ -1,6 +1,6 @@
 //! The schedule owns capacity. These rows own only the external effects of
 //! one attempt. Reusing the standalone feature history would count it twice.
-mod graph;
+pub(crate) mod graph;
 use crate::{Git, SqliteJournal, git, integration::Record};
 use axiom_engine::{
     catalog::Target,
@@ -177,12 +177,18 @@ impl Journal for Attempt<'_> {
             .as_ref()
             .ok_or(Error::InvalidInput)?
             .stage;
-        let intent = matches!(
+        let preparing_provider = matches!(
             next.phase,
             Phase::Preparing | Phase::Registering | Phase::Launching
-        ) || matches!(stage, Stage::Committing | Stage::Testing);
+        );
+        let intent = preparing_provider || matches!(stage, Stage::Committing | Stage::Testing);
         if intent {
             self.validate(next).await?;
+        }
+        if next.phase == Phase::Launching
+            && let Some(record) = self.record
+        {
+            graph::check_replacement(self.db, self.launch, record).await?;
         }
         if stage == Stage::Testing {
             let files = &next
@@ -201,6 +207,12 @@ impl Journal for Attempt<'_> {
             .await
             .map_err(|_| Error::Storage)?
             .map_err(|_| Error::Storage)?;
+        let mut tx = self
+            .db
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
         let result=sqlx::query(
             "INSERT INTO worker_steps(operation,revision,state)
              SELECT ?1,?2,?3 FROM active_leases
@@ -210,11 +222,22 @@ impl Journal for Attempt<'_> {
              AND (?2=1 OR EXISTS(SELECT 1 FROM worker_steps WHERE operation=?1 AND revision=?2-1 AND json_extract(state,'$.id')=?6))")
             .bind(self.launch.lease.operation.to_string()).bind(next.revision).bind(data)
             .bind(self.launch.generation.input.run.to_string()).bind(intent).bind(next.id.to_string())
-            .execute(&self.db.pool).await.map_err(|_| Error::Storage)?;
+            .execute(&mut *tx).await.map_err(|_| Error::Storage)?;
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
         }
-        Ok(())
+        if intent
+            && self
+                .launch
+                .generation
+                .plan()
+                .is_some_and(|p| p.repair.is_some())
+        {
+            self.db
+                .check_verification_owner(&mut tx, &self.launch.generation)
+                .await?;
+        }
+        tx.commit().await.map_err(|_| Error::Storage)
     }
 }
 

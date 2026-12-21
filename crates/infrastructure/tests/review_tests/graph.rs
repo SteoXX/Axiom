@@ -38,6 +38,7 @@ struct Threads<'a> {
     prerequisite: Option<&'a str>,
     value: &'a str,
     starts: Cell<usize>,
+    drift_before_launch: Option<PathBuf>,
     completed: Cell<bool>,
 }
 
@@ -49,6 +50,7 @@ impl<'a> Threads<'a> {
             prerequisite,
             value: VERSION,
             starts: Cell::new(0),
+            drift_before_launch: None,
             completed: Cell::new(false),
         }
     }
@@ -68,6 +70,13 @@ impl FeatureThreads for &Threads<'_> {
 
     async fn register(&self, run: &Run) -> Result<ProjectId, ProviderError> {
         ProjectId::parse(&run.id.to_string())
+    }
+
+    async fn before_launch(&self, _: &Run) -> Result<(), ProviderError> {
+        if let Some(path) = &self.drift_before_launch {
+            fs::write(path, "unexpected edit").unwrap();
+        }
+        Ok(())
     }
 
     async fn launch(&self, run: &Run, _: &str) -> Result<feature::Binding, feature::LaunchError> {

@@ -174,12 +174,24 @@ pub(crate) async fn local() -> Result<LocalCli, ProviderError> {
     local_result(T3.local().await)
 }
 
+#[test]
+fn discovery_rejections_preserve_the_diagnostic_before_recovery_admission() {
+    for (failure, expected) in [
+        (DiscoveryError::InvalidOutput, ProviderError::Unexpected),
+        (DiscoveryError::Denied, ProviderError::Denied),
+        (DiscoveryError::Timeout, ProviderError::Timeout),
+    ] {
+        assert_eq!(local_result(Err(failure)).err(), Some(expected));
+    }
+}
+
 fn local_result(
     result: Result<(axiom_engine::provider::Discovery, Option<LocalCli>), DiscoveryError>,
 ) -> Result<LocalCli, ProviderError> {
     let (_, cli) = result.map_err(|error| match error {
         DiscoveryError::Timeout => ProviderError::Timeout,
         DiscoveryError::Denied => ProviderError::Denied,
+        DiscoveryError::InvalidOutput => ProviderError::Unexpected,
         _ => ProviderError::Unavailable,
     })?;
     cli.ok_or(ProviderError::Unavailable)

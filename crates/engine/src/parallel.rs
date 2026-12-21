@@ -133,12 +133,28 @@ pub struct Suite {
     pub pins: Pins,
     pub commands: Vec<Check>,
     pub evidence: Vec<Evidence>,
+    /// Independent assertion outcomes, including zero-exit mismatches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verdicts: Vec<bool>,
     pub stale: bool,
 }
 impl Suite {
+    pub fn accepted(&self, index: usize, plan: &crate::planning::review::Plan) -> bool {
+        let Some((check, e)) = self.commands.get(index).zip(self.evidence.get(index)) else {
+            return false;
+        };
+        self.copies
+            .get(&check.repository)
+            .is_some_and(|run| e.passed_in(run))
+            && crate::verification::classify(e, plan.assertions.get(&check.command), None, false)
+                == crate::verification::ResultKind::Passed
+    }
+
     pub fn passed(&self) -> bool {
         !self.stale
             && !self.commands.is_empty()
+            && (self.verdicts.is_empty()
+                || (self.verdicts.len() == self.commands.len() && self.verdicts.iter().all(|v| *v)))
             && self.commands.len() == self.evidence.len()
             && self.commands.iter().zip(&self.evidence).all(|(check, e)| {
                 self.copies
@@ -179,6 +195,7 @@ impl Suite {
             vector,
             copies,
             evidence: vec![],
+            verdicts: vec![],
             stale: false,
         })
     }

@@ -42,6 +42,7 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
         TaskState::Succeeded => tr("Verified", "Verificata"),
         TaskState::Failed => tr("Failed", "Non riuscita"),
         TaskState::Cancelled => tr("Cancelled", "Annullata"),
+        TaskState::Superseded => tr("Superseded by recovery", "Sostituita dal recupero"),
     }
 }
 

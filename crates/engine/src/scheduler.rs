@@ -32,7 +32,7 @@ pub enum Delegation {
 }
 
 impl Requirements {
-    fn slots(&self) -> u32 {
+    pub fn slots(&self) -> u32 {
         match self.delegation {
             Delegation::Managed { descendants, .. } => 1 + u32::from(descendants),
             _ => 1,
@@ -290,6 +290,8 @@ pub enum TaskState {
     Active(Lease),
     Succeeded,
     Failed,
+    /// Failed read-only leaf retained as evidence, never as a dependency.
+    Superseded,
     Cancelled,
 }
 
@@ -635,7 +637,11 @@ impl Schedule {
             .any(|t| matches!(t.state, TaskState::Active(_)))
         {
             Status::Active
-        } else if self.tasks.iter().all(|t| t.state == TaskState::Succeeded) {
+        } else if self
+            .tasks
+            .iter()
+            .all(|t| matches!(t.state, TaskState::Succeeded | TaskState::Superseded))
+        {
             Status::Finished
         } else if self
             .tasks
@@ -683,6 +689,23 @@ impl Schedule {
             })
     }
 
+    /// A retry of the terminal read-only verifier cannot replace a writer
+    /// or invalidate a descendant. The journal must also prove transience.
+    pub fn retry_preserves_dependencies(&self, id: &TaskId) -> bool {
+        self.derived.is_empty()
+            || self.standalone_check(id)
+            || (self.tasks.last().is_some_and(|t| &t.id == id)
+                && self.tasks.iter().any(|t| t.state == TaskState::Superseded)
+                && self.derived.contains_key(id)
+                && self
+                    .approved_scopes
+                    .as_ref()
+                    .and_then(|a| a.get(id))
+                    .is_some_and(|scopes| {
+                        !scopes.is_empty() && scopes.iter().all(|scope| scope.write.is_empty())
+                    }))
+    }
+
     /// Reconcile a settled product cancellation without spending or refunding
     /// attempts. Only a separate retry can run an interrupted writer again.
     pub fn hold_cancelled_product(&mut self) -> Result<(), Error> {
@@ -726,7 +749,7 @@ impl Schedule {
             }
             // The complete predecessor set is frozen when review appends
             // work. Replacing any operation would invalidate that reservation.
-            Control::Retry(ref id) if !self.derived.is_empty() && !self.standalone_check(id) => {
+            Control::Retry(ref id) if !self.retry_preserves_dependencies(id) => {
                 return Err(Error::Limit);
             }
             Control::Retry(id) => {

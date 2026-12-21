@@ -76,7 +76,7 @@ pub(super) async fn verify(
     .await
 }
 
-async fn extend(
+pub(super) async fn extend(
     db: &mut SqliteConnection,
     run: RunId,
     expected_sequence: i64,
