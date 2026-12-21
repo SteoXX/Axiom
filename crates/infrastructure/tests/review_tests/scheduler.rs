@@ -1728,6 +1728,7 @@ mod integration {
             thread: binding().thread,
             turn: binding().turn,
             status: AgentStatus::Completed,
+            dispositions: Default::default(),
         });
         worker.implementation = Some(Implementation {
             request: execution::request(&g, &grant.task).unwrap(),

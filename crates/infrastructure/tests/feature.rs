@@ -83,6 +83,12 @@ struct Fake {
     empty: Cell<bool>,
     running: Cell<bool>,
     shifted: Cell<bool>,
+    claim: Cell<
+        Option<(
+            axiom_engine::ids::DefectId,
+            axiom_engine::defects::WorkerDisposition,
+        )>,
+    >,
 }
 
 fn project() -> ProjectId {
@@ -171,6 +177,7 @@ impl FeatureThreads for &Fake {
         Ok(Some(Binding {
             project: project(),
             thread: ThreadId::try_from(run.id.to_string()).unwrap(),
+            dispositions: self.claim.get().into_iter().collect(),
             turn: TurnId(
                 if self.shifted.get() {
                     "different"
@@ -642,6 +649,7 @@ fn request(script: &str) -> Request {
         brief: "Add a file".into(),
         criteria: "Contains implementation".into(),
         command: format!("{python} -c \"{script}\""),
+        repair_defects: vec![],
     }
 }
 
@@ -1223,4 +1231,28 @@ async fn a_cancel_during_a_failed_read_keeps_the_bound_turn_unconfirmed() {
         assert_eq!(observed, fresh_before_failure);
         assert_eq!(fake.launches.get(), 1);
     }
+}
+
+#[tokio::test]
+async fn restart_preserves_claims_from_the_first_completed_observation() {
+    use axiom_engine::defects::WorkerDisposition::{Addressed, Unresolved};
+    let repo = Repo::new();
+    let fake = Fake::default();
+    let id = axiom_engine::ids::DefectId::new();
+    fake.claim.set(Some((id, Unresolved)));
+    let engine = repo.feature(&fake).await;
+    let original = engine
+        .start(0, &repo.main, &repo.root, "synthetic request")
+        .await
+        .unwrap();
+    assert_eq!(
+        original.binding.as_ref().unwrap().dispositions[&id],
+        Unresolved
+    );
+    engine.journal.close().await;
+    fake.claim.set(Some((id, Addressed)));
+    let engine = repo.feature(&fake).await;
+    assert_eq!(engine.reconcile().await.unwrap(), original);
+    assert_eq!(engine.journal.current().await.unwrap().unwrap(), original);
+    assert_eq!(fake.launches.get(), 1);
 }

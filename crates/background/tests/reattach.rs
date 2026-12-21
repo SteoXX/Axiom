@@ -191,6 +191,7 @@ fn start_request(path: &Path) -> Implementation {
             brief: "Make a change".into(),
             criteria: "One file".into(),
             command: "git status --short --branch".into(),
+            repair_defects: vec![],
         },
     )
 }
@@ -539,6 +540,7 @@ async fn discovery_failure_invalidates_only_confirmed_original_turns() {
             thread,
             turn,
             status: feature::AgentStatus::Running,
+            dispositions: Default::default(),
         }),
         implementation: None,
         delivery: None,
