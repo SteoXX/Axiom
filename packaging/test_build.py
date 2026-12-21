@@ -28,6 +28,28 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(artifact.is_file())
         self.assertEqual(digest, build.sha256(payload))
 
+    def test_manifest_distinguishes_worker_prerequisites(self):
+        self.assertIn("Bubblewrap", build.profiled_starts("linux/x86_64"))
+        for target, path in [
+            ("windows/x86_64", r"C:\ProgramData\OpenAI\Codex\requirements.toml"),
+            ("macos/aarch64", "/etc/codex/requirements.toml"),
+        ]:
+            description = build.profiled_starts(target)
+            self.assertIn(path, description)
+            self.assertIn("administrator policy", description)
+            self.assertIn("personal ChatGPT", description)
+            self.assertNotIn("Bubblewrap", description)
+
+    def test_worker_guides_keep_local_links_and_pin_external_references(self):
+        commit = "a" * 40
+        build.stage_guides(self.work, commit)
+        guide = (self.work / "m12e-native.md").read_text(encoding="utf-8")
+        self.assertIn("](OPERATIONS.md#capabilities)", guide)
+        self.assertTrue((self.work / "OPERATIONS.md").is_file())
+        self.assertIn(f"/blob/{commit}/docs/TESTING.md#native-worker-verification", guide)
+        self.assertIn(f"/blob/{commit}/scripts/serve_workers.py", guide)
+        self.assertIn("https://github.com/SteoXX/Axiom/issues/89", guide)
+
     def test_mac_layout(self):
         app = self.work / "Axiom.app"
         binary = self.work / "desktop"

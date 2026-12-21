@@ -19,9 +19,9 @@ Open **Axiom** from the applications menu. The language switch at the top change
 
 ## Connect your existing account
 
-Install Git and your project's build and test tools. For AI tasks the qualified Linux setup also needs T3 Code 0.1.16, Codex CLI 0.178.0, Python 3.10+ and Bubblewrap with temporary overlay support. Use the existing ChatGPT sign-in in Codex on this machine. If signed out, complete the sign-in in that tool first. Check the account, subscription, model access and quota in T3. Never paste passwords, keys or session data into a request.
+Install Git and your project's build and test tools. For AI tasks the qualified Linux setup also needs T3 Code 0.1.16, Codex CLI 0.178.0, Python 3.10+ and Bubblewrap with temporary overlay support. For Windows and macOS see [native setup](m12b-setup.md#windows-and-macos) and its administrator policy requirement. Use the existing ChatGPT sign-in in Codex on this machine. If signed out, complete the sign-in in that tool first. Check the account, subscription, model access and quota in T3. Never paste passwords, keys or session data into a request.
 
-1. Open **Settings → Setup and diagnostics → Connect T3 Code**. Check the reported paths and versions. Leave executable paths blank for discovery or select trusted absolute paths. Keep the Codex launcher name `codex`.
+1. Open **Settings → Setup and diagnostics → Connect T3 Code**. Check the reported paths and versions. Leave executable paths blank for discovery or select trusted absolute paths. Keep the Codex launcher name `codex` or `codex.exe` on Windows.
 2. Accept the suggested private folder or choose a new one outside your projects, Axiom data and existing provider directories. Choose **Create private profile and save paths** once. Keep this folder. [Setup](m12b-setup.md) explains how to recover a previous configuration.
 3. Resume starts if paused. Select **Start dedicated T3 service**. Wait for verification. A model in the local catalog alone cannot confirm entitlement or cost. If the service is blocked, use local features and check the troubleshooting table below. A new engine needs a fresh service start.
 
@@ -118,7 +118,7 @@ Closing a window leaves the engine running. **Pause all starts** stops new admis
 
 | What you see | Next step |
 | --- | --- |
-| T3 unavailable or policy blocked | Check versions, login and private service in Settings. Use **Check again**. Keep OS protections in place. Windows and macOS support offline work but cannot start profiled AI work in this build. |
+| T3 unavailable or policy blocked | Check versions, login and private service in Settings. Use **Check again**. Keep OS protections in place. Windows and macOS require a verified administrator policy for profiled work. Offline tools remain available. |
 | Model unavailable or quota exhausted | Check the original account in T3. Wait for a known reset. Do not switch accounts or start a replacement for an unconfirmed turn. |
 | Lost start, review or delivery reply | Use **Check original status**, **Check original review** or **Refresh from GitHub** for that operation. Verify identifiers and commit before any new action. |
 | Changed checkout or Git conflict | Keep both branches and local edits. Compare the recorded base and current head. Resolve the cause and reverify the affected work. |

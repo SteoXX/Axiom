@@ -62,7 +62,6 @@ impl Context {
         self.changed();
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn other_activity(&self) -> bool {
         self.state.busy.load(SeqCst) > 1
     }
@@ -349,9 +348,10 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
     ctx.state.tails.close();
     ctx.state.tails.wait().await;
     let joined = coordinator.await;
-    ctx.supervisor().stop().await;
+    let drained = ctx.supervisor().stop().await;
     ctx.db.close().await;
     joined.map_err(|_| Error::Storage)?;
+    drained.map_err(|_| Error::Uncertain)?;
     result
 }
 

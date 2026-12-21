@@ -178,11 +178,14 @@ dependencies = [
  "axiom-engine",
  "axiom-infrastructure",
  "axiom-providers",
+ "core-foundation",
+ "core-foundation-sys",
  "nix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "time",
  "tokio",
  "tokio-util",
  "windows-sys 0.61.2",
@@ -241,10 +244,12 @@ version = "0.2.0"
 dependencies = [
  "axiom-engine",
  "process-wrap",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "time",
  "tokio",
 ]
 

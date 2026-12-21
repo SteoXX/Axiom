@@ -236,3 +236,8 @@ pub use threads::{LocalCli, PlanningRegistration, WorkerCli};
 
 #[cfg(target_os = "linux")]
 pub use cli::service::WorkerService;
+
+#[cfg(target_os = "macos")]
+pub use cli::native::guardian_entry;
+#[cfg(any(windows, target_os = "macos"))]
+pub use cli::native::{REQUIREMENTS, WorkerService, native_settings};

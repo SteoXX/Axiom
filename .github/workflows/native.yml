@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -37,7 +38,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -48,40 +49,83 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
+        if: github.event_name != 'workflow_dispatch'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Never install a fixture on a self-hosted machine or reuse an existing
+      # policy directory. Only explicit manual runs fetch upstream tools.
+      - name: Exercise macOS worker ownership and policy
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        run: |
+          sudo mkdir -m 755 /etc/codex
+          trap 'sudo rm -f /etc/codex/requirements.toml && sudo rmdir /etc/codex' EXIT
+          printf '[mcp_servers]\n[features]\nmulti_agent=false\nmulti_agent_v2=false\napps=false\nplugins=false\n' | sudo tee /etc/codex/requirements.toml >/dev/null
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            python3 -B scripts/m12e/discover.py
+          else
+            cargo test --locked -p axiom-background --test native_setup native_policy_and_owned_session -- --ignored --exact
+          fi
+      - name: Exercise Windows worker ownership and policy
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $root = 'C:\ProgramData\OpenAI'
+          $dir = Join-Path $root 'Codex'
+          $file = Join-Path $dir 'requirements.toml'
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop
+          try {
+            icacls $root /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
+            if ($LASTEXITCODE) { throw 'Fixture DACL failed' }
+            New-Item -ItemType Directory -Path $dir -ErrorAction Stop
+            $policy = "[mcp_servers]`n[features]`nmulti_agent=false`nmulti_agent_v2=false`napps=false`nplugins=false`n"
+            [IO.File]::WriteAllText($file, $policy, [Text.UTF8Encoding]::new($false))
+            icacls $root /setowner '*S-1-5-32-544' /T
+            if ($LASTEXITCODE) { throw 'Fixture owner failed' }
+            if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+              python -B scripts/m12e/discover.py
+            } else {
+              cargo test --locked -p axiom-background --test native_setup native_policy_and_owned_session -- --ignored --exact
+            }
+          } finally {
+            [IO.File]::Delete($file)
+            if (Test-Path $dir) { [IO.Directory]::Delete($dir) }
+            [IO.Directory]::Delete($root)
+          }
       - name: Test the offline M8 qualification gate
-        if: runner.os == 'Linux'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
         run: python3 -B scripts/m8/test_qualify_t3.py
       - name: Test the independent M10 qualification gate
-        if: runner.os == 'Linux'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
         run: python3 -B scripts/m10/test_qualify_t3.py
       - name: Test the independent M11 qualification gate
-        if: runner.os == 'Linux'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
         run: python3 -B scripts/m11/test_qualify_t3.py
       - name: Test the independent M12B desktop qualification gate
-        if: runner.os == 'Linux'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
         run: python3 -B scripts/m12b/test_qualify_t3.py
       - name: Test the independent M12D desktop qualification gate
-        if: runner.os == 'Linux'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
         run: python3 -B scripts/m12d/test_qualify_t3.py
       - name: Test the independent M12D.2 gate and review reservation
         if: runner.os == 'Linux'
         run: python3 -B scripts/m12d2/test_qualify_t3.py
       - name: Test the independent M12D.3 four-start cap
-        if: runner.os == 'Linux'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
         run: python3 -B scripts/m12d3/test_qualify_t3.py
       - name: Verify the scheduled qualification profiles
+        if: github.event_name != 'workflow_dispatch'
         run: cargo test --locked -p axiom-infrastructure --example schedule
       - name: Test workspace
+        if: github.event_name != 'workflow_dispatch'
         run: cargo test --workspace --locked
       - name: Build workspace
+        if: github.event_name != 'workflow_dispatch'
         run: cargo build --workspace --locked
       - name: Launch the desktop on Linux
-        if: runner.os == 'Linux'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
         run: xvfb-run -a python3 scripts/smoke_desktop.py target/debug/axiom-desktop "$AXIOM_EXPECTED_PLATFORM"
       - name: Launch the desktop on macOS
-        if: runner.os == 'macOS'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'macOS'
         run: python3 scripts/smoke_desktop.py target/debug/axiom-desktop "$AXIOM_EXPECTED_PLATFORM"
       - name: Launch the desktop on Windows
-        if: runner.os == 'Windows'
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Windows'
         run: python scripts/smoke_desktop.py target/debug/axiom-desktop.exe $env:AXIOM_EXPECTED_PLATFORM

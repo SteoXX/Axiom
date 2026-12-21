@@ -1,4 +1,6 @@
 pub(crate) mod config;
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) mod native;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 
@@ -53,11 +55,16 @@ pub struct T3;
 pub(super) async fn locate() -> Result<PathBuf, DiscoveryError> {
     tokio::task::spawn_blocking(|| {
         let paths = config::WorkerPaths::effective()?;
-        resolve(
+        let launcher = resolve(
             (!paths.t3.as_os_str().is_empty()).then_some(paths.t3.as_os_str()),
             env::var_os("PATH").as_deref(),
             env::home_dir(),
-        )
+        )?;
+        #[cfg(windows)]
+        if config::WorkerPaths::saved()?.is_some() {
+            return native::windows::executable(launcher);
+        }
+        Ok(launcher)
     })
     .await
     .map_err(|_| DiscoveryError::Launch)?
@@ -283,9 +290,8 @@ async fn execute_bounded(
         .parent()
         .filter(|dir| dir.is_absolute())
         .ok_or(InvocationError::NotStarted(DiscoveryError::InvalidPath))?;
-    // The original default home is available only for bounded queries.
-    // Keep the entire filesystem read-only inside this CLI child. Never
-    // initialize the user's profile or fall back if isolation is unavailable.
+    // A default home is reserved for bounded reconciliation of a previously
+    // initialized environment. A fresh home must not be initialized by a read.
     let mut command =
         if config::unconfigured() && args != ["--version"] && !args.ends_with(&["--help"]) {
             if !matches!(
@@ -305,25 +311,53 @@ async fn execute_bounded(
             if !initialized_home(&home).await {
                 return Err(InvocationError::NotStarted(DiscoveryError::Denied));
             }
-            let mut query = Command::new("/usr/bin/bwrap");
-            query
-                .args([
-                    "--die-with-parent",
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "--dev",
-                    "/dev",
-                    "--proc",
-                    "/proc",
-                    "--",
-                ])
-                .arg(path)
-                .env("T3CODE_HOME", home);
+            #[cfg(target_os = "linux")]
+            let mut query = {
+                let mut query = Command::new("/usr/bin/bwrap");
+                query
+                    .args([
+                        "--die-with-parent",
+                        "--ro-bind",
+                        "/",
+                        "/",
+                        "--dev",
+                        "/dev",
+                        "--proc",
+                        "/proc",
+                        "--",
+                    ])
+                    .arg(path);
+                query
+            };
+            #[cfg(not(target_os = "linux"))]
+            let mut query = {
+                native::local_query(&home, false)
+                    .await
+                    .map_err(InvocationError::NotStarted)?;
+                Command::new(path)
+            };
+            query.env("T3CODE_HOME", home);
             query
         } else {
             Command::new(path)
         };
+    #[cfg(not(target_os = "linux"))]
+    if config::WorkerPaths::saved().is_ok_and(|saved| saved.is_some()) {
+        native::clean_environment(&mut command);
+        if !args.ends_with(&["--help"]) {
+            match args {
+                ["thread", "start" | "send", ..] | ["project", "add", ..] => {
+                    native::before_effect(path)
+                        .await
+                        .map_err(InvocationError::NotStarted)?
+                }
+                ["thread" | "project" | "environment" | "status", ..] => native::check_query(path)
+                    .await
+                    .map_err(InvocationError::NotStarted)?,
+                _ => (),
+            }
+        }
+    }
     if let Some(home) = config::home() {
         command.env("T3CODE_HOME", home);
     }
@@ -341,16 +375,7 @@ async fn execute_bounded(
         .env_remove("CODEX_API_KEY")
         .env("NO_COLOR", "1")
         .env("DO_NOT_TRACK", "1");
-    let mut command = CommandWrap::from(command);
-    command.wrap(KillOnDrop);
-    #[cfg(unix)]
-    command.wrap(process_wrap::tokio::ProcessGroup::leader());
-    #[cfg(windows)]
-    command
-        .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
-        .wrap(process_wrap::tokio::JobObject);
-
-    let child = spawn(command)?;
+    let child = spawn(owned_command(command))?;
     // The first invocation of the npm launcher can be substantially slower.
     let deadline = if input.is_some() {
         Duration::from_secs(u64::from(timeout_secs))
@@ -360,6 +385,18 @@ async fn execute_bounded(
         PROBE_TIMEOUT
     };
     collect(child, input, limit, deadline).await
+}
+
+fn owned_command(command: Command) -> CommandWrap {
+    let mut command = CommandWrap::from(command);
+    command.wrap(KillOnDrop);
+    #[cfg(unix)]
+    command.wrap(process_wrap::tokio::ProcessGroup::leader());
+    #[cfg(windows)]
+    command
+        .wrap(process_wrap::tokio::CreationFlags(0x08000000)) // CREATE_NO_WINDOW
+        .wrap(process_wrap::tokio::JobObject);
+    command
 }
 
 async fn collect(

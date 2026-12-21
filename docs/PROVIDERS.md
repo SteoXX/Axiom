@@ -43,13 +43,17 @@ For a **new, isolated workspace** only, choose a private, empty T3 home outside 
 T3CODE_HOME="$HOME/.axiom-t3" axiom-desktop
 ```
 
-Install any prerequisites separately. Use trusted T3 Code 0.1.16, Python 3.10 or later at `/usr/bin/python3`, Bubblewrap with temporary overlay support, Codex CLI 0.178.0 with an existing ChatGPT login and no existing `/etc/codex`. Do not remove a machine policy. The desktop embeds the [same policy launcher](../scripts/serve_workers.py) and [migration bytes](../crates/providers/tests/fixtures/t3-worker-0.1.16.json) as the manual procedure. A checkout and Rust are unnecessary. Windows and macOS have no qualified worker launcher. A reachable ordinary server on any OS cannot qualify project agents.
+Install any prerequisites separately. Use trusted T3 Code 0.1.16, Python 3.10 or later at `/usr/bin/python3`, Bubblewrap with temporary overlay support, Codex CLI 0.178.0 with an existing ChatGPT login and no existing `/etc/codex`. Do not remove a machine policy. The desktop embeds the [same policy launcher](../scripts/serve_workers.py) and [migration bytes](../crates/providers/tests/fixtures/t3-worker-0.1.16.json) as the manual procedure. A checkout and Rust are unnecessary. A reachable ordinary server on any OS cannot qualify project agents.
 
 Choose **Connect T3 Code → Start dedicated T3 service** only when ready to authorize the localhost server. The action appears for an offline supported CLI with an explicit absolute home. Resume starts in Settings first if paused. The engine records the request, rechecks the CLI and refuses to adopt a running server. The launcher checks versions and existing login status without signing in. The process-specific policy disables delegation and MCP. It does not sandbox commands. The server may have full access to the machine. No agent turn is part of setup.
 
 **Check again** reads the live policy and compares the startup identity, worker capacity and profile defaults. A missing or changed receipt blocks profiled work. Inspect the original process before retrying an unconfirmed start. An engine-owned service survives window closes and is stopped when the engine drains. An independently started service remains externally managed. Reopen with the same profile and explicitly start the service when needed. Never assume a provider turn stopped with the local process.
 
 Offline coverage includes `cargo test --locked -p axiom-background --test process setup_` and on Linux `cargo test --locked -p axiom-providers --lib cli::service`. These use isolated fixtures. A live server, account, model catalog and platform support require separate qualification.
+
+### Native Windows and macOS service
+
+[ADR 032](adr/032-native-workers.md) separates private setup and original-session queries from profiled launches. A compatible administrator policy can qualify the owned process under the [native checks](m12e-native.md). Only T3 can execute a turn. Codex diagnostics read the installed CLI configuration and login mode. A running server, a model cache, a copied receipt or a process group alone cannot grant worker capacity. Axiom never installs a machine policy. Unmanaged workstations without the required file retain offline operation. See the [operating matrix](OPERATIONS.md#capabilities) for the limits of this candidate.
 
 ### Evidence for [#4](https://github.com/SteoXX/Axiom/issues/4)
 
