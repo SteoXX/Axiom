@@ -691,8 +691,9 @@ impl Schedule {
 
     /// A retry of the terminal read-only verifier cannot replace a writer
     /// or invalidate a descendant. The journal must also prove transience.
-    pub fn terminal_recheck(&self, id: &TaskId) -> bool {
-        self.standalone_check(id)
+    pub fn retry_preserves_dependencies(&self, id: &TaskId) -> bool {
+        self.derived.is_empty()
+            || self.standalone_check(id)
             || (self.tasks.last().is_some_and(|t| &t.id == id)
                 && self.tasks.iter().any(|t| t.state == TaskState::Superseded)
                 && self.derived.contains_key(id)
@@ -748,7 +749,7 @@ impl Schedule {
             }
             // The complete predecessor set is frozen when review appends
             // work. Replacing any operation would invalidate that reservation.
-            Control::Retry(ref id) if !self.derived.is_empty() && !self.terminal_recheck(id) => {
+            Control::Retry(ref id) if !self.retry_preserves_dependencies(id) => {
                 return Err(Error::Limit);
             }
             Control::Retry(id) => {

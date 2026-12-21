@@ -226,7 +226,7 @@ impl Diagnosis {
             view.attempts = last.attempts;
             if last.retry_exhausted(view.attempt_limit) {
                 Some(Block::Budget)
-            } else if !s.derived.is_empty() && !s.terminal_recheck(&last.id) {
+            } else if !s.retry_preserves_dependencies(&last.id) {
                 Some(Block::Policy)
             } else {
                 view.can_retry = true;

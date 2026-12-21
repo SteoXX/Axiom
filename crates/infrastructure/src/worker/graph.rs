@@ -142,7 +142,7 @@ async fn transition(
 
 /// A failed verifier is historical, not a successful dependency. Recheck
 /// its saved copy after queueing and before any corrective provider effect.
-async fn check_replacement(
+pub(super) async fn check_replacement(
     db: &SqliteJournal,
     launch: &Launch,
     record: &Record,

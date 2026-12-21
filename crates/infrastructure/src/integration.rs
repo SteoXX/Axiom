@@ -231,6 +231,21 @@ impl SqliteJournal {
         if saved != *before {
             return Err(Error::Stale);
         }
+        // Reserving capacity is not permission to start a new external
+        // effect after revocation. A transient verifier retry is an explicit
+        // operator action, separate from the prior automated grant.
+        if matches!(
+            after.phase,
+            Phase::Preparing | Phase::Writing | Phase::Checking
+        ) && grant.generation.plan().is_some_and(|p| p.repair.is_some())
+            && schedule
+                .tasks
+                .iter()
+                .any(|t| t.id == grant.task.id && t.attempts == 1)
+            && crate::verification::fenced(&mut tx, schedule.run).await?
+        {
+            return Err(Error::Stale);
+        }
         if after.phase != Phase::Failed
             && (lease.cancel_requested
                 || prerequisites(&schedule, &grant.generation, &grant.task)? != before.inputs)

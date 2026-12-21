@@ -686,3 +686,70 @@ async fn cancellation_invalidates_the_displayed_contextual_decision() {
     assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 0);
     assert!(t.db.reserve(&provider()).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn stale_evidence_during_provider_setup_cannot_start_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert_eq!(t.correct(&v).await, Ok(true));
+    let suite =
+        t.db.integration(v.operation.unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .suite
+            .unwrap();
+    let writer = t.db.reserve(&provider()).await.unwrap().unwrap();
+    let path = suite
+        .copies
+        .values()
+        .next()
+        .unwrap()
+        .check_path()
+        .join(FILE);
+    let threads = Threads {
+        drift_before_launch: Some(path.clone()),
+        ..Threads::new(Some(FILE), None)
+    };
+    assert!(
+        drive(&t.db, &writer, &threads, Step::Start(&t.root))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "unexpected edit");
+    assert_eq!(threads.starts.get(), 0);
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 1);
+}
+
+#[tokio::test]
+async fn revoked_lease_cannot_begin_its_first_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let writer = t.db.reserve(&provider()).await.unwrap().unwrap();
+    let mut threads = Threads::new(Some(FILE), None);
+    threads.value = PARTIAL;
+    assert_eq!(
+        drive(&t.db, &writer, &threads, Step::Start(&t.root)).await,
+        Ok(Observation::Running)
+    );
+    finish(&t.db, &writer, &threads).await;
+    let check = t.db.reserve(&provider()).await.unwrap().unwrap();
+    let run = t.g.input.run;
+    t.db.revoke_automation(run).await.unwrap();
+    let verifier = Threads::new(None, None);
+    assert!(
+        drive(&t.db, &check, &verifier, Step::Start(&t.root))
+            .await
+            .is_err()
+    );
+    let record =
+        t.db.integration(check.lease.operation)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(record.phase, Phase::Failed);
+    assert!(record.suite.is_none());
+    assert_eq!(t.db.repair_budget(run).await.unwrap().cycles, 0);
+    assert!(t.db.reserve(&provider()).await.unwrap().is_none());
+}

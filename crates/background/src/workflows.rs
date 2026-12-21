@@ -296,7 +296,7 @@ pub async fn dispatch(ctx: &Context, request: RequestId, command: Command) -> Re
             Reply::RepairReport(promote(ctx, request, selection, Some(&consent)).await)
         }
         Command::RecoverVerification(failure) => {
-            Reply::RepairReport(review::recover(ctx, request, failure).await)
+            Reply::Effect(review::recover(ctx, request, failure).await)
         }
         Command::Revoke(run) => Reply::Effect(db.revoke_automation(run).await),
         Command::Automate(input) => {

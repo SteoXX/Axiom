@@ -75,7 +75,7 @@ pub fn classify(
     {
         return Failed(Environment);
     }
-    if exit == 75 {
+    if exit == 75 && !marker {
         return Failed(Transient);
     }
     let defect = if previously_passed {
@@ -149,6 +149,7 @@ mod tests {
         };
         for (code, text, failure) in [
             (75, "busy", Transient),
+            (75, "AXIOM_JOURNEY {}", Inconclusive),
             (127, "command not found", Environment),
             (2, "unexpected control failure", Uncertain),
             (1, "AXIOM_JOURNEY {}", Inconclusive),

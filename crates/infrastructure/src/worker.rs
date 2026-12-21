@@ -184,6 +184,15 @@ impl Journal for Attempt<'_> {
         if intent {
             self.validate(next).await?;
         }
+        let preparing_provider = matches!(
+            next.phase,
+            Phase::Preparing | Phase::Registering | Phase::Launching
+        );
+        if next.phase == Phase::Launching
+            && let Some(record) = self.record
+        {
+            graph::check_replacement(self.db, self.launch, record).await?;
+        }
         if stage == Stage::Testing {
             let files = &next
                 .implementation
@@ -201,6 +210,22 @@ impl Journal for Attempt<'_> {
             .await
             .map_err(|_| Error::Storage)?
             .map_err(|_| Error::Storage)?;
+        let mut tx = self
+            .db
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| Error::Storage)?;
+        if preparing_provider
+            && self
+                .launch
+                .generation
+                .plan()
+                .is_some_and(|p| p.repair.is_some())
+            && crate::verification::fenced(&mut tx, self.launch.generation.input.run).await?
+        {
+            return Err(Error::Stale);
+        }
         let result=sqlx::query(
             "INSERT INTO worker_steps(operation,revision,state)
              SELECT ?1,?2,?3 FROM active_leases
@@ -210,11 +235,11 @@ impl Journal for Attempt<'_> {
              AND (?2=1 OR EXISTS(SELECT 1 FROM worker_steps WHERE operation=?1 AND revision=?2-1 AND json_extract(state,'$.id')=?6))")
             .bind(self.launch.lease.operation.to_string()).bind(next.revision).bind(data)
             .bind(self.launch.generation.input.run.to_string()).bind(intent).bind(next.id.to_string())
-            .execute(&self.db.pool).await.map_err(|_| Error::Storage)?;
+            .execute(&mut *tx).await.map_err(|_| Error::Storage)?;
         if result.rows_affected() != 1 {
             return Err(Error::Stale);
         }
-        Ok(())
+        tx.commit().await.map_err(|_| Error::Storage)
     }
 }
 

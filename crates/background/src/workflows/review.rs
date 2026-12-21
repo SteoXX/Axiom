@@ -370,54 +370,45 @@ pub(super) async fn start_recovering(
     Ok(run)
 }
 
-fn recovery_error(error: Error) -> DefectError {
-    match error {
-        Error::Storage => DefectError::Storage,
-        Error::Stale => DefectError::Stale,
-        Error::InvalidInput | Error::RepairTooLarge => DefectError::Invalid,
-        Error::Uncertain => DefectError::Uncertain,
-        Error::Provider(_) => DefectError::Unavailable,
-        _ => DefectError::Denied,
-    }
-}
-
 #[test]
 fn recovery_errors_cross_ipc_without_losing_their_cause() {
-    assert_eq!(recovery_error(Error::Storage), DefectError::Storage);
-    assert_eq!(recovery_error(Error::Stale), DefectError::Stale);
-    assert_eq!(recovery_error(Error::RepairTooLarge), DefectError::Invalid);
+    for cause in [
+        Error::Storage,
+        Error::Stale,
+        Error::RepairTooLarge,
+        Error::InvalidInput,
+    ] {
+        let reply = super::Reply::Effect(Err(cause));
+        let encoded = serde_json::to_string(&reply).unwrap();
+        let super::Reply::Effect(result) = serde_json::from_str(&encoded).unwrap() else {
+            panic!("unexpected reply")
+        };
+        assert_eq!(result, Err(cause));
+    }
 }
 
 pub(super) async fn recover(
     ctx: &Context,
     command: RequestId,
     failure: FailedVerification,
-) -> Result<RunId, DefectError> {
+) -> Result<(), Error> {
+    admission(ctx).await?;
     let FailedVerification { run, sequence, .. } = failure;
-    let permit = ctx.runs.claim(run).map_err(|_| DefectError::Stale)?;
+    let permit = ctx.runs.claim(run)?;
     let mut owner = ctx.clone();
     owner.db = owner.db.with_feature_automation(run, command);
-    let limits = owner
-        .db
-        .review_limits(run)
-        .await
-        .map_err(|_| DefectError::Storage)?;
+    let limits = owner.db.review_limits(run).await?;
     crate::scheduler::worker()
         .await
-        .map_err(|_| DefectError::Unavailable)?
+        .map_err(|_| Error::Provider(axiom_engine::clarification::Error::Unavailable))?
         .pool()
         .await
-        .map_err(|_| DefectError::Unavailable)?;
-    if !owner
-        .db
-        .correct_verification(failure, true)
-        .await
-        .map_err(recovery_error)?
-    {
-        return Err(DefectError::Denied);
+        .map_err(|_| Error::Provider(axiom_engine::clarification::Error::Unavailable))?;
+    if !owner.db.correct_verification(failure, true).await? {
+        return Err(Error::Stale);
     }
     follow_checks(ctx, owner, permit, run, limits, sequence);
-    Ok(run)
+    Ok(())
 }
 
 // Only this process holds the live capability. A lost IPC response needs
