@@ -2,7 +2,9 @@
 """M12D only. The installed engine must use this launcher for every T3 command."""
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
+import tempfile
 import sys
 
 sys.dont_write_bytecode = True
@@ -24,9 +26,30 @@ def private_home():
     return home
 
 
+def check_runtime(cli):
+    # This qualification uses the native Linux payload, not an npm shim.
+    host = cli.resolve(strict=True).with_name("codex-code-mode-host")
+    require(host.is_file() and os.access(host, os.X_OK))
+    scratch = Path(os.environ["SQLITE_TMPDIR"])
+    require(scratch.is_absolute() and scratch.resolve() == scratch and scratch.is_dir()
+            and scratch.stat().st_uid == os.getuid() and not scratch.stat().st_mode & 0o077)
+    # Check the inherited filesystem policy, never open a provider database.
+    with tempfile.TemporaryFile(dir=scratch) as file:
+        file.write(b"scratch")
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("PRAGMA temp_store=FILE")
+        db.execute("PRAGMA temp.cache_size=8")
+        db.execute("CREATE TEMP TABLE probe AS SELECT randomblob(1048576) AS payload")
+        require(db.execute("SELECT length(payload) FROM probe").fetchone() == (1048576,))
+    finally:
+        db.close()
+
+
 def subscription():
     cli = Path(os.environ["AXIOM_M12D_CODEX"])
     require(cli.is_absolute() and cli.name == "codex" and cli.is_file())
+    check_runtime(cli)
     for args, expected in [(["--version"], b"codex-cli 0.178.0"),
                            (["login", "status"], b"Logged in using ChatGPT")]:
         result = subprocess.run([cli, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -61,5 +84,5 @@ def run(args):
 if __name__ == "__main__":
     try:
         run(sys.argv[1:])
-    except (OSError, KeyError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):
+    except (OSError, sqlite3.Error, KeyError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):
         sys.exit("M12D qualification unavailable. Inspect the original operation before continuing.")

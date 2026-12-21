@@ -29,10 +29,28 @@ case "$*" in
 esac
 """)
             codex.chmod(0o700)
+            host = self.root / "codex-code-mode-host"
+            host.write_text("#!/bin/sh\nexit 99\n")
+            host.chmod(0o700)
+            self.env["SQLITE_TMPDIR"] = str(self.root)
             self.env.update(AXIOM_M12D_HOME=str(self.root), AXIOM_M12D_CODEX=str(codex),
                             AXIOM_CODEX_PATH=str(codex))
             (self.root / ".axiom-worker-home").write_bytes(serve_workers.MARKER)
         return super().invoke(args)
+
+    def test_missing_host_or_unusable_scratch_does_not_spend_a_turn(self):
+        host = self.root / "codex-code-mode-host"
+        for mode in (0o600, None, 0o700):
+            if mode is None:
+                host.unlink()
+            else:
+                host.touch()
+                host.chmod(mode)
+            if mode == 0o700:
+                self.env["SQLITE_TMPDIR"] = str(self.root / "missing")
+            self.assertNotEqual(self.invoke(historical.start()).returncode, 0)
+            self.assertEqual(self.ledger.read_text(), "axiom-m12d-v1\n")
+            self.assertFalse((self.root / "launches").read_text())
 
     def test_unverified_catalog_cannot_advertise_or_reserve(self):
         def blocked():
