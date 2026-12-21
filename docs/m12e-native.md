@@ -1,6 +1,6 @@
 # M12E · Native T3 worker compatibility
 
-[Open P0 #89](https://github.com/SteoXX/Axiom/issues/89) · [Decision 030](adr/030-native-workers.md) · [Operating matrix](OPERATIONS.md#capabilities) · [Setup](m12b-setup.md)
+[Open P0 #89](https://github.com/SteoXX/Axiom/issues/89) · [Decision 032](adr/032-native-workers.md) · [Operating matrix](OPERATIONS.md#capabilities) · [Setup](m12b-setup.md)
 
 ## Scope and trust
 

@@ -429,6 +429,7 @@ mod tests {
             thread: ThreadId::try_from(run.id.to_string()).unwrap(),
             turn: TurnId("turn".into()),
             status: AgentStatus::Completed,
+            dispositions: Default::default(),
         };
         run.phase = WorkerPhase::Bound;
         run.project = Some(project);

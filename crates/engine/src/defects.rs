@@ -110,6 +110,21 @@ pub enum Assertion {
 }
 
 impl Assertion {
+    /// The matching exit from the two original receipts and the condition
+    /// that must hold independently on the repaired candidate.
+    pub(crate) fn repair_expectation(&self) -> (i32, String) {
+        match self {
+            Self::Output(_) => (
+                0,
+                "Exits 0 and prints the expected output, ignoring one final line ending.".into(),
+            ),
+            Self::FailureLine(line) => {
+                (1, format!("Exits 0 without the diagnostic line {line:?}."))
+            }
+            Self::Journey => (1, "Exits 0 without an AXIOM_JOURNEY marker.".into()),
+        }
+    }
+
     pub fn accepts(&self, output: &str) -> bool {
         complete_output(output)
             && match self {
@@ -118,6 +133,16 @@ impl Assertion {
                 Self::Journey => !crate::journeys::has_marker(output),
             }
     }
+}
+
+/// A worker's claim about a selected defect. Independent checks and review
+/// determine whether the candidate met that criterion.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WorkerDisposition {
+    Addressed,
+    Unresolved,
+    #[default]
+    Unverified,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -53,7 +53,7 @@ Offline coverage includes `cargo test --locked -p axiom-background --test proces
 
 ### Native Windows and macOS service
 
-[ADR 030](adr/030-native-workers.md) separates private setup and original-session queries from profiled launches. A compatible administrator policy can qualify the owned process under the [native checks](m12e-native.md). Only T3 can execute a turn. Codex diagnostics read the installed CLI configuration and login mode. A running server, a model cache, a copied receipt or a process group alone cannot grant worker capacity. Axiom never installs a machine policy. Unmanaged workstations without the required file retain offline operation. See the [operating matrix](OPERATIONS.md#capabilities) for the limits of this candidate.
+[ADR 032](adr/032-native-workers.md) separates private setup and original-session queries from profiled launches. A compatible administrator policy can qualify the owned process under the [native checks](m12e-native.md). Only T3 can execute a turn. Codex diagnostics read the installed CLI configuration and login mode. A running server, a model cache, a copied receipt or a process group alone cannot grant worker capacity. Axiom never installs a machine policy. Unmanaged workstations without the required file retain offline operation. See the [operating matrix](OPERATIONS.md#capabilities) for the limits of this candidate.
 
 ### Evidence for [#4](https://github.com/SteoXX/Axiom/issues/4)
 

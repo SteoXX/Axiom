@@ -1,8 +1,13 @@
 //! T3 0.1.16 may resolve an external Git worktree to its sibling project.
 //! Register the exact checkout, then use only that fresh project's UUID.
 use super::{Error, LocalCli, Profile, ProjectId, Reply, Report, ThreadId, cli};
-use axiom_engine::feature::{AgentStatus, Binding, FeatureThreads, LaunchError, Run};
+use axiom_engine::{
+    defects::WorkerDisposition,
+    feature::{AgentStatus, Binding, FeatureThreads, LaunchError, Run},
+    ids::DefectId,
+};
 use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn project_receipt(text: &str, title: &str, path: &str) -> Result<ProjectId, Error> {
     let id = text
@@ -94,6 +99,33 @@ struct Workspace {
     _root: (),
 }
 
+fn dispositions(selected: &[DefectId], text: &str) -> BTreeMap<DefectId, WorkerDisposition> {
+    use WorkerDisposition::*;
+    let mut claims: BTreeMap<_, _> = selected
+        .iter()
+        .map(|&id| (id, WorkerDisposition::default()))
+        .collect();
+    let mut seen = BTreeSet::new();
+    for line in text.lines() {
+        let mut words = line.split_ascii_whitespace();
+        if words.next() != Some("AXIOM_DISPOSITION") {
+            continue;
+        }
+        let Some(id) = words.next().and_then(|id| DefectId::parse(id).ok()) else {
+            continue;
+        };
+        let Some(claim) = claims.get_mut(&id) else {
+            continue;
+        };
+        *claim = match (seen.insert(id), words.next(), words.next()) {
+            (true, Some("addressed"), None) => Addressed,
+            (true, Some("unresolved"), None) => Unresolved,
+            _ => Unverified,
+        };
+    }
+    claims
+}
+
 fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Binding, Error> {
     let project = run.project.ok_or(Error::Stale)?;
     let workspace: Workspace =
@@ -115,27 +147,37 @@ fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Bind
     {
         return Err(Error::Uncertain);
     }
+    let final_answer = report
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && m.run_id.as_ref() == Some(&turn));
     let status = match t.status.as_str() {
         "preparing" | "running" | "queued" | "starting" => AgentStatus::Running,
         "waiting" => return Err(Error::NativeRequest),
         _ if t.active_run_id.is_some() => return Err(Error::Uncertain),
         "failed" => AgentStatus::Failed,
         "interrupted" | "cancelled" | "rolled_back" => AgentStatus::Interrupted,
-        "completed"
-            if report
-                .messages
-                .iter()
-                .any(|m| m.role == "assistant" && m.run_id.as_ref() == Some(&turn)) =>
-        {
-            AgentStatus::Completed
-        }
+        "completed" if final_answer.is_some() => AgentStatus::Completed,
         _ => return Err(Error::Uncertain),
+    };
+    let dispositions = match (status, &run.implementation, final_answer) {
+        (AgentStatus::Completed, Some(work), Some(answer))
+            if !work.request.repair_defects.is_empty() =>
+        {
+            dispositions(&work.request.repair_defects, &answer.text)
+        }
+        (AgentStatus::Failed | AgentStatus::Interrupted, Some(work), _) => {
+            dispositions(&work.request.repair_defects, "")
+        }
+        _ => BTreeMap::new(),
     };
     Ok(Binding {
         project,
         thread,
         turn,
         status,
+        dispositions,
     })
 }
 
@@ -163,6 +205,7 @@ impl LocalCli {
             thread,
             turn,
             status: AgentStatus::Running,
+            dispositions: Default::default(),
         })
     }
 
@@ -520,6 +563,9 @@ impl LocalCli {
     }
 }
 
+#[cfg(all(test, unix))]
+mod criteria_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,7 +679,7 @@ mod tests {
         }
     }
 
-    fn launch_fixture() -> (Run, Value) {
+    pub(super) fn launch_fixture() -> (Run, Value) {
         let report: Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/clarification-0.1.16.json"
         ))

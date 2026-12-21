@@ -12,6 +12,9 @@ pub struct Request {
     pub brief: String,
     pub criteria: String,
     pub command: String,
+    /// The exact ordered defect IDs rendered in a fixed repair request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repair_defects: Vec<crate::ids::DefectId>,
 }
 
 impl Request {

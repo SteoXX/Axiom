@@ -106,11 +106,24 @@ impl ReviewThreads for Reviewer {
         let mut report = Report {
             coverage: coverage(job),
             vector: c.vector.clone(),
-            criteria: vec![Decision {
-                criterion: 1,
-                met: true,
-                evidence: CONTRACT_CHECK.into(),
-            }],
+            criteria: c.plan.repair_criteria.as_ref().map_or_else(
+                || {
+                    vec![Decision {
+                        criterion: 1,
+                        met: true,
+                        evidence: CONTRACT_CHECK.into(),
+                    }]
+                },
+                |rows| {
+                    rows.iter()
+                        .map(|row| Decision {
+                            criterion: row.check.criterion.get(),
+                            met: true,
+                            evidence: row.check.command.clone(),
+                        })
+                        .collect()
+                },
+            ),
             findings: vec![],
             resolutions: vec![],
         };

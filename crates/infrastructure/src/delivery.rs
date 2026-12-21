@@ -392,6 +392,7 @@ mod tests {
                 brief: "private".into(),
                 criteria: "Both dates".into(),
                 command: "private".into(),
+                repair_defects: vec![],
             },
             candidate: Some(Candidate {
                 sha: delivery.head.clone(),

@@ -98,6 +98,7 @@ impl FeatureThreads for &Threads<'_> {
             project: run.project.unwrap(),
             thread: binding().thread,
             turn: TurnId(run.id.to_string()),
+            dispositions: Default::default(),
             status: if self.completed.get() {
                 AgentStatus::Completed
             } else {

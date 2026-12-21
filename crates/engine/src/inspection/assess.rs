@@ -117,7 +117,13 @@ impl Candidate {
         for d in &report.criteria {
             if !seen.insert(d.criterion)
                 || !self.checks.iter().any(|c| {
-                    c.check.criterion.get() == d.criterion && c.check.command == d.evidence
+                    c.check.criterion.get() == d.criterion
+                        && c.check.command == d.evidence
+                        && self
+                            .plan
+                            .repair_criteria
+                            .as_ref()
+                            .is_none_or(|criteria| criteria.iter().any(|row| row.check == c.check))
                 })
             {
                 return Err(Error::InvalidInput);

@@ -145,7 +145,7 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 
 [M12B · Operational readiness](https://github.com/SteoXX/Axiom/issues/82) follows the initial packaging work in [#81](https://github.com/SteoXX/Axiom/pull/81). It covers [desktop setup](m12b-setup.md), [complete reviews](m12b-review.md) and [one installed feature trial](m12b.md). The paired study and release decision below keep their original criteria.
 
-**[M12E · Native cross-platform AI execution](https://github.com/SteoXX/Axiom/issues/89)** is a parallel P0. It extends the [native worker boundary](adr/030-native-workers.md) on Windows 11 x64 and Apple Silicon while preserving the Linux x64 path. Track [conditional capabilities and outstanding upstream requirements](m12e-native.md) separately from packaging, M12D and live qualification. The P0 remains open for machines without compatible policy and for real native interoperability. M9 stays on hold.
+**[M12E · Native cross-platform AI execution](https://github.com/SteoXX/Axiom/issues/89)** is a parallel P0. It extends the [native worker boundary](adr/032-native-workers.md) on Windows 11 x64 and Apple Silicon while preserving the Linux x64 path. Track [conditional capabilities and outstanding upstream requirements](m12e-native.md) separately from packaging, M12D and live qualification. The P0 remains open for machines without compatible policy and for real native interoperability. M9 stays on hold.
 
 | Issue | Deliverable | Depends on |
 | --- | --- | --- |

@@ -110,6 +110,7 @@ async fn writer(root: &Path, pin: &Pin, base: &CommitId) -> Run {
         thread: ThreadId::try_from(run.id.to_string()).unwrap(),
         turn: TurnId("turn".into()),
         status: AgentStatus::Completed,
+        dispositions: Default::default(),
     });
     run
 }

@@ -508,6 +508,7 @@ mod receipt {
                         thread: ThreadId::try_from(run.id.to_string()).unwrap(),
                         turn: TurnId("original".into()),
                         status: feature::AgentStatus::Completed,
+                        dispositions: Default::default(),
                     })
                 }
             }

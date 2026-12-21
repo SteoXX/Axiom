@@ -34,6 +34,9 @@ pub struct Binding {
     pub thread: ThreadId,
     pub turn: TurnId,
     pub status: AgentStatus,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub dispositions:
+        std::collections::BTreeMap<crate::ids::DefectId, crate::defects::WorkerDisposition>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -77,7 +80,7 @@ impl Run {
         }
     }
 
-    fn bind(&mut self, next: Binding) -> Result<(), Error> {
+    fn bind(&mut self, mut next: Binding) -> Result<(), Error> {
         if self.project != Some(next.project)
             || self.binding.as_ref().is_some_and(|old| {
                 old.thread != next.thread
@@ -86,6 +89,13 @@ impl Run {
             })
         {
             return Err(Error::Stale);
+        }
+        // Preserve the claims from the first observed completion. A later
+        // provider read cannot amend a receipt used by integrated checks.
+        if let Some(old) = &self.binding
+            && old.status == AgentStatus::Completed
+        {
+            next.dispositions.clone_from(&old.dispositions);
         }
         self.binding = Some(next);
         self.phase = Phase::Bound;

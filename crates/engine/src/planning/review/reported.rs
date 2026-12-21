@@ -105,6 +105,91 @@ impl Observation {
     }
 }
 
+impl RepairCriterion {
+    fn label(&self) -> String {
+        format!("{} · {}", self.report.scenario, self.report.expected)
+    }
+}
+
+impl Plan {
+    /// Check the association before composing a new worker request. A
+    /// malformed selection must fail as a whole before reserving a turn.
+    pub(crate) fn criteria_for_repair(
+        &self,
+        input: &Input,
+        repository: &Repository,
+    ) -> Result<Option<&[RepairCriterion]>, DefectError> {
+        let criteria = match (
+            self.repair_criteria_version,
+            self.repair_criteria.as_deref(),
+        ) {
+            (None, None) => return Ok(None),
+            (Some(RepairCriteriaVersion::V1), Some(criteria)) => criteria,
+            _ => return Err(DefectError::Invalid),
+        };
+        let first = criteria.first().ok_or(DefectError::Invalid)?;
+        if self.repair != Some(first.observation)
+            || criteria.len() != input.criteria.len()
+            || criteria.len() > crate::defects::Promotion::MAX
+            || self.assertions.len() != criteria.len()
+        {
+            return Err(DefectError::Invalid);
+        }
+        let verifier = self
+            .tasks
+            .iter()
+            .find(|task| task.role == Role::Verifier)
+            .ok_or(DefectError::Invalid)?;
+        if verifier
+            .checks
+            .iter()
+            .any(|check| check.repository != repository.id)
+            || verifier
+                .checks
+                .iter()
+                .map(|check| &check.command)
+                .ne(&repository.commands)
+        {
+            return Err(DefectError::Invalid);
+        }
+        let mut defects = BTreeSet::new();
+        let mut observations = BTreeSet::new();
+        let mut scenarios = BTreeSet::new();
+        let mut commands = BTreeSet::new();
+        for (index, row) in criteria.iter().enumerate() {
+            if row.base != first.base
+                || !row.report.valid()
+                || row.label() != input.criteria[index]
+                || !defects.insert(row.defect)
+                || !observations.insert(row.observation)
+                || !scenarios.insert(row.report.scenario.to_ascii_lowercase())
+                || !commands.insert(&row.check.command)
+                || usize::from(row.check.criterion.get()) != index + 1
+                || row.check.repository != repository.id
+                || verifier
+                    .checks
+                    .iter()
+                    .filter(|check| *check == &row.check)
+                    .count()
+                    != 1
+                || !self
+                    .assertions
+                    .get(&row.check.command)
+                    .is_some_and(|assertion| match assertion {
+                        Assertion::Output(expected) => expected == &row.report.expected,
+                        Assertion::FailureLine(line) => {
+                            super::valid_input(line) && !line.contains(['\n', '\r'])
+                        }
+                        Assertion::Journey => !row.report.evidence.trim().is_empty(),
+                    })
+            {
+                return Err(DefectError::Invalid);
+            }
+        }
+        Ok(Some(criteria))
+    }
+}
+
 impl Generation {
     pub fn repair_plan(
         project: &catalog::Project,
@@ -121,9 +206,6 @@ impl Generation {
         let mut selected = BTreeSet::new();
         let mut assertions = BTreeMap::new();
         let mut criteria = vec![];
-        let mut objectives = vec![];
-        let mut titles = vec![];
-        let mut keys = vec![];
         let mut commands = vec![];
         if project.id != probe.project
             || !project.repositories.contains(repo)
@@ -139,18 +221,23 @@ impl Generation {
         {
             return Err(DefectError::Denied);
         }
-        for row in observations {
+        for (index, row) in observations.iter().enumerate() {
             let report = row.confirmed(automatic)?;
             let cmd = &row.probe.command;
+            let defect = row.defect.ok_or(DefectError::Denied)?;
             if row.probe.project != project.id
                 || row.probe.repository != *repo
                 || row.base != observation.base
-                || !selected.insert(row.defect)
+                || !selected.insert(defect)
                 || !repo.registration.checks.contains(cmd)
             {
                 return Err(DefectError::Denied);
             }
-            commands.push(TestCommand::parse(cmd).map_err(|_| DefectError::Invalid)?);
+            let parsed = TestCommand::parse(cmd).map_err(|_| DefectError::Invalid)?;
+            if assertions.contains_key(cmd) {
+                return Err(DefectError::Denied);
+            }
+            commands.push(parsed);
             let comparison = match &row.probe.source {
                 Source::Reported { failure_line, .. } if failure_line.is_empty() => {
                     Assertion::Output(report.expected.clone())
@@ -160,26 +247,18 @@ impl Generation {
                 }
                 Source::Journey => Assertion::Journey,
             };
-            if assertions.insert(cmd.clone(), comparison).is_some() {
-                return Err(DefectError::Denied);
-            }
-            criteria.push(format!("{} · {}", report.scenario, report.expected));
-            titles.push(report.title.as_str());
-            keys.push(report.scenario.as_str());
-            objectives.push(format!(
-                "{} · {}
-{}
-{}
-{} → {}
-{}",
-                report.description,
-                report.environment,
-                report.steps,
-                report.scenario,
-                report.observed,
-                report.expected,
-                report.impact
-            ));
+            assertions.insert(cmd.clone(), comparison);
+            criteria.push(RepairCriterion {
+                defect,
+                observation: row.operation,
+                base: row.base.clone(),
+                check: Check {
+                    criterion: NonZeroU16::new((index + 1) as u16).unwrap(),
+                    repository: repo.id,
+                    command: cmd.clone(),
+                },
+                report: report.clone(),
+            });
         }
         if !repo
             .registration
@@ -189,7 +268,11 @@ impl Generation {
         {
             return Err(DefectError::Denied);
         }
-        let title = titles.join(" · ");
+        let title = if let [criterion] = criteria.as_slice() {
+            criterion.report.title.clone()
+        } else {
+            format!("Repair {} confirmed defects", criteria.len())
+        };
         if write == "."
             || !area(&write)
             || repo
@@ -218,8 +301,8 @@ impl Generation {
         let request = Request {
             request: RequestId::new(),
             run: RunId::new(),
-            brief: format!("{} · {} @ {}", title, keys.join(", "), observation.base),
-            criteria,
+            brief: format!("{} @ {}", title, observation.base),
+            criteria: criteria.iter().map(RepairCriterion::label).collect(),
             conventions:
                 "Preserve the regression and suite. Change only the cause of the reported behavior."
                     .into(),
@@ -248,22 +331,12 @@ impl Generation {
             binding: None,
             state: State::Review,
         };
-        let check = |command: &String| Check {
-            criterion: NonZeroU16::new(
-                observations
-                    .iter()
-                    .position(|row| &row.probe.command == command)
-                    .unwrap_or_default() as u16
-                    + 1,
-            )
-            .unwrap(),
-            repository: repo.id,
-            command: command.clone(),
-        };
+        let worker_check = criteria[0].check.clone();
         let worker = Task {
             id: "repair".to_owned().try_into().unwrap(),
             title,
-            objective: objectives.join("\n\n"),
+            objective: "Address every selected defect. The writer probe checks only one of them."
+                .into(),
             dependencies: vec![],
             project: project.id,
             target: Target::Local,
@@ -271,7 +344,7 @@ impl Generation {
             role: Role::Developer,
             capabilities: vec![Capability::Read, Capability::Write, Capability::Check],
             outputs: vec!["Minimal fix with unchanged regression assertions".into()],
-            checks: vec![check(&probe.command)],
+            checks: vec![worker_check.clone()],
         };
         let verifier = Task {
             id: "verify".to_owned().try_into().unwrap(),
@@ -288,7 +361,23 @@ impl Generation {
             role: Role::Verifier,
             capabilities: vec![Capability::Read, Capability::Check],
             outputs: vec!["Check evidence for independent review".into()],
-            checks: repo.registration.checks.iter().map(check).collect(),
+            checks: repo
+                .registration
+                .checks
+                .iter()
+                .map(|command| {
+                    criteria
+                        .iter()
+                        .find(|row| row.check.command == *command)
+                        .map_or_else(
+                            || Check {
+                                command: command.clone(),
+                                ..worker_check.clone()
+                            },
+                            |row| row.check.clone(),
+                        )
+                })
+                .collect(),
         };
         generation.state = generation.assessed(
             format!("Two failures on {}. Verify the same assertion and the full suite before independent review.", observation.base),
@@ -302,6 +391,8 @@ impl Generation {
             .ok_or(DefectError::Invalid)?;
         plan.repair = Some(observation.operation);
         plan.assertions = assertions;
+        plan.repair_criteria_version = Some(RepairCriteriaVersion::V1);
+        plan.repair_criteria = Some(criteria);
         if automatic {
             if plan.disposition != Disposition::Automatic {
                 return Err(DefectError::Denied);

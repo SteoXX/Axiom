@@ -41,6 +41,7 @@ impl Draft {
             brief: self.brief.clone(),
             criteria: self.criteria.clone(),
             command: self.command.clone(),
+            repair_defects: vec![],
         }
     }
 }
@@ -784,6 +785,7 @@ mod tests {
                 brief: "Add the feature".to_owned(),
                 criteria: "Handle a valid case".to_owned(),
                 command: "test".to_owned(),
+                repair_defects: vec![],
             },
             stage,
             candidate: Some(Candidate {
@@ -824,6 +826,7 @@ mod tests {
                 thread: id.to_owned().try_into().unwrap(),
                 turn: TurnId("turn".into()),
                 status: AgentStatus::Completed,
+                dispositions: Default::default(),
             }),
             implementation: Some(task),
             delivery: None,

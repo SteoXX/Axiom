@@ -1,4 +1,4 @@
-# 030 · Verify native worker authority separately from process ownership
+# 032 · Verify native worker authority separately from process ownership
 
 **Proposed** · [#89](https://github.com/SteoXX/Axiom/issues/89). Extends [018](018-background.md) and supersedes the Linux-only setup boundary and blanket prohibition on dedicated T3 settings in [027](027-desktop-worker.md). Personal profiles, machine policy and Linux setup retain their existing rules.
 
