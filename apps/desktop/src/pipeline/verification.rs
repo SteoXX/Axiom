@@ -1,5 +1,5 @@
 use crate::{inbox::RunTarget, messages::Language, profile_path};
-use axiom_background::workflows::Command;
+use axiom_background::workflows::{Command, Reply};
 use axiom_engine::{clarification::ProjectId, feature::Error, ids::OperationId};
 use axiom_infrastructure::verification::{Block, Failure, Recovery, Stage};
 use dioxus::prelude::*;
@@ -17,6 +17,12 @@ pub(crate) fn use_inbox(project: Option<ProjectId>) -> Resource<Result<Vec<Recov
     })
 }
 
+pub(crate) fn pending_count(rows: &[Recovery], project: Option<ProjectId>) -> usize {
+    rows.iter()
+        .filter(|r| project.is_none_or(|id| id == r.project) && r.needs_decision())
+        .count()
+}
+
 // A fresh diagnostic and a new authorization must identify the same failed
 // operation. A missing operation or revision never produces an action.
 fn authorizable_operation(view: &Recovery) -> Option<OperationId> {
@@ -29,7 +35,13 @@ fn authorizable_operation(view: &Recovery) -> Option<OperationId> {
 fn submission_locked(outcome: Option<Result<(), Error>>) -> bool {
     // These are definitive rejections before reservation. Only a new click
     // on a still eligible receipt may try again. Never replay a lost reply.
-    !matches!(outcome, None | Some(Err(Error::Busy | Error::Provider(_))))
+    use axiom_engine::clarification::Error as Provider;
+    !matches!(
+        outcome,
+        None | Some(Err(
+            Error::Busy | Error::Provider(Provider::Unavailable | Provider::Timeout)
+        ))
+    )
 }
 
 #[component]
@@ -49,7 +61,9 @@ pub(crate) fn Panel(
         .read()
         .as_ref()
         .is_none_or(|s| s.paused || s.reconciling);
-    let disabled = disabled || !online || paused || pending() || submission_locked(outcome());
+    let ready = crate::setup::worker_ready();
+    let unavailable = disabled || !online || paused || pending();
+    let disabled = unavailable || !ready || submission_locked(outcome());
     let run = view.run;
     let case = language.verification_stage(view.stage);
     let operation = authorizable_operation(&view);
@@ -115,7 +129,7 @@ pub(crate) fn Panel(
             }
             if operation.is_some() {
                 p {"{labels.authorization}"}
-                if !online {
+                if !online || !ready {
                     small {role:"status","{labels.offline}"}
                 }
                 p {small {"{language.inbox().write}"} code { {view.write_scope.join(", ")} }}
@@ -124,6 +138,18 @@ pub(crate) fn Panel(
                 div {class:"plan-actions",
                     if let Some(open)=open_run {
                         button {onclick:move |_|open.call(target.clone()), "{language.inbox().open_run}"}
+                    }
+                    if operation.is_some() && matches!(outcome(),Some(Err(Error::Provider(_)))) && submission_locked(outcome()) {
+                        button {disabled:unavailable,onclick:move |_|{
+                            if *pending.peek() || unavailable {return;}
+                            pending.set(true);
+                            spawn(async move {
+                                if matches!(crate::lifecycle::submit(Command::Eligibility).await,Ok(Reply::Eligibility(Ok(_)))) {
+                                    outcome.set(None);
+                                }
+                                pending.set(false);
+                            });
+                        }, "{labels.recheck}"}
                     }
                     if operation.is_some() && let Some(failure)=receipt {
                         button {class:"primary", "data-authorize-recovery":"{run}", disabled,
@@ -141,7 +167,9 @@ pub(crate) fn Panel(
                     }
                 }
             }
-            if pending() { p {role:"status","{labels.submitting}"} }
+            if pending() {
+                p {role:"status",{if submission_locked(outcome()) {super::Eligibility::checking(language)} else {labels.submitting}}}
+            }
             else if let Some(result)=outcome() {
                 match result{
                     Ok(())=>rsx!{p {role:"status","{labels.accepted}"}},
@@ -157,6 +185,9 @@ pub(crate) fn Panel(
 fn contextual_consent_requires_an_eligible_retained_candidate() {
     assert!(!submission_locked(Some(Err(Error::Provider(
         axiom_engine::clarification::Error::Unavailable
+    )))));
+    assert!(submission_locked(Some(Err(Error::Provider(
+        axiom_engine::clarification::Error::ProjectAmbiguous
     )))));
     assert!(!submission_locked(Some(Err(Error::Busy))));
     assert!(submission_locked(Some(Err(Error::Uncertain))));
@@ -183,9 +214,19 @@ fn contextual_consent_requires_an_eligible_retained_candidate() {
         write_scope: vec!["src".into()],
     };
     assert_eq!(authorizable_operation(&view), Some(operation));
+    let actionable = view.clone();
     view.can_authorize = false;
     view.blocked = Some(Block::Revoked);
     assert_eq!(authorizable_operation(&view), None);
+    let mut other = actionable.clone();
+    other.project = ProjectId::parse("02222222-2222-4333-a444-555555555555").unwrap();
+    other.run = axiom_engine::ids::RunId::new();
+    other.can_authorize = false;
+    other.can_retry = true;
+    let rows = [actionable, view.clone(), other];
+    assert_eq!(pending_count(&rows, None), 2);
+    assert_eq!(pending_count(&rows, Some(view.project)), 1);
+    assert_eq!(pending_count(&rows[1..], Some(view.project)), 0);
     view.can_authorize = true;
     view.blocked = None;
     view.operation = None;

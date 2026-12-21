@@ -16,6 +16,7 @@ pub(crate) struct Labels {
     pub used: &'static str,
     pub remaining: &'static str,
     pub retained: &'static str,
+    pub recheck: &'static str,
     pub retry: &'static str,
     pub verifier_attempts: &'static str,
     pub control: &'static str,
@@ -64,6 +65,10 @@ impl Language {
             used: tr("used", "utilizzati"),
             remaining: tr("remaining", "residui"),
             retained: tr("Candidate revision", "Revisione del candidato"),
+            recheck: tr(
+                "Check worker availability",
+                "Verifica disponibilità del worker",
+            ),
             retry: tr("Retry integrated checks", "Riprova verifiche integrate"),
             verifier_attempts: tr("Verifier attempts", "Tentativi del verificatore"),
             control: tr("Registered check", "Verifica registrata"),

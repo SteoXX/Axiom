@@ -124,10 +124,12 @@ impl Diagnosis {
                         |r| format!("defect:{}", r.defect),
                     );
                     let problem = ProblemId::parse(&id).map_err(storage)?;
-                    if failure.repairable()
-                        && let Some(budget) = budget
-                    {
-                        attempts = Some(budget.attempts.get(&problem).copied().unwrap_or_default());
+                    if let Some(budget) = budget {
+                        attempts = budget
+                            .attempts
+                            .get(&problem)
+                            .copied()
+                            .or_else(|| failure.repairable().then_some(0));
                     }
                     problems.insert(problem);
                     let e = e.ok_or(Error::Stale)?;

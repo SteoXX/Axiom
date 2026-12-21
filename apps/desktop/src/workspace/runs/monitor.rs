@@ -65,10 +65,7 @@ async fn read(provider: Provider) -> Result<Vec<Activity>, Error> {
                 .map(|d| d.dispute_count())
                 .sum::<usize>()
             + recovery.iter().filter(|d| d.project == Some(id)).count()
-            + verification
-                .iter()
-                .filter(|d| d.project == id && d.needs_decision())
-                .count();
+            + pipeline::verification::pending_count(&verification, Some(id));
         let settings = db.settings(id).await?.effective().map_err(Error::Invalid)?;
         let mut runs = Vec::new();
         let mut seen = false;

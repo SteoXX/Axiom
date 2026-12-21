@@ -827,3 +827,46 @@ async fn loss_after_launch_allows_observation_but_no_commit_or_task_check() {
     assert_eq!(threads.starts.get(), 1);
     assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 1);
 }
+
+#[tokio::test]
+async fn simultaneous_failures_keep_distinct_receipts_and_attempt_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::start(dir.path(), true, 3).await;
+    let (_, v) = t.revision(PARTIAL, Some(Failure::Functional)).await;
+    assert_eq!(t.correct(&v).await, Ok(true));
+    let (_, next) = t
+        .revision(
+            &PARTIAL.replace("pickup or ", ""),
+            Some(Failure::Functional),
+        )
+        .await;
+    let failures: Vec<_> = next
+        .checks
+        .iter()
+        .filter(|c| c.attempts.is_some())
+        .collect();
+    assert_eq!(failures.len(), 2);
+    for (row, name, used) in [
+        (failures[0], "shipping.premium", 1),
+        (failures[1], "shipping.pickup", 0),
+    ] {
+        assert_eq!(row.attempts, Some(used));
+        assert!(row.criterion.as_ref().unwrap().contains(name));
+        assert!(row.evidence.as_ref().unwrap().output.contains(name));
+    }
+    assert_eq!(t.correct(&next).await, Ok(true));
+    let broken = COMPLETE.replace(
+        "    return",
+        "    if member: raise SystemExit(127)\n    return",
+    );
+    let (_, last) = t.revision(&broken, Some(Failure::Environment)).await;
+    let problem = last
+        .checks
+        .iter()
+        .find(|c| c.command.ends_with(" premium"))
+        .unwrap();
+    assert_eq!(problem.attempts, Some(2));
+    assert!(!last.needs_decision());
+    assert!(t.correct(&last).await.is_err());
+    assert_eq!(t.db.repair_budget(v.run).await.unwrap().cycles, 2);
+}

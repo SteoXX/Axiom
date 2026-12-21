@@ -191,7 +191,9 @@ fn Queue(
     let count = crate::product::pending_count(products)
         + entries.map_or(0, Vec::len)
         + recovery_rows.map_or(0, Vec::len)
-        + verification_rows.map_or(0, |rows| rows.iter().filter(|r| r.needs_decision()).count())
+        + verification_rows.map_or(0, |rows| {
+            crate::pipeline::verification::pending_count(rows, project)
+        })
         + disputed
             .as_ref()
             .and_then(|r| r.as_ref().ok())
