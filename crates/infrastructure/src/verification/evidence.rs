@@ -113,23 +113,19 @@ impl Diagnosis {
                 classify(e, assertion, scenario, passed.contains(&c.command))
             });
             let label = criterion.as_deref().unwrap_or(&c.command);
-            let mut attempts = None;
+            // Charge only actual failures, but keep the historical count
+            // when a missing or interrupted check leaves no new receipt.
+            let id = selected.map_or_else(
+                || format!("check:{}:{index}", c.repository),
+                |r| format!("defect:{}", r.defect),
+            );
+            let problem = ProblemId::parse(&id).map_err(storage)?;
+            let mut attempts = budget.and_then(|b| b.attempts.get(&problem).copied());
             match result {
                 ResultKind::Failed(failure) => {
                     failures.push(failure);
-                    // The pinned registration is immutable. A wider control
-                    // never borrows the first selected criterion's identity.
-                    let id = selected.map_or_else(
-                        || format!("check:{}:{index}", c.repository),
-                        |r| format!("defect:{}", r.defect),
-                    );
-                    let problem = ProblemId::parse(&id).map_err(storage)?;
-                    if let Some(budget) = budget {
-                        attempts = budget
-                            .attempts
-                            .get(&problem)
-                            .copied()
-                            .or_else(|| failure.repairable().then_some(0));
+                    if failure.repairable() {
+                        attempts.get_or_insert(0);
                     }
                     problems.insert(problem);
                     let e = e.ok_or(Error::Stale)?;

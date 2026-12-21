@@ -495,6 +495,13 @@ async fn lost_integrated_receipt_after_a_correction_is_never_replayed() {
     assert_eq!(db.integration(op).await.unwrap(), Some(pending));
     let after = db.verification(v.run).await.unwrap().unwrap();
     assert_eq!(after.failure, Some(Failure::Uncertain));
+    let premium = after
+        .checks
+        .iter()
+        .find(|c| c.command.ends_with(" premium"))
+        .unwrap();
+    assert_eq!(premium.result, ResultKind::Unverified);
+    assert_eq!(premium.attempts, Some(1));
     assert_eq!(after.cycles, 1);
     assert!(!after.can_authorize && !after.can_retry);
     assert_eq!(verifier.starts.get(), 0);

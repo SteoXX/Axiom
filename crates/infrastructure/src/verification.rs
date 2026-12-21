@@ -370,6 +370,7 @@ impl SqliteJournal {
             view.attempts = diagnosis
                 .checks
                 .iter()
+                .filter(|check| matches!(check.result, ResultKind::Failed(_)))
                 .filter_map(|check| check.attempts)
                 .max()
                 .unwrap_or_default();
