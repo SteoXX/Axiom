@@ -163,6 +163,10 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 
 The [second installed trial](m12d2.md) completed local automation. Independent validation blocked delivery of [#90](https://github.com/SteoXX/Axiom/issues/90). The original M12D result and budget remain unchanged.
 
+### M12D.3 · Recovery of the Projects feature
+
+The [assisted M10 recovery](m12d3.md) retained the generated commits locally. Additional running-work regressions blocked delivery of [#90](https://github.com/SteoXX/Axiom/issues/90). The three trials remain separate. No change to release gates or the M9 hold.
+
 ## Closing a milestone
 
 Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.

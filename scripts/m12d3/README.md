@@ -4,6 +4,14 @@ The historical qualification did not grant further starts. Do not initialize a r
 
 ## Registered foreground checks
 
+For exact replay, stage the driver and cases together from the matching revision. The reports carry the evidence available at that point. Later reports include additional findings.
+
+| Worker base | Driver snapshot | Journeys analyzed |
+| --- | --- | --- |
+| `92a3ab0` | [First registration](https://github.com/SteoXX/Axiom/tree/b71f90218845daf9d6eea38440507b68eb9775db/scripts/m12d3) | syntax, running, typing |
+| `1a8941c` | [Second registration](https://github.com/SteoXX/Axiom/tree/fda8d62c0b0ce20951b04153d102839443f36cd3/scripts/m12d3) | running, reset |
+| `07e539f` | [Third registration](https://github.com/SteoXX/Axiom/tree/fd5527d6605026d8f7731ca13bb0d234a42a3e69/scripts/m12d3) | clarification, typing |
+
 Stage [verify.py](verify.py), [cases.py](cases.py), the [M12D.2 binding](../m12d2/binding.py), [acceptance.py](../m12d/acceptance.py) and [desktop_alpha.py](../m7/desktop_alpha.py) together outside the worker repository. Use a disposable Ubuntu profile with the [desktop prerequisites](../../docs/TESTING.md), Node.js, Python 3 with PyGObject, GTK 3 and AT-SPI, Xvfb, xauth, xdotool and dbus-run-session. Supply offline Cargo and a private absolute target directory. The optional sibling `dependencies` folder is a trusted dependency-only Cargo target. Remove all workspace packages from it first. Each invocation gets its own copy and rebuilds the application.
 
 Register these commands with an absolute path to the driver in place of `DRIVER`.
