@@ -55,6 +55,21 @@ impl Submission {
     }
 }
 
+impl super::Driver {
+    fn recovery_submission(&self, view: &Recovery) -> Option<Submission> {
+        // The operation still owns its feedback when the checkout goes stale.
+        self.recoveries.get(&view.operation?).copied()
+    }
+
+    fn recheck_worker(&mut self, id: OperationId) {
+        if let Some(entry) = self.recoveries.get_mut(&id)
+            && let Submission::Settled(Err(Error::Provider(reason))) = *entry
+        {
+            *entry = Submission::Checking(reason);
+        }
+    }
+}
+
 #[component]
 pub(crate) fn Panel(
     language: Language,
@@ -67,7 +82,7 @@ pub(crate) fn Panel(
     let review = language.inspection();
     let mut driver = use_context::<Signal<super::Driver>>();
     let operation = authorizable_operation(&view);
-    let submission = operation.and_then(|id| driver.read().recoveries.get(&id).copied());
+    let submission = driver.read().recovery_submission(&view);
     let pending = matches!(submission, Some(Submission::Pending));
     let outcome = submission.and_then(Submission::result);
     let status = crate::lifecycle::status();
@@ -176,10 +191,7 @@ pub(crate) fn Panel(
                             if unavailable {return;}
                             // Refresh both server and pool diagnostics. Never submit the
                             // failed operation or clear an uncertain outcome on discovery.
-                            let current=driver.peek().recoveries.get(&id).copied();
-                            if let Some(Submission::Settled(Err(Error::Provider(reason))))=current {
-                                driver.write().recoveries.insert(id,Submission::Checking(reason));
-                            }
+                            driver.write().recheck_worker(id);
                             crate::discovery::refresh(discovery);
                         }, "{labels.recheck}"}
                     }
@@ -250,8 +262,18 @@ fn contextual_consent_requires_an_eligible_retained_candidate() {
         write_scope: vec!["src".into()],
     };
     assert_eq!(authorizable_operation(&view), Some(operation));
+    let mut driver = super::Driver::default();
+    let rejection = Submission::Settled(Err(Error::Provider(Provider::Unavailable)));
+    driver.recoveries.insert(operation, rejection);
     let actionable = view.clone();
     view.can_authorize = false;
+    view.blocked = Some(Block::Stale);
+    assert_eq!(authorizable_operation(&view), None);
+    assert_eq!(driver.recovery_submission(&view), Some(rejection));
+    let uncertain = Submission::Settled(Err(Error::Uncertain));
+    driver.recoveries.insert(operation, uncertain);
+    driver.recheck_worker(operation);
+    assert_eq!(driver.recovery_submission(&view), Some(uncertain));
     view.blocked = Some(Block::Revoked);
     assert_eq!(authorizable_operation(&view), None);
     let mut other = actionable.clone();
