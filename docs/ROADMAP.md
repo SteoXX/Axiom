@@ -159,6 +159,10 @@ Validate usability, recovery, cost and hands-on time against a baseline. Produce
 
 [Projects search and filters](https://github.com/SteoXX/Axiom/issues/90) remains open. The [installed trial](m12d.md) stopped before any feature edit. [Retry guidance](https://github.com/SteoXX/Axiom/issues/91) is separate factory work. Keep the existing release gates and M9 hold in effect.
 
+### M12D.2 · Second self-development exercise
+
+The [second installed trial](m12d2.md) completed local automation. Independent validation blocked delivery of [#90](https://github.com/SteoXX/Axiom/issues/90). The original M12D result and budget remain unchanged.
+
 ## Closing a milestone
 
 Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.

@@ -58,6 +58,10 @@ def ledger(path, milestone, *, init=False, title=None):
             key = hashlib.sha256(title.encode()).hexdigest()
             require(len(seen) < (6 if milestone == "M12B" else LIMIT) and key not in seen)
             role = route(title)
+            if milestone == "M12D2":
+                # Preserve room for implementation after planning and review after any write.
+                needed = {"plan": 3, "feature": 2, "fix": 2, "review": 1}
+                require(len(seen) + needed[role] <= LIMIT)
             model, effort = ROUTES[role]
             file.write(f"{len(seen) + 1} {role} {model} {effort} {key}\n")
         file.flush()
@@ -172,15 +176,15 @@ def show(t3, args):
 
 
 def main(args, *, milestone="M8", launcher=__file__):
-    require(milestone in ("M8", "M10", "M11", "M12B", "M12D"))
+    require(milestone in ("M8", "M10", "M11", "M12B", "M12D", "M12D2"))
     os.environ.pop("OPENAI_API_KEY", None)
     os.environ.pop("CODEX_API_KEY", None)
-    if milestone in ("M10", "M11", "M12B", "M12D"):
+    if milestone in ("M10", "M11", "M12B", "M12D", "M12D2"):
         require(not os.environ.get("OPENAI_BASE_URL"))
         if args == ["catalog", "finding"]:
-            return supported(*WORK, recent=milestone in ("M12B", "M12D"))
+            return supported(*WORK, recent=milestone in ("M12B", "M12D", "M12D2"))
     if len(args) == 2 and args[0] == "catalog":
-        return supported(*ROUTES[args[1]], recent=milestone in ("M12B", "M12D"))
+        return supported(*ROUTES[args[1]], recent=milestone in ("M12B", "M12D", "M12D2"))
     path = Path(os.environ[f"AXIOM_{milestone}_LEDGER"])
     if args == ["init"]:
         ledger(path, milestone, init=True)
@@ -193,7 +197,7 @@ def main(args, *, milestone="M8", launcher=__file__):
             expected, effort = ROUTES[route(title)]
             require(re.fullmatch(UUID, project) and int(project.replace("-", ""), 16) != 0
                     and model == expected and option == f"reasoningEffort={effort}")
-            supported(model, effort, recent=milestone in ("M12B", "M12D"))
+            supported(model, effort, recent=milestone in ("M12B", "M12D", "M12D2"))
             worker(t3)
             ledger(path, milestone, title=title)
         case ["thread", "show", thread, "--messages", "100", "--json"] | ["thread", "show", thread, "--json"]:
