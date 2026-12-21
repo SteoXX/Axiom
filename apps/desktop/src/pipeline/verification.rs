@@ -37,17 +37,17 @@ pub(crate) fn Panel(
     let labels = language.verification();
     let review = language.inspection();
     let mut pending = use_signal(|| false);
-    let mut accepted = use_signal(|| None);
+    let mut outcome = use_signal(|| None::<Result<(), Error>>);
     let status = crate::lifecycle::status();
     let paused = status
         .read()
         .as_ref()
         .is_none_or(|s| s.paused || s.reconciling);
-    let disabled = disabled || !online || paused || pending() || accepted() == Some(true);
+    let disabled = disabled || !online || paused || pending() || outcome().is_some();
     let run = view.run;
     let case = language.verification_stage(view.stage);
     let operation = authorizable_operation(&view);
-    let sequence = view.sequence;
+    let receipt = view.receipt();
     let cycles_remaining = view.cycle_limit.saturating_sub(view.cycles);
     let attempts_remaining = view.attempt_limit.saturating_sub(view.attempts);
     let target = RunTarget {
@@ -109,15 +109,17 @@ pub(crate) fn Panel(
                     if let Some(open)=open_run {
                         button {onclick:move |_|open.call(target.clone()), "{language.inbox().open_run}"}
                     }
-                    if let Some(operation)=operation {
+                    if operation.is_some() && let Some(failure)=receipt {
                         button {class:"primary", "data-authorize-recovery":"{run}", disabled,
                             onclick:move |_|{
-                                if *pending.peek() || *accepted.peek()==Some(true) || disabled {return;}
+                                if *pending.peek() || outcome.peek().is_some() || disabled {return;}
                                 pending.set(true);
-                                accepted.set(None);
                                 spawn(async move {
-                                    let result=crate::lifecycle::submit(Command::RecoverVerification(axiom_engine::verification::FailedVerification{run, sequence, operation})).await;
-                                    accepted.set(Some(matches!(result, Ok(Reply::RepairReport(Ok(_))))));
+                                    let result=match crate::lifecycle::submit(Command::RecoverVerification(failure)).await {
+                                        Ok(Reply::Effect(result))=>result,
+                                        _=>Err(Error::Uncertain),
+                                    };
+                                    outcome.set(Some(result));
                                     pending.set(false);
                                 });
                             },
@@ -127,9 +129,12 @@ pub(crate) fn Panel(
                 }
             }
             if pending() { p {role:"status","{labels.submitting}"} }
-            else if let Some(ok)=accepted() {
-                if ok { p {role:"status","{labels.accepted}"} }
-                else { p {role:"alert",class:"notice","{labels.action_error}"} }
+            else if let Some(result)=outcome() {
+                match result{
+                    Ok(())=>rsx!{p {role:"status","{labels.accepted}"}},
+                    Err(Error::Uncertain)=>rsx!{p {role:"alert",class:"notice","{labels.action_error}"}},
+                    Err(cause)=>rsx!{p {role:"alert",class:"notice","{language.review_error(cause)}"}},
+                }
             }
         }
     }

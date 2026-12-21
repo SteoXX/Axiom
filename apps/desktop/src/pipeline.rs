@@ -481,7 +481,7 @@ pub(crate) fn ScheduleControls(
             let action=s.clone();
             let retries=if s.state!=State::Cancelled && snapshot.review.as_ref().is_some_and(|v|v.current.is_none()){
                 s.tasks.iter().filter(|t|t.state==TaskState::Failed && (
-                    (s.derived.is_empty() && t.operation==snapshot.operation) || s.terminal_recheck(&t.id)
+                    (s.derived.is_empty() && t.operation==snapshot.operation) || (!s.derived.is_empty() && s.retry_preserves_dependencies(&t.id))
                 )).filter_map(|t| {
                     let integrated = snapshot.verification.as_ref()
                         .filter(|view| view.operation.is_some() && view.operation == t.operation);
