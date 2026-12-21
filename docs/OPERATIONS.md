@@ -24,7 +24,7 @@ Each row describes the implementation. A package, successful native launch and a
 | Automatic continuation | Active grant and checks | Conditional plus active grant | Conditional plus active grant |
 | Linked execution | T3 handoff only | T3 handoff only | T3 handoff only |
 
-**Conditional** requires [the exact administrator policy, a private native T3 worker and a current T3 report of a personal ChatGPT login with available native quota](m12e-native.md#native-prerequisites). Machines without verified policy keep private setup, discovery, offline tools and original-session inspection where available. No live Windows or macOS provider qualification is claimed.
+**Conditional** service start requires [the exact administrator policy, a private native T3 worker and a ChatGPT login](m12e-native.md#native-prerequisites). New profiled work also requires a current T3 report of a personal ChatGPT login with available native quota. Machines without verified policy keep private setup, discovery, offline tools and original-session inspection where available. No live Windows or macOS provider qualification is claimed.
 
 Intel Mac has no candidate. It needs a separate native build and installation campaign. A Windows Server run does not qualify Windows 11.
 

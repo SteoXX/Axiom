@@ -331,12 +331,9 @@ async fn execute_bounded(
             };
             #[cfg(not(target_os = "linux"))]
             let mut query = {
-                if !tokio::fs::symlink_metadata(home.join("userdata/server-runtime.json"))
+                native::local_query(&home, false)
                     .await
-                    .is_ok_and(|m| m.is_file() && m.len() <= 4096)
-                {
-                    return Err(InvocationError::NotStarted(DiscoveryError::Denied));
-                }
+                    .map_err(InvocationError::NotStarted)?;
                 Command::new(path)
             };
             query.env("T3CODE_HOME", home);

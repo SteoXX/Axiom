@@ -14,4 +14,6 @@ mod service;
 #[cfg(not(target_os = "linux"))]
 pub use service::WorkerService;
 #[cfg(not(target_os = "linux"))]
-pub(crate) use service::{attest, before_effect, check_query, clean_environment, policy_present};
+pub(crate) use service::{
+    attest, before_effect, check_query, clean_environment, local_query, policy_present,
+};

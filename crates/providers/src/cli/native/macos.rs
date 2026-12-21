@@ -276,6 +276,11 @@ while [ ! -e exit ]; do sleep 0.02; done
             .unwrap();
             assert!(service.running());
             drop(keeper);
+            // Read EOF itself. A poll on a macOS FIFO can time out even
+            // after its last writer closes. First demonstrate that a writer
+            // still exists before triggering each shutdown condition.
+            let mut eof = tokio::task::spawn_blocking(move || reader.read(&mut [0]));
+            assert!(timeout(TICK, &mut eof).await.is_err(), "{action}");
             match action {
                 "stop" => service.stop().await.unwrap(),
                 "drop" => drop(service),
@@ -291,10 +296,10 @@ while [ ! -e exit ]; do sleep 0.02; done
                     .unwrap();
                 }
             }
-            let mut fds = [PollFd::new(&reader, PollFlags::IN)];
-            let limit = Timespec::try_from(Duration::from_secs(4)).unwrap();
-            assert_eq!(poll(&mut fds, Some(&limit)).unwrap(), 1);
-            assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+            let read = timeout(Duration::from_secs(4), eof)
+                .await
+                .unwrap_or_else(|_| panic!("writer survived {action}"));
+            assert_eq!(read.unwrap().unwrap(), 0, "{action}");
             assert!(unrelated.try_wait().unwrap().is_none());
         }
         unrelated.kill().await.unwrap();

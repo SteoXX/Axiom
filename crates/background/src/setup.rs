@@ -264,7 +264,13 @@ impl Context {
                 if self.paused().await || self.stopping() {
                     return Err(Busy);
                 }
-                // Drop an exited service and its exclusive home lock before a new explicit start.
+                // A failed leader can leave a live job behind. Drain it
+                // while the prior session still owns the worker home.
+                #[cfg(not(target_os = "linux"))]
+                if let Some(previous) = session.child.take() {
+                    stop_child(previous).await?;
+                }
+                #[cfg(target_os = "linux")]
                 session.child.take();
                 #[cfg(target_os = "linux")]
                 let child = axiom_providers::WorkerService::start(&self.profile).await?;
@@ -283,12 +289,52 @@ use windows::trusted_policy;
 #[cfg(target_os = "macos")]
 fn trusted_policy(path: &std::path::Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    path.parent().is_some_and(|p| {
+    no_managed_preferences() && path.parent().is_some_and(|p| {
         p.symlink_metadata()
             .is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
+            && ["config.toml", "managed_config.toml"].iter().all(|name| {
+                matches!(p.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            })
     }) && path
         .symlink_metadata()
         .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.nlink() == 1)
+}
+
+// A forced preference can add an independent config server. Even with
+// ephemeral credentials Codex may contact it during a configuration read.
+#[cfg(target_os = "macos")]
+fn no_managed_preferences() -> bool {
+    use core_foundation::{base::TCFType, string::CFString};
+    use core_foundation_sys::preferences::{
+        CFPreferencesAppSynchronize, CFPreferencesAppValueIsForced,
+    };
+    let domain = CFString::new("com.openai.codex");
+    // Both calls borrow the live strings and return Boolean, never the
+    // contents of any managed or personal preference.
+    unsafe {
+        CFPreferencesAppSynchronize(domain.as_concrete_TypeRef()) != 0
+            && no_forced_codex_keys(|name| {
+                let key = CFString::new(name);
+                CFPreferencesAppValueIsForced(
+                    key.as_concrete_TypeRef(),
+                    domain.as_concrete_TypeRef(),
+                ) != 0
+            })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn no_forced_codex_keys(forced: impl Fn(&str) -> bool) -> bool {
+    !forced("config_toml_base64") && !forced("requirements_toml_base64")
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn managed_codex_sources_block_even_anonymous_configuration_reads() {
+    assert!(no_forced_codex_keys(|_| false));
+    for managed in ["config_toml_base64", "requirements_toml_base64"] {
+        assert!(!no_forced_codex_keys(|key| key == managed));
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

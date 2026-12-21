@@ -216,6 +216,11 @@ impl Runtime {
             let codex_home = env::var_os("CODEX_HOME").map(PathBuf::from)
                 .or_else(|| env::home_dir().map(|p| p.join(".codex"))).ok_or(Failure::Login)?;
             let auth = codex_home.join("auth.json");
+            #[cfg(windows)]
+            if !matches!(codex_home.join("managed_config.toml").symlink_metadata(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                return Err(Failure::Policy);
+            }
             if !codex_home.is_absolute()
                 || (!matches!(auth.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
                     && !regular(&auth)) {
@@ -275,14 +280,7 @@ impl Runtime {
     }
 
     async fn endpoint(&self, report: &str, pid: u32) -> Result<policy::Endpoint, Failure> {
-        let file = self.home.join("userdata/server-runtime.json");
-        if !tokio::fs::symlink_metadata(&file)
-            .await
-            .is_ok_and(|m| m.is_file() && !reparse(&m) && m.len() <= 4096)
-        {
-            return Err(Failure::Policy);
-        }
-        let bytes = tokio::fs::read(file).await.map_err(|_| Failure::Policy)?;
+        let bytes = runtime_record(&self.home).await?.ok_or(Failure::Policy)?;
         policy::Endpoint::parse(&bytes, report, pid).ok_or(Failure::Policy)
     }
 
@@ -364,9 +362,7 @@ impl Session {
             || reparse(&meta)
             || meta.len() > LIMIT
             || written < self.launched
-            || !written
-                .elapsed()
-                .is_ok_and(|age| age <= Duration::from_secs(900))
+            || !written.elapsed().is_ok_and(|age| age <= policy::REPORT_TTL)
         {
             return false;
         }
@@ -376,18 +372,21 @@ impl Session {
         let Some(account) = account else {
             return false;
         };
-        match tokio::fs::symlink_metadata(account.join("auth.json")).await {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Ok(m) if m.is_file() && !reparse(&m) && m.modified().is_ok_and(|t| t <= written) => (),
+        let earliest = match tokio::fs::symlink_metadata(account.join("auth.json")).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.launched,
+            Ok(m) if m.is_file() && !reparse(&m) => match m.modified() {
+                Ok(changed) if changed <= written => self.launched.max(changed),
+                _ => return false,
+            },
             _ => return false,
-        }
+        };
         // Never retain account, project, message or model metadata.
         let Ok(file) = tokio::fs::File::open(status).await else {
             return false;
         };
-        cli::read_pipe(file, LIMIT)
-            .await
-            .is_ok_and(|bytes| policy::personal_subscription(&bytes, &self.endpoint))
+        cli::read_pipe(file, LIMIT).await.is_ok_and(|bytes| {
+            policy::personal_subscription(&bytes, &self.endpoint, earliest, SystemTime::now())
+        })
     }
 
     async fn endpoint_matches(&self) -> bool {
@@ -535,6 +534,29 @@ pub(crate) async fn before_effect(t3: &Path) -> Result<(), DiscoveryError> {
     recheck(t3, None).await.map(|_| ())
 }
 
+async fn runtime_record(home: &Path) -> Result<Option<Vec<u8>>, DiscoveryError> {
+    let path = home.join("userdata/server-runtime.json");
+    match tokio::fs::symlink_metadata(&path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if m.is_file() && !reparse(&m) && m.len() <= 4096 => (),
+        _ => return Err(DiscoveryError::Denied),
+    }
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| DiscoveryError::Denied)?;
+    cli::read_pipe(file, 4096).await.map(Some)
+}
+
+// Even for inspection without an ownership handle, do not allow T3 to
+// present a local session token to a redirected origin.
+pub(crate) async fn local_query(home: &Path, allow_missing: bool) -> Result<(), DiscoveryError> {
+    match runtime_record(home).await? {
+        None if allow_missing => Ok(()),
+        Some(bytes) if policy::Endpoint::local(&bytes).is_some() => Ok(()),
+        _ => Err(DiscoveryError::Denied),
+    }
+}
+
 // An existing engine-owned service must still have its original endpoint
 // before even a discovery query can present T3's short-lived CLI token.
 pub(crate) async fn check_query(t3: &Path) -> Result<(), DiscoveryError> {
@@ -544,9 +566,11 @@ pub(crate) async fn check_query(t3: &Path) -> Result<(), DiscoveryError> {
         .upgrade();
     if let Some(owner) = owner
         && owner.running()
-        && (owner.runtime.t3 != t3 || !owner.endpoint_matches().await)
     {
-        return Err(DiscoveryError::Denied);
+        return (owner.runtime.t3 == t3 && owner.endpoint_matches().await)
+            .then_some(())
+            .ok_or(DiscoveryError::Denied);
     }
-    Ok(())
+    let home = cli::config::home().ok_or(DiscoveryError::Denied)?;
+    local_query(Path::new(&home), true).await
 }

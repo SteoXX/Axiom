@@ -102,7 +102,7 @@ fn main() {
                     "001"
                 };
                 println!(
-                    "The running server (pid {pid}, started 2026-12-21T11:04:21.{ms}Z) runs without a policy, as installed."
+                    "The running server (pid {pid}, started 2024-01-01T11:04:21.{ms}Z) runs without a policy, as installed."
                 );
             } else {
                 println!(
@@ -135,12 +135,14 @@ fn main() {
             let settings = fs::read_to_string(home.join("userdata/settings.json")).unwrap();
             assert!(settings.contains("binaryPath") && settings.contains("agents.enabled=false"));
             fs::write(home.join("userdata/environment-id"), "fixture").unwrap();
-            let state = r#"{"version":1,"pid":PID,"host":"127.0.0.1","port":3773,"origin":"http://127.0.0.1:3773","startedAt":"2026-12-21T11:04:21.001Z","serverVersion":"0.1.16","managedPolicy":null,"ownerId":"fixture"}"#.replace("PID",&std::process::id().to_string());
+            let state = r#"{"version":1,"pid":PID,"host":"127.0.0.1","port":3773,"origin":"http://127.0.0.1:3773","startedAt":"2024-01-01T11:04:21.001Z","serverVersion":"0.1.16","managedPolicy":null,"ownerId":"fixture"}"#.replace("PID",&std::process::id().to_string());
             fs::write(home.join("userdata/server-runtime.json"), state).unwrap();
             fs::create_dir_all(home.join("caches")).unwrap();
-            fs::write(home.join("caches/codex.json"), r#"{"instanceId":"codex","driver":"codex","installed":true,"enabled":true,"status":"ready","version":"0.178.0","checkedAt":"2026-12-21T11:04:21.002Z","usageLimits":{"checkedAt":"2026-12-21T11:04:21.002Z","windows":[{"usedPercent":12.5}]},"auth":{"type":"chatgpt","status":"authenticated","label":"ChatGPT Plus Subscription"}}"#).unwrap();
             fs::write(home.join("pid"), std::process::id().to_string()).unwrap();
             loop {
+                if fs::remove_file(home.join("crash")).is_ok() {
+                    std::process::exit(9);
+                }
                 thread::sleep(Duration::from_millis(100));
             }
         }

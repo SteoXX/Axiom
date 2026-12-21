@@ -366,6 +366,47 @@ pub(super) fn open_record(path: &Path) -> io::Result<File> {
     open_checked(path, Access::Record)
 }
 
+// Match the pinned CLI's 64-bit policy source before invoking any config
+// command. Even an anonymous configuration read can follow a config server.
+fn standard_policy_source() -> bool {
+    use windows_sys::{
+        Win32::{
+            Foundation::ERROR_FILE_NOT_FOUND,
+            System::{
+                Com::CoTaskMemFree,
+                Registry::{HKEY_LOCAL_MACHINE, RRF_RT_ANY, RRF_SUBKEY_WOW6464KEY, RegGetValueW},
+            },
+            UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath},
+        },
+        core::w,
+    };
+    // Query only for presence. A read error or any configured value,
+    // including an unexpected type, prevents qualification.
+    unsafe {
+        let mut size = 0;
+        if RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Policies\OpenAI\Codex"),
+            w!("RequirementsPath"),
+            RRF_RT_ANY | RRF_SUBKEY_WOW6464KEY,
+            null_mut(),
+            null_mut(),
+            &mut size,
+        ) != ERROR_FILE_NOT_FOUND
+        {
+            return false;
+        }
+        // A successful call supplies a COM-allocated, terminated path.
+        let mut path = null_mut();
+        let result = SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, null_mut(), &mut path);
+        let standard = result == 0
+            && !path.is_null()
+            && CompareStringOrdinal(path, -1, w!(r"C:\ProgramData"), -1, 1) == CSTR_EQUAL;
+        CoTaskMemFree(path.cast());
+        standard
+    }
+}
+
 // The caller supplies the pinned system location. Check both OpenAI and
 // Codex, plus the file itself, without trusting a user-writable redirect.
 pub(super) fn trusted_policy(path: &Path) -> bool {
@@ -375,7 +416,9 @@ pub(super) fn trusted_policy(path: &Path) -> bool {
     let Some(openai) = codex.parent() else {
         return false;
     };
-    local_path(path).is_ok()
+    standard_policy_source()
+        && local_path(path).is_ok()
+        && matches!(codex.join("config.toml").symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
         && openai
             .ancestors()
             .collect::<Vec<_>>()

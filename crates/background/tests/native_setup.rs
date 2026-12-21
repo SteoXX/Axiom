@@ -177,6 +177,7 @@ async fn native_policy_and_owned_session() {
     }
     let fresh = inspect(&client).await;
     apply(&client, fresh.revision, Action::Start).await.unwrap();
+    publish_status(&home, time::OffsetDateTime::now_utc());
     drop(client);
     let client = connect(&profile).await;
     let current = inspect(&client).await;
@@ -203,6 +204,13 @@ async fn native_policy_and_owned_session() {
     assert_eq!(inspect(&client).await.worker_slots, None);
     fs::write(&status_file, provider.replace("Plus", "Business")).unwrap();
     assert_eq!(inspect(&client).await.worker_slots, None);
+    for delta in [-901, 120] {
+        publish_status(
+            &home,
+            time::OffsetDateTime::now_utc() + time::Duration::seconds(delta),
+        );
+        assert_eq!(inspect(&client).await.worker_slots, None);
+    }
     fs::write(status_file, provider).unwrap();
     let state = home.join("userdata/server-runtime.json");
     let original = fs::read_to_string(&state).unwrap();
@@ -225,6 +233,26 @@ async fn native_policy_and_owned_session() {
     assert_eq!(inspect(&client).await.service, Service::CanStart);
     let d = inspect(&client).await;
     apply(&client, d.revision, Action::Start).await.unwrap();
+    // Let the leader crash while its descendant still has the exclusive
+    // child lock. A replacement must drain the old group before relaunch.
+    fs::write(home.join("crash"), "").unwrap();
+    let d = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let d = inspect(&client).await;
+            if d.service == Service::CanStart {
+                break d;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(d.worker_slots, None);
+    apply(&client, d.revision, Action::Start).await.unwrap();
+    // A previous provider report can never qualify a replacement.
+    assert_eq!(inspect(&client).await.worker_slots, None);
+    publish_status(&home, time::OffsetDateTime::now_utc());
+    assert_eq!(inspect(&client).await.worker_slots, Some(2));
     let client = lost_receipt(client, &profile, &home).await;
     assert!(!home.join("unexpected").exists());
     quit(client, host).await;
@@ -232,6 +260,24 @@ async fn native_policy_and_owned_session() {
         .unwrap()
         .try_lock()
         .unwrap();
+}
+
+fn publish_status(home: &Path, now: time::OffsetDateTime) {
+    let checked = format!(
+        "{}T{:02}:{:02}:{:02}.{:03}Z",
+        now.date(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.millisecond()
+    );
+    let report = serde_json::json!({
+        "instanceId": "codex", "driver": "codex", "installed": true, "enabled": true,
+        "status": "ready", "version": "0.178.0", "checkedAt": checked,
+        "usageLimits": {"checkedAt":checked, "windows":[{"usedPercent":12.5}]},
+        "auth": {"type":"chatgpt", "status":"authenticated", "label":"ChatGPT Plus Subscription"}
+    });
+    fs::write(home.join("caches/codex.json"), report.to_string()).unwrap();
 }
 
 // Lose a T3 acknowledgement after exactly one synthetic external effect.

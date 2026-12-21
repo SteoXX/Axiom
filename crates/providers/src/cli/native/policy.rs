@@ -1,7 +1,13 @@
 //! An OS requirements file is necessary but insufficient. Codex composes
 //! requirements from multiple sources. Its effective denial must name only
 //! the inspected file, with neither a composite nor an unknown source.
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, SystemTime},
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+pub(super) const REPORT_TTL: Duration = Duration::from_secs(900);
 
 #[cfg(windows)]
 pub const REQUIREMENTS: &str = r"C:\ProgramData\OpenAI\Codex\requirements.toml";
@@ -119,22 +125,15 @@ pub(super) fn matches_server(text: &str, pid: u32) -> bool {
     else {
         return false;
     };
-    valid_stamp(stamp)
+    utc_timestamp(stamp).is_some()
 }
 
-fn valid_stamp(stamp: &str) -> bool {
+fn utc_timestamp(stamp: &str) -> Option<SystemTime> {
     // T3's DateTime.formatIso uses UTC with milliseconds.
-    stamp.len() == 24
-        && stamp
-            .bytes()
-            .zip(b"0000-00-00T00:00:00.000Z")
-            .all(|(byte, expected)| {
-                if *expected == b'0' {
-                    byte.is_ascii_digit()
-                } else {
-                    byte == *expected
-                }
-            })
+    if stamp.len() != 24 || !stamp.ends_with('Z') || stamp.as_bytes()[19] != b'.' {
+        return None;
+    }
+    OffsetDateTime::parse(stamp, &Rfc3339).ok().map(Into::into)
 }
 
 // T3's CLI takes the MCP origin from this separate file. Its policy
@@ -154,15 +153,22 @@ pub(super) struct Endpoint {
 }
 
 impl Endpoint {
-    pub(super) fn parse(bytes: &[u8], policy: &str, pid: u32) -> Option<Self> {
+    pub(super) fn local(bytes: &[u8]) -> Option<Self> {
         let record: Self = serde_json::from_slice(bytes).ok()?;
         (record.version == 1
-            && record.pid == pid
+            && record.pid > 1
             && record.port > 0
             && record.host == "127.0.0.1"
             && record.origin == format!("http://127.0.0.1:{}", record.port)
             && !record.owner_id.is_empty()
             && record.server_version == crate::T3::VERSION
+            && utc_timestamp(&record.started_at).is_some())
+        .then_some(record)
+    }
+
+    pub(super) fn parse(bytes: &[u8], policy: &str, pid: u32) -> Option<Self> {
+        let record = Self::local(bytes)?;
+        (record.pid == pid
             && matches_server(policy, pid)
             && policy.contains(&format!("started {})", record.started_at)))
         .then_some(record)
@@ -172,7 +178,12 @@ impl Endpoint {
 // A local machine probe must never load an account's remote policy. T3
 // owns the authenticated provider read. Reject plans which can contribute
 // an extra enterprise requirements layer and all unknown classifications.
-pub(super) fn personal_subscription(bytes: &[u8], endpoint: &Endpoint) -> bool {
+pub(super) fn personal_subscription(
+    bytes: &[u8],
+    endpoint: &Endpoint,
+    earliest: SystemTime,
+    now: SystemTime,
+) -> bool {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Snapshot {
@@ -208,6 +219,18 @@ pub(super) fn personal_subscription(bytes: &[u8], endpoint: &Endpoint) -> bool {
     let Ok(data) = serde_json::from_slice::<Snapshot>(bytes) else {
         return false;
     };
+    let Some(started) = utc_timestamp(&endpoint.started_at) else {
+        return false;
+    };
+    // A metadata-only refresh can republish a stale provider or usage check.
+    let fresh = |stamp| {
+        utc_timestamp(stamp).is_some_and(|checked| {
+            checked >= earliest.max(started)
+                && now
+                    .duration_since(checked)
+                    .is_ok_and(|age| age <= REPORT_TTL)
+        })
+    };
     data.instance_id == "codex"
         && data.driver == "codex"
         && data.installed
@@ -224,10 +247,8 @@ pub(super) fn personal_subscription(bytes: &[u8], endpoint: &Endpoint) -> bool {
             .windows
             .iter()
             .all(|w| (0.0..100.0).contains(&w.used_percent))
-        && valid_stamp(&data.usage_limits.checked_at)
-        && data.usage_limits.checked_at >= endpoint.started_at
-        && valid_stamp(&data.checked_at)
-        && data.checked_at >= endpoint.started_at
+        && fresh(&data.usage_limits.checked_at)
+        && fresh(&data.checked_at)
         && matches!(
             data.auth.label.as_str(),
             "ChatGPT Free Subscription"
@@ -426,7 +447,22 @@ mod tests {
             "status":"ready","version":"0.178.0","checkedAt":"2026-12-21T11:04:21.002Z",
             "usageLimits":{"checkedAt":"2026-12-21T11:04:21.002Z","windows":[{"usedPercent":12.5}]},
             "auth":{"type":"chatgpt","status":"authenticated","label":"ChatGPT Pro 200 Subscription"}}).to_string();
-        assert!(personal_subscription(provider.as_bytes(), &original));
+        let start = utc_timestamp(&original.started_at).unwrap();
+        let now = start + Duration::from_secs(1);
+        let valid = |bytes: &[u8]| personal_subscription(bytes, &original, start, now);
+        assert!(valid(provider.as_bytes()));
+        assert!(!personal_subscription(
+            provider.as_bytes(),
+            &original,
+            now,
+            now
+        ));
+        assert!(!personal_subscription(
+            provider.as_bytes(),
+            &original,
+            start,
+            now + REPORT_TTL
+        ));
         for change in [
             provider.replace("Pro 200", "Business"),
             provider.replace("12.5", "100"),
@@ -438,11 +474,13 @@ mod tests {
             provider.replace("Pro 200", "Enterprise"),
             provider.replace("Pro 200", "Unknown"),
             provider.replace(".002Z", ".000Z"),
+            provider.replacen("11:04:21", "11:24:21", 1),
+            provider.replace("2026-12-21", "2026-02-31"),
             provider.replace("chatgpt", "apiKey"),
             provider.replace("ready", "warning"),
             provider.replace("codex", "other"),
         ] {
-            assert!(!personal_subscription(change.as_bytes(), &original));
+            assert!(!valid(change.as_bytes()));
         }
         assert!(
             Endpoint::parse(
