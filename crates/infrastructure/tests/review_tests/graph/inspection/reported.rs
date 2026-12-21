@@ -138,6 +138,13 @@ async fn reported_regression_reaches_review_on_the_candidate_only() {
     db.start_review(run, &reviewer).await.unwrap().unwrap();
     let reviewed = db.inspect_review(run, &reviewer).await.unwrap();
     assert!(reviewed.clear());
+    let mut unlinked = reviewed.report.clone().unwrap();
+    assert_eq!(unlinked.criteria[0].evidence, probe.command);
+    unlinked.criteria[0].evidence = CONTRACT_CHECK.into();
+    assert_eq!(
+        reviewed.job.assess(unlinked),
+        Err(feature::Error::InvalidInput)
+    );
     let c = reviewed.candidate();
     assert_eq!(c.vector[&repo].as_str(), candidate(&original));
     assert_eq!(c.changes[&repo].base, row.base);
