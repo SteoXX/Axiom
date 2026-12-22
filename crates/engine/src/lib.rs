@@ -39,3 +39,4 @@ pub mod routing;
 pub mod scheduler;
 pub mod settings;
 pub mod verification;
+pub mod checks;
