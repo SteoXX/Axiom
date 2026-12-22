@@ -89,6 +89,7 @@ print("suite verified")
     let repo = Repository {
         id: RepositoryId::new(),
         registration: Registration {
+            profile: None,
             base: "main".into(),
             target: Target::Local(path),
             checks: vec![format!("{} -B check.py", python())],

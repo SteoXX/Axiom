@@ -221,3 +221,142 @@ fn verification_localizes_recovery_and_candidate_states() {
         );
     }
 }
+
+impl Language {
+    pub(crate) fn profile_control_title(self, id: &axiom_engine::planning::TaskId) -> &'static str {
+        if id.to_string().starts_with("verify-integrated-") {
+            self.translated("Verify integrated profile", "Verifica il profilo integrato")
+        } else {
+            self.translated(
+                "Verify affected component",
+                "Verifica il componente interessato",
+            )
+        }
+    }
+
+    /// The persisted scanner keeps source paths and diagnostics in one string.
+    /// Translate the known description while retaining every path verbatim.
+    pub(crate) fn discovery_detail(self, value: &str) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+
+        let Some((origin, detail)) = value.rsplit_once(": ") else {
+            return Cow::Borrowed(value);
+        };
+        if self == Self::English {
+            return Cow::Borrowed(value);
+        }
+        let label = match detail {
+            "Cargo manifest" => "manifest Cargo",
+            "package manifest" => "manifest del pacchetto",
+            ".NET project" => "progetto .NET",
+            ".NET solution" => "soluzione .NET",
+            "lockfile" => "file di blocco delle dipendenze",
+            "test directory" => "directory dei test",
+            "desktop application" => "applicazione desktop",
+            "backend component" => "componente backend",
+            "frontend component" => "componente frontend",
+            "JavaScript workspace" => "area di lavoro JavaScript",
+            "GitHub Actions workflow" => "workflow GitHub Actions",
+            "nested repository" => "repository annidato",
+            "unreadable directory" => "directory non leggibile",
+            "entry limit" => "limite di elementi raggiunto",
+            "unreadable directory entry" => "elemento della directory non leggibile",
+            "unsupported path" => "percorso non supportato",
+            "path limit" => "limite di lunghezza del percorso raggiunto",
+            "depth limit" => "limite di profondità raggiunto",
+            "unavailable directory" => "directory non disponibile",
+            "symlink or special file" => "collegamento simbolico o file speciale",
+            "unavailable entry" => "elemento non disponibile",
+            "unreadable or oversized input" => "file non leggibile o troppo grande",
+            "unsupported encoding" => "codifica non supportata",
+            "unsupported command" => "comando non supportato",
+            "proposal limit" => "limite di proposte raggiunto",
+            "ambiguous command identity" => "identità del comando ambigua",
+            "unavailable verification input" => "file richiesto per la verifica non disponibile",
+            "no local checks identified" => "nessuna verifica locale individuata",
+            "invalid Cargo manifest" => "manifest Cargo non valido",
+            "invalid package manifest" => "manifest del pacchetto non valido",
+            "invalid Python manifest" => "manifest Python non valido",
+            "unresolved inherited dependency" => "dipendenza ereditata non risolta",
+            "unsupported workspace membership" => "appartenenza all’area di lavoro non supportata",
+            "unsupported workspace member pattern" => {
+                "schema dei membri dell’area di lavoro non supportato"
+            }
+            "unresolved local dependency" => "dipendenza locale non risolta",
+            "MSBuild dependencies may be dynamic" => {
+                "le dipendenze MSBuild potrebbero essere dinamiche"
+            }
+            "invalid MSBuild project" => "progetto MSBuild non valido",
+            "invalid XML solution" => "soluzione XML non valida",
+            "unresolved solution projects" => "progetti della soluzione non risolti",
+            "unresolved workspace dependency" => "dipendenza dell’area di lavoro non risolta",
+            "unsupported package script name" => "nome dello script del pacchetto non supportato",
+            "placeholder verification script" => "script di verifica segnaposto",
+            "dynamic or unsupported workflow steps" => {
+                "passaggi del workflow dinamici o non supportati"
+            }
+            _ => return Cow::Borrowed(value),
+        };
+        Cow::Owned(format!("{origin} · {label}"))
+    }
+
+    pub(crate) fn profile_prerequisite(self, value: &str) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+
+        if self == Self::English {
+            return Cow::Borrowed(value);
+        }
+        if value == "package dependencies" {
+            return Cow::Borrowed("dipendenze del pacchetto");
+        }
+        if let Some(tool) = value.strip_suffix(" (native executable required; shell shim found)") {
+            return Cow::Owned(format!(
+                "{tool} (serve un eseguibile nativo, rilevato uno script di avvio)"
+            ));
+        }
+        self.discovery_detail(value)
+    }
+
+    pub(crate) fn profile_check_name(self, check: &axiom_engine::checks::Definition) -> &str {
+        if check.name.is_empty() {
+            return &check.command;
+        }
+        if self == Self::English || check.origin == "operator" {
+            return &check.name;
+        }
+        let origin = check.origin.split(", ").next().unwrap_or_default();
+        let file = origin.rsplit('/').next().unwrap_or_default();
+        match (check.name.as_str(), file) {
+            ("Cargo format", "Cargo.toml") => "Formattazione con Cargo",
+            ("Cargo Clippy", "Cargo.toml") => "Lint con Clippy",
+            ("Cargo tests", "Cargo.toml") => "Test con Cargo",
+            ("Cargo build", "Cargo.toml") => "Compilazione con Cargo",
+            ("JavaScript or TypeScript syntax", _)
+                if [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"]
+                    .iter()
+                    .any(|ext| origin.ends_with(ext)) =>
+            {
+                "Sintassi JavaScript o TypeScript"
+            }
+            (name, _)
+                if [".sln", ".slnx", ".csproj", ".fsproj", ".vbproj"]
+                    .iter()
+                    .any(|ext| file.ends_with(ext)) =>
+            {
+                match name {
+                    ".NET build" => "Compilazione .NET",
+                    ".NET tests" => "Test .NET",
+                    ".NET format" => "Formattazione .NET",
+                    _ => name,
+                }
+            }
+            (name, _)
+                if origin.starts_with(".github/workflows/")
+                    && name == format!("{:?}", check.kind) =>
+            {
+                self.check_kind(check.kind)
+            }
+            (name, _) => name,
+        }
+    }
+}

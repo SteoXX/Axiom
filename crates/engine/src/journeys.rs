@@ -74,6 +74,7 @@ mod tests {
             repository: Repository {
                 id: RepositoryId::new(),
                 registration: Registration {
+                    profile: None,
                     target: Target::Local("project".into()),
                     base: "main".into(),
                     checks: vec!["check".into()],

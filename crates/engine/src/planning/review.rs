@@ -2,6 +2,7 @@
 //! policy. Nothing in this module issues a worker or verification command.
 mod increment;
 mod reported;
+mod verification;
 use super::*;
 use crate::{
     catalog,
@@ -86,6 +87,10 @@ pub struct Plan {
     // Older runs have no structured selection. Preserve their original prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair_criteria: Option<Vec<RepairCriterion>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    controls: BTreeSet<TaskId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    setup: BTreeMap<TaskId, Vec<Check>>,
     pub rationale: String,
     pub tasks: Vec<Task>,
     pub impacts: BTreeSet<Impact>,
@@ -224,6 +229,23 @@ impl Plan {
             self.criteria_for_repair(input, repository)
                 .map_err(|_| Error::Invalid(Invalid::Input))?;
         }
+        if !self.controls.is_empty() || !self.setup.is_empty() {
+            let covered: BTreeSet<_> = self
+                .tasks
+                .iter()
+                .flat_map(|t| {
+                    t.checks
+                        .iter()
+                        .filter(|c| !self.independent_control(&t.id, c))
+                        .map(|c| c.criterion.get())
+                })
+                .collect();
+            for index in 1..=input.criteria.len() as u16 {
+                if !covered.contains(&index) {
+                    return Err(Error::Invalid(Invalid::UncoveredCriterion(index)));
+                }
+            }
+        }
         Proposal::Plan {
             rationale: self.rationale.clone(),
             tasks: self.tasks.clone(),
@@ -273,6 +295,7 @@ impl Generation {
         rationale: String,
         tasks: Vec<Task>,
         mut impacts: BTreeSet<Impact>,
+        from_planner: bool,
     ) -> State {
         let Some(workspace) = &mut self.workspace else {
             return State::NonExecutable { rationale, tasks };
@@ -290,6 +313,8 @@ impl Generation {
             );
         }
         let mut plan = Plan {
+            controls: BTreeSet::new(),
+            setup: BTreeMap::new(),
             repair: None,
             assertions: BTreeMap::new(),
             repair_criteria: None,
@@ -301,6 +326,11 @@ impl Generation {
             disposition: Disposition::Awaiting,
             endorsements: BTreeMap::new(),
         };
+        // Fixed repairs and approved product increments have their own
+        // immutable graphs. Only augment a validated planning response.
+        if from_planner && let Err(error) = plan.include_profiles(workspace, &self.input) {
+            return State::Invalid(error);
+        }
         plan.assess_repositories();
         let outcome = Policy {
             settings: &workspace.settings,
@@ -350,6 +380,9 @@ impl Generation {
         }
         match edit {
             Edit::Replace(task) => {
+                if plan.supplemental(&task.id) || plan.has_setup(&task.id) {
+                    return Err(Error::Stale);
+                }
                 let current = plan
                     .tasks
                     .iter_mut()
@@ -373,7 +406,11 @@ impl Generation {
                 plan.endorsements.clear();
                 plan.disposition = Disposition::Declined;
             }
-            Edit::Ask(id, prompt) if plan.disposition != Disposition::Declined => {
+            Edit::Ask(id, prompt)
+                if plan.disposition != Disposition::Declined
+                    && !plan.supplemental(&id)
+                    && !plan.has_setup(&id) =>
+            {
                 let affected = plan
                     .tasks
                     .iter()

@@ -28,7 +28,15 @@ struct Work {
     recovery: bool,
     role: Option<Slot>,
     planning_model: Option<axiom_engine::planning::Model>,
-    tasks: Vec<(TaskId, String, TaskState)>,
+    tasks: Vec<MonitoredTask>,
+}
+
+#[derive(PartialEq, Clone)]
+struct MonitoredTask {
+    id: TaskId,
+    name: String,
+    state: TaskState,
+    generated: bool,
 }
 
 // Keep every open run, plus the most recent result for each project.
@@ -125,7 +133,12 @@ async fn read(provider: Provider) -> Result<Vec<Activity>, Error> {
                         let name = definition
                             .map(|t| t.title.clone())
                             .unwrap_or_else(|| task.id.to_string());
-                        work.tasks.push((task.id, name, task.state));
+                        work.tasks.push(MonitoredTask {
+                            generated: g.plan().is_some_and(|p| p.generated(&task.id)),
+                            id: task.id,
+                            name,
+                            state: task.state,
+                        });
                     }
                 }
             }
@@ -233,12 +246,13 @@ pub(super) fn Monitor(
                                                 if let Some(role)=work.role && !work.recovery { small {"T3 Code · {l.slot(role)}"
                                                     if let Some(model)=work.planning_model {" · {l.model(model)}"}
                                                 }}
-                                                for (task,name,state) in &work.tasks {
+                                                for task in &work.tasks {
                                                     {{
-                                                        let target=task.clone();
-                                                        rsx!{button {key:"{task}",class:"monitor-task",onclick:move |_|jump.call((id,Some(run),Some(target.clone()))),
+                                                        let target=task.id.clone();
+                                                        let name=if task.generated { l.profile_control_title(&task.id) } else { &task.name };
+                                                        rsx!{button {key:"{task.id}",class:"monitor-task",onclick:move |_|jump.call((id,Some(run),Some(target.clone()))),
                                                             span {"{name}"}
-                                                            small {{eligibility.label(l,*state)}}
+                                                            small {{eligibility.label(l,task.state)}}
                                                         }}
                                                     }}
                                                 }

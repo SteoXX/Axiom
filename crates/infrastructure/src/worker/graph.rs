@@ -180,6 +180,51 @@ pub(super) async fn check_replacement(
     Ok(())
 }
 
+/// Prioritize actual changes inside an approved supplemental suite. Selection
+/// closes over earlier prerequisites, so stable partition keeps every build
+/// ahead of its consumers. All deferred checks remain in the final suite.
+async fn prioritized(
+    db: &SqliteJournal,
+    launch: &Launch,
+    items: &[Contribution],
+    pins: &Pins,
+) -> Result<Vec<axiom_engine::planning::Check>, Error> {
+    use axiom_engine::checks::{Selection, Stage};
+    let plan = launch.generation.plan().ok_or(Error::Stale)?;
+    let mut commands = launch.task.checks.clone();
+    if plan.supplemental(&launch.task.id) {
+        let mut fast = std::collections::BTreeSet::new();
+        for (id, pin) in pins {
+            let Some(profile) = &pin.repository.registration.profile else {
+                continue;
+            };
+            let paths = items
+                .iter()
+                .filter(|c| c.repository == *id)
+                .flat_map(|c| c.candidate.files.iter().cloned())
+                .collect::<Vec<_>>();
+            let failures = db.prior_failures(launch.generation.input.run, *id).await?;
+            let input = Selection {
+                failures: &failures,
+                paths: &paths,
+                criteria: &launch.generation.input.criteria,
+                ..Default::default()
+            };
+            for (check, (yes, _)) in profile
+                .checks
+                .iter()
+                .zip(profile.select(Stage::Task, &input))
+            {
+                if yes {
+                    fast.insert((*id, &check.command));
+                }
+            }
+        }
+        commands.sort_by_key(|c| !fast.contains(&(c.repository, &c.command)));
+    }
+    Ok(commands)
+}
+
 async fn prepare(
     db: &SqliteJournal,
     launch: &Launch,
@@ -194,7 +239,7 @@ async fn prepare(
     let commands = if writer {
         vec![]
     } else {
-        launch.task.checks.clone()
+        prioritized(db, launch, &items, pins).await?
     };
     let port = launch
         .requirements

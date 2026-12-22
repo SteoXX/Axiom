@@ -124,6 +124,34 @@ def seed_inbox(directory):
         db.commit()
 
 
+def seed_checkout(root):
+    """Provide discoverable commands and a marker if a Cargo build runs."""
+    root.mkdir()
+    (root / "src").mkdir()
+    (root / "src" / "lib.rs").write_text("pub fn ready() {}\n", encoding="utf-8")
+    (root / "Cargo.toml").write_text(
+        '[package]\nname = "desktop-fixture"\nversion = "0.1.0"\nedition = "2024"\n',
+        encoding="utf-8",
+    )
+    (root / "Cargo.lock").write_text(
+        'version = 4\n\n[[package]]\nname = "desktop-fixture"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (root / "build.rs").write_text(
+        'fn main() { std::fs::write("unexpected-build", "executed").unwrap(); }\n',
+        encoding="utf-8",
+    )
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    for args in (
+        ["init", "--template=", "-b", "main"],
+        ["add", "."],
+        ["-c", "user.name=Desktop fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "-m", "Register fixture"],
+    ):
+        subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True, timeout=10)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -136,6 +164,8 @@ def main():
     )
     with tempfile.TemporaryDirectory() as workdir, tempfile.TemporaryFile() as logs:
         seed_inbox(workdir)
+        checkout = Path(workdir).resolve() / "verification-demo"
+        seed_checkout(checkout)
         env = os.environ.copy()
         if os.name == "nt" and env.get("GITHUB_ACTIONS") == "true":
             # Use software rendering for the hosted Windows VM's WebView2 only.
@@ -150,6 +180,7 @@ def main():
                     **env,
                     "AXIOM_DESKTOP_SMOKE": "1",
                     "AXIOM_DATA_DIR": str(Path(workdir).resolve()),
+                    "AXIOM_SMOKE_REPOSITORY": str(checkout),
                     # Never probe a runner's installed CLI or real T3 profile.
                     "AXIOM_T3_PATH": str(Path(workdir).resolve() / "missing-t3"),
                 },
@@ -171,6 +202,9 @@ def main():
         marker = f"AXIOM_SMOKE_RENDERED {args.platform} "
         if not any(line.startswith(marker) for line in output.splitlines()):
             raise SystemExit(f"Desktop produced no WebView layout result for {args.platform}")
+
+        if (checkout / "unexpected-build").exists():
+            raise SystemExit("Discovery or approval executed the repository build")
 
         exports = list(Path(workdir).glob("analytics-*.json"))
         if len(exports) != 1:

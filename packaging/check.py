@@ -182,17 +182,17 @@ def main():
         require(receipts < reopened, "Previous receipts lost or new shutdown absent")
         snapshots = list((profile / "backups").glob("v23-*/clarifications.sqlite3"))
         require(len(snapshots) == 1, "Missing or duplicate M11 snapshot")
-        for path, version in [(snapshots[0], 23), (profile / "clarifications.sqlite3", 28)]:
+        for path, version in [(snapshots[0], 23), (profile / "clarifications.sqlite3", 29)]:
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
                 require(connection.execute("PRAGMA quick_check").fetchone() == ("ok",), "Integrity error")
                 require(connection.execute("PRAGMA user_version").fetchone() == (version,), "Schema drift")
                 ids = set(connection.execute("SELECT request_id FROM engine_requests"))
                 require(receipts <= ids, "Missing M11 receipt in snapshot or migrated profile")
-                if version == 28:
+                if version == 29:
                     grants = connection.execute("SELECT count(*) FROM verification_grants").fetchone()
                     require(grants == (0,), "Migration granted repair recovery without consent")
         launch()
-        step("Passed upgrade to schema 28, no inherited recovery grants, profile reopen and installed WebView smoke")
+        step("Passed upgrade to schema 29, no inherited recovery grants, profile reopen and installed WebView smoke")
 
         db = profile / "clarifications.sqlite3"
         digest = sha256(db)

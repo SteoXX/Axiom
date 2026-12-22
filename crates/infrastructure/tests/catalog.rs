@@ -45,6 +45,7 @@ fn repo(root: &Path, name: &str) -> PathBuf {
 
 fn local(root: &Path) -> Registration {
     Registration {
+        profile: None,
         target: Target::Local(root.to_owned()),
         base: "main".into(),
         checks: vec!["cargo test --locked".into(), "cargo fmt --check".into()],
@@ -183,6 +184,7 @@ async fn linked_reference_is_opaque_and_never_opens_a_local_checkout() {
         .projects[0]
         .id;
     let linked = Registration {
+        profile: None,
         target: Target::T3(source.to_str().unwrap().into()),
         ..local(&source)
     };
@@ -535,4 +537,147 @@ async fn reject_special_files_in_place_of_git_marker_or_head() {
             Err(CheckoutIssue::Unavailable)
         );
     }
+}
+
+#[tokio::test]
+async fn verification_profile_survives_restart_but_changed_inputs_need_consent() {
+    use axiom_engine::checks::{Availability, CheckId, Definition, Kind};
+    use axiom_infrastructure::{check_profiles, discovery};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let source = repo(dir, "Profile è");
+    let script = source.join("sub dir/check.py");
+    fs::write(&script, "print('a')").unwrap();
+    let mut profile = discovery::scan(&source, &false.into()).unwrap();
+    let mut registration = local(&source);
+    let mut check = Definition {
+        id: CheckId("custom".into()),
+        name: "Custom".into(),
+        origin: "operator".into(),
+        command: "python3 -B check.py".into(),
+        cwd: "sub dir".into(),
+        paths: vec![],
+        prerequisites: vec![],
+        platforms: vec![],
+        kind: Kind::Custom,
+        dependencies: vec![],
+        timeout_secs: 5,
+        approved: false,
+        required: true,
+        availability: Availability::Suggested,
+    };
+    profile.checks = vec![check.clone()];
+    assert!(!profile.valid());
+    check.approved = true;
+    profile.checks = vec![check.clone()];
+    assert!(profile.valid());
+    check.id = CheckId("second".into());
+    check.command = "python3  -B check.py".into();
+    profile.checks.push(check);
+    assert!(!profile.valid());
+    profile.checks.pop();
+    registration.checks = profile.commands();
+    registration.profile = Some(profile);
+    let db = SqliteJournal::open(dir).await.unwrap();
+    let id = db
+        .change_catalog(0, Create("Profiles".into(), None))
+        .await
+        .unwrap()
+        .projects[0]
+        .id;
+    let saved = db
+        .change_catalog(1, Attach(id, registration))
+        .await
+        .unwrap();
+    let repository = &saved.projects[0].repositories[0];
+    let approved = repository.registration.profile.as_ref().unwrap();
+    assert_eq!(approved.revision, 2);
+    assert!(approved.inputs.contains_key("sub dir/check.py"));
+    db.close().await;
+    let db = SqliteJournal::open(dir).await.unwrap();
+    assert_eq!(db.catalog().await.unwrap(), saved);
+    check_profiles::current(&source, approved).await.unwrap();
+    fs::write(&script, "print('b')").unwrap();
+    assert!(check_profiles::current(&source, approved).await.is_err());
+    let update = || Update(id, repository.id, repository.registration.clone());
+    assert_eq!(db.change_catalog(2, update()).await, Err(Error::Stale));
+    fs::write(&script, "print('a')").unwrap();
+    let replacement = db.change_catalog(2, update()).await.unwrap();
+    assert_ne!(&replacement.projects[0].repositories[0], repository);
+    fs::write(source.join("package.json"), "{}").unwrap();
+    assert!(check_profiles::current(&source, approved).await.is_err());
+}
+
+#[tokio::test]
+async fn a_disappearing_dependency_directory_invalidates_saved_readiness() {
+    use axiom_engine::checks::Availability;
+    use axiom_infrastructure::{check_profiles, discovery};
+    let temp = tempfile::tempdir().unwrap();
+    let source = repo(temp.path(), "components");
+    fs::write(
+        source.join("package.json"),
+        r#"{"scripts":{"test":"vitest"},"dependencies":{"vitest":"1"}}"#,
+    )
+    .unwrap();
+    fs::create_dir(source.join("node_modules")).unwrap();
+    let mut profile = discovery::scan(&source, &false.into()).unwrap();
+    let check = profile
+        .checks
+        .iter_mut()
+        .find(|c| c.command == "npm run test")
+        .unwrap();
+    check.approved = true;
+    // Simulate prior availability even on a host without npm.
+    check.availability = Availability::Available;
+    fs::remove_dir(source.join("node_modules")).unwrap();
+    let mut alias = profile.clone();
+    alias.checks[0].command = "npm test".into();
+    assert_eq!(
+        check_profiles::current(&source, &alias).await,
+        Err(feature::Error::TestUnavailable)
+    );
+    assert_eq!(
+        check_profiles::current(&source, &profile).await,
+        Err(feature::Error::TestUnavailable)
+    );
+}
+
+#[tokio::test]
+async fn custom_package_commands_check_dependencies_even_without_discovered_scripts() {
+    use axiom_engine::checks::{Availability, CheckId, Definition, Kind};
+    use axiom_infrastructure::{check_profiles, discovery};
+    let temp = tempfile::tempdir().unwrap();
+    let source = repo(temp.path(), "custom");
+    fs::write(
+        source.join("package.json"),
+        r#"{"scripts":{"validate":"vitest"},"dependencies":{"vitest":"1"}}"#,
+    )
+    .unwrap();
+    fs::create_dir(source.join("node_modules")).unwrap();
+    let mut profile = discovery::scan(&source, &false.into()).unwrap();
+    assert!(profile.checks.is_empty());
+    profile.checks.push(Definition {
+        id: CheckId("custom".into()),
+        name: "validation".into(),
+        origin: "operator".into(),
+        command: "npm run validate".into(),
+        cwd: ".".into(),
+        paths: vec![],
+        prerequisites: vec![],
+        platforms: vec![],
+        kind: Kind::Custom,
+        dependencies: vec![],
+        timeout_secs: 5,
+        approved: true,
+        required: true,
+        availability: Availability::Suggested,
+    });
+    check_profiles::current(&source, &profile).await.unwrap();
+    fs::remove_dir(source.join("node_modules")).unwrap();
+    assert_eq!(
+        check_profiles::current(&source, &profile).await,
+        Err(feature::Error::TestUnavailable)
+    );
+    profile.checks[0].command = "npm --version".into();
+    check_profiles::current(&source, &profile).await.unwrap();
 }

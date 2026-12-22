@@ -468,6 +468,13 @@ impl SqliteJournal {
         stage_confirmed: bool,
     ) -> Result<Schedule, Error> {
         let schedule = Schedule::new(expected, requirements, stage_confirmed)?;
+        if expected.workspace.as_ref().is_some_and(|w| {
+            w.registrations
+                .iter()
+                .any(|r| r.registration.profile.is_some())
+        }) {
+            return Err(Error::Unapproved);
+        }
         self.enqueue_schedule(request, expected, schedule, None)
             .await
     }
@@ -485,7 +492,8 @@ impl SqliteJournal {
         let schedule = Schedule::new(expected, requirements, stage_confirmed)?;
         let workspace = expected.workspace.as_ref().ok_or(Error::Unapproved)?;
         let tasks = &expected.plan().ok_or(Error::Unapproved)?.tasks;
-        if !axiom_engine::execution::supported(expected)
+        if !expected.complete_profile()
+            || !axiom_engine::execution::supported(expected)
             || tasks.iter().any(|t| t.target != Target::Local)
         {
             return Err(Error::Invalid);
@@ -506,6 +514,34 @@ impl SqliteJournal {
                 .find(|r| r.id == id)
                 .ok_or(Error::Invalid)?;
             let pin = parallel::pin(repo).await.map_err(|_| Error::Worker)?;
+            if let Some(profile) = &repo.registration.profile {
+                let paths = tasks
+                    .iter()
+                    .flat_map(|t| &t.scopes)
+                    .filter(|s| s.repository == id)
+                    .flat_map(|s| s.write.iter().cloned())
+                    .collect::<Vec<_>>();
+                let criteria = tasks
+                    .iter()
+                    .filter(|t| !expected.plan().unwrap().supplemental(&t.id))
+                    .flat_map(|t| &t.checks)
+                    .filter(|c| c.repository == id)
+                    .map(|c| c.command.clone())
+                    .collect::<Vec<_>>();
+                let input = axiom_engine::checks::Selection {
+                    paths: &paths,
+                    criteria: &expected.input.criteria,
+                    criterion_commands: &criteria,
+                    ..Default::default()
+                };
+                crate::check_profiles::preflight(
+                    pin.path().map_err(|_| Error::Invalid)?,
+                    profile,
+                    &input,
+                )
+                .await
+                .map_err(|_| Error::Worker)?;
+            }
             pins.insert(id, pin);
         }
         self.enqueue_schedule(request, expected, schedule, Some(pins))

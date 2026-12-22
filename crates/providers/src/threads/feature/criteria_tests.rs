@@ -24,6 +24,7 @@ fn selected(
     let repository = Repository {
         id: RepositoryId::new(),
         registration: Registration {
+            profile: None,
             target: Target::Local(source.into()),
             base: "main".into(),
             checks: (1..=count)

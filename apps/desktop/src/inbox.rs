@@ -69,6 +69,7 @@ fn Queue(
     let mut products = crate::product::use_pending(project);
     let mut recovery = crate::recovery::use_items(project);
     let mut verification = crate::pipeline::verification::use_inbox(project);
+    let mut coverage = crate::pipeline::coverage::use_inbox(project);
     let mut items = use_resource(move || {
         crate::lifecycle::epoch();
         async move { journal().await?.inbox(project).await }
@@ -124,6 +125,7 @@ fn Queue(
         items.restart();
         recovery.restart();
         verification.restart();
+        coverage.restart();
     };
     let mut submit = move |(context, answer): (Context, Option<Answer>)| {
         // A late event from a previously selected editor must never apply
@@ -187,10 +189,13 @@ fn Queue(
     let recovery_rows = recovering.as_ref().and_then(|r| r.as_ref().ok());
     let verification_source = verification.read();
     let verification_rows = verification_source.as_ref().and_then(|r| r.as_ref().ok());
+    let coverage_source = coverage.read();
+    let coverage_rows = coverage_source.as_ref().and_then(|r| r.as_ref().ok());
     let entries = source.as_ref().and_then(|r| r.as_ref().ok());
     let count = crate::product::pending_count(products)
         + entries.map_or(0, Vec::len)
         + recovery_rows.map_or(0, Vec::len)
+        + coverage_rows.map_or(0, Vec::len)
         + verification_rows.map_or(0, |rows| {
             crate::pipeline::verification::pending_count(rows, project)
         })
@@ -246,6 +251,30 @@ fn Queue(
                 Some(Err(error)) => rsx! { p { role:"alert", class:"notice", "{language.review_error(*error)}" } },
                 None => rsx! {},
             }
+            match coverage_source.as_ref() {
+                Some(Ok(rows)) => rsx! {
+                    for row in rows {
+                        {{
+                            let target = row.clone();
+                            rsx! {
+                                section { key:"{row.run}", class:"inbox-detail",
+                                    div { class:"inbox-heading",
+                                        strong { {crate::pipeline::coverage::title(language)} }
+                                        code { "{labels.run} · {row.run}" }
+                                    }
+                                    p { {language.translated(
+                                        "This run stopped. Open Pipeline to inspect its checks and recorded evidence.",
+                                        "L’esecuzione si è fermata. Apri Pipeline per esaminare le verifiche e le evidenze registrate.",
+                                    )} }
+                                    button { class:"budget-run", disabled, onclick: move |_| open_run.call(target.clone()), "{labels.open_run}" }
+                                }
+                            }
+                        }}
+                    }
+                },
+                Some(Err(error)) => rsx! { p {role:"alert",class:"notice","{language.review_error(*error)}"} },
+                None => rsx! {},
+            }
             match disputed.as_ref() {
                 Some(Ok(rows)) => rsx! {
                     for review in rows {
@@ -274,7 +303,7 @@ fn Queue(
                                                     code { "{f.evidence}" }
                                                     code { "{f.repository} · SHA {f.sha}" }
                                                     code { "{review_labels.owner} · {f.owner} · {f.key}" }
-                                                    if let Some(criterion)=f.criterion {
+                                                    if !candidate.plan.supplemental(&f.owner) && let Some(criterion)=f.criterion {
                                                         p { "#{criterion}" if let Some(text)=candidate.input.criteria.get(usize::from(criterion.saturating_sub(1))) { " · {text}" } }
                                                     }
                                                     if f.unmet { strong {class:"notice","{review_labels.unmet}"} }
@@ -344,7 +373,7 @@ fn Queue(
                 None => rsx! { p { role: "status", "{labels.loading}" } },
                 Some(Err(error)) => rsx! { p { role: "alert", class: "notice", "{language.decision_error(*error)}" } },
                 Some(Ok(rows)) if rows.is_empty() => rsx! {
-                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) && recovery_rows.is_some() && verification_rows.is_some_and(Vec::is_empty) {
+                    if count == 0 && matches!(pending.as_ref(), Some(Ok(_))) && matches!(disputed.as_ref(), Some(Ok(_))) && recovery_rows.is_some() && verification_rows.is_some_and(Vec::is_empty) && coverage_rows.is_some_and(Vec::is_empty) {
                         p { role: "status", "{labels.empty}" }
                     }
                 },

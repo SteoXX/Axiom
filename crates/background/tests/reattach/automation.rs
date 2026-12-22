@@ -37,6 +37,7 @@ async fn prepare(path: &Path) -> NewPlan {
             Change::Attach(
                 id,
                 Registration {
+                    profile: None,
                     target: Location::Local(repo),
                     base: "main".into(),
                     checks: vec!["git grep -F hello -- greeting.txt".into()],

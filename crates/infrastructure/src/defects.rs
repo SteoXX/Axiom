@@ -88,6 +88,7 @@ async fn execute(
     resources: &Resources,
     pin: &Pin,
     command: &TestCommand,
+    key: &str,
 ) -> Result<Receipt, Error> {
     let dir = run.path.parent().ok_or(Error::Invalid)?;
     tokio::fs::create_dir(dir)
@@ -103,12 +104,23 @@ async fn execute(
                 feature::Error::Uncertain => Error::Uncertain,
                 _ => Error::Stale,
             })?;
-        let evidence = check_command(run, &pin.base, command, resources, None)
-            .await
-            .map_err(|err| match err {
-                feature::Error::TestUnavailable => Error::Unavailable,
-                _ => Error::Uncertain,
-            })?;
+        let evidence = check_command(
+            run,
+            &pin.base,
+            command,
+            resources,
+            None,
+            pin.repository
+                .registration
+                .profile
+                .as_ref()
+                .map(|p| (p, key)),
+        )
+        .await
+        .map_err(|err| match err {
+            feature::Error::TestUnavailable => Error::Unavailable,
+            _ => Error::Uncertain,
+        })?;
         Ok(Receipt {
             exit: evidence.exit,
             output: evidence.output,
@@ -178,7 +190,7 @@ impl SqliteJournal {
                 .await
                 .map_err(storage)?;
             tx.commit().await.map_err(storage)?;
-            let result = execute(&run, &resources, &pin, &command).await;
+            let result = execute(&run, &resources, &pin, &command, &probe.command).await;
             let receipt = result
                 .as_ref()
                 .ok()
@@ -508,6 +520,7 @@ mod tests {
             repository: Repository {
                 id: repo,
                 registration: Registration {
+                    profile: None,
                     target: Target::Local(dir.path().into()),
                     base: "main".into(),
                     checks: vec!["cart".into()],

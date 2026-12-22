@@ -204,6 +204,7 @@ async fn keep_feature_evidence_and_clarification_owner_after_reusing_a_path_and_
         .projects[0]
         .id;
     let registration = Registration {
+        profile: None,
         target: Target::Local(source),
         base: "main".into(),
         checks: vec!["test".into()],

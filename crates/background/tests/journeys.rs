@@ -96,6 +96,7 @@ async fn analyze_a_dirty_project_offline_and_reopen_its_evidence() {
     let missing = "./missing-journey".to_string();
     let slow = format!("{python} -B journey.py interrupt");
     let registration = Registration {
+        profile: None,
         target: Target::Local(path.clone()),
         base: "main".into(),
         checks: [checks.to_vec(), vec![missing.clone(), slow.clone()]].concat(),

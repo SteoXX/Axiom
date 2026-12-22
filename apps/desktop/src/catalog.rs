@@ -1,3 +1,5 @@
+mod verification;
+
 use crate::{
     canvas::WorkspaceView,
     history::{Page, ProjectPage},
@@ -39,6 +41,7 @@ struct Draft {
     location: String,
     base: String,
     checks: String,
+    verification: verification::Editor,
 }
 
 pub(crate) fn location(target: &Target) -> String {
@@ -72,6 +75,8 @@ impl Draft {
             draft.location = location(&reg.target);
             draft.base.clone_from(&reg.base);
             draft.checks = reg.checks.join("\n");
+            draft.verification =
+                verification::Editor::restore(reg.profile.clone(), &draft.location);
         }
         draft
     }
@@ -79,6 +84,7 @@ impl Draft {
     fn save(&self) -> Result<Change, Error> {
         if self.registering {
             let project = self.project.ok_or(Error::Stale)?;
+            let profile = self.verification.save(&self.location)?;
             let reg = Registration {
                 target: if self.linked {
                     Target::T3(self.location.clone())
@@ -86,7 +92,11 @@ impl Draft {
                     Target::Local(self.location.clone().into())
                 },
                 base: self.base.clone(),
-                checks: self.checks.lines().map(String::from).collect(),
+                checks: profile.as_ref().map_or_else(
+                    || self.checks.lines().map(String::from).collect(),
+                    |profile| profile.commands(),
+                ),
+                profile,
             };
             return Ok(match self.repository {
                 Some(id) => Change::Update(project, id, reg),
@@ -530,7 +540,8 @@ pub(crate) fn Projects(
                     }
                 }
                 if !archived {
-                    button { class: "primary", id: "catalog-save", disabled: busy || unchanged || (active && draft.repository.is_some()),
+                    button { class: "primary", id: "catalog-save", disabled: busy || unchanged || (active && draft.repository.is_some())
+                            || !draft.verification.can_save(&draft.location),
                         onclick: move |_| {
                             let next = state.peek().draft.save();
                             match next {
@@ -543,7 +554,7 @@ pub(crate) fn Projects(
                 }
                 if let Some(id) = draft.project {
                     if draft.registering {
-                        button { disabled: busy, onclick: move |_| state.write().select(Some(id)), {copy.back} }
+                        button { id: "catalog-back", disabled: busy, onclick: move |_| state.write().select(Some(id)), {copy.back} }
                     } else if archived {
                         button { id: "catalog-restore", disabled: busy, onclick: move |_| send(Change::Restore(id)),
                             {copy.restore} }
@@ -590,6 +601,7 @@ fn RepositoryFields(language: Language, mut state: Signal<State>, disabled: bool
                         let mut view = state.write();
                         view.draft.linked = event.checked();
                         view.draft.location.clear();
+                        view.draft.verification = verification::Editor::default();
                     }
                 }
                 {copy.t3_reference}
@@ -600,7 +612,12 @@ fn RepositoryFields(language: Language, mut state: Signal<State>, disabled: bool
             else { {copy.path} }
         }
         {rsx! { input { id: "catalog-location", key: "{draft.linked}", "data-linked": "{draft.linked}", disabled, initial_value: "{draft.location}",
-            oninput: move |event| state.write().draft.location = event.value()
+            oninput: move |event| {
+                let mut view = state.write();
+                view.draft.verification.invalidate_scan();
+                view.draft.location = event.value();
+            },
+            onblur: move |_| { if !disabled { verification::discover_on_blur(state); } }
         } }}
         small {
             if draft.linked { {copy.opaque_hint} }
@@ -610,11 +627,19 @@ fn RepositoryFields(language: Language, mut state: Signal<State>, disabled: bool
         input { id: "catalog-base", disabled, initial_value: "{draft.base}",
             oninput: move |event| state.write().draft.base = event.value()
         }
-        label { r#for: "catalog-checks", {copy.commands} }
-        textarea { id: "catalog-checks", rows: 3, disabled, initial_value: "{draft.checks}",
-            oninput: move |event| state.write().draft.checks = event.value()
+        if !draft.linked {
+            verification::VerificationEditor { language, state, disabled }
         }
-        small { {copy.commands_hint} }
+        if !draft.verification.has_profile() {
+            details { class: "verification-manual", open: draft.linked,
+                summary { {copy.commands} }
+                label { r#for: "catalog-checks", {copy.commands} }
+                textarea { id: "catalog-checks", disabled, initial_value: "{draft.checks}",
+                    oninput: move |event| state.write().draft.checks = event.value()
+                }
+                small { {copy.commands_hint} }
+            }
+        }
     }
 }
 

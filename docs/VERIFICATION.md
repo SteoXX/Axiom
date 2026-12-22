@@ -16,3 +16,17 @@ Each proposal records a stable identifier, name, origin, argument text, relative
 - Saving an approved profile must preserve the previous catalog and evidence. A changed script, configuration or approval must not silently authorize another effect. Old registrations keep their existing meaning.
 - Show preflight, task feedback and final selection separately. Explain selected, excluded, missing and stale evidence. Preserve mandatory checks, the approved plan, every fixed repair regression and separate review. An unmeasured UI behavior is a gap.
 - Exercise a duplicate declaration with successful Cargo checks. Require the relevant JavaScript failure to block delivery. Repeat the [repair fixtures](m12f1.md) offline and measure command counts without attributing simulated work to a provider. No new test generation or general AI optimization.
+
+## Approval and execution
+
+On adding a local checkout, leave the path field to start analysis. Review the recommended selection, including the displayed working directory, command, prerequisites and source. Expand details to edit a check, choose its kind, scope and timeout or add a custom command. Approve the selection and save. Use **Scan again** after a configuration change. A rescan or edit requires another explicit confirmation. Existing command-only registrations remain usable. Linked targets keep the existing T3 boundary.
+
+A saved profile admits 1–32 unique invocations, with timeouts of 1–300 seconds. The command parser supplies an executable and literal arguments. There is no implicit shell. A package manager or interpreter can itself execute arbitrary code. Windows shell-only shims are identified as missing native launchers. Recommendations are static signals. A dependency directory can be incomplete, and a detached copy may lack ignored dependencies.
+
+## Selection and evidence
+
+- Preflight compares the frozen inputs with the local checkout and inspects selected tool and directory availability before admitting work. It produces no test receipt.
+- Fast checks for one component may follow its writer. Use additions, deletions and both sides of renames to prioritize checks in supplemental suites. Include reverse dependencies, previous failures and known regressions. Unresolved dependencies, shared paths and unknown scope widen selection.
+- Final review requires the approved plan and every applicable approved check, including optional choices promoted into the plan. Required checks cannot be silently waived. Reuse an existing receipt only through the original exact-vector and input checks. Preserve independent review and the entire fixed repair verifier.
+
+Pipeline and Analytics show the profile revision, stage reasons and recorded evidence. Inbox links failed runs for inspection. Differentiate passed, failed, not run, not applicable, missing prerequisite, insufficient coverage, inconclusive and stale evidence. A UI gap is advisory unless a contract requires that check. No percentage is inferred. [ADR 033](adr/033-verification-profiles.md) describes the durable boundary.

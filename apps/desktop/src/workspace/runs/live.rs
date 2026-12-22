@@ -286,7 +286,9 @@ fn Execution(
                 },"{language.view(other)} →"}
                 {planning_thread(language,&generation)}
                 crate::agents::Recorded {key:"{run}",run,language,planning:Some(generation.model)}
-                for selected in [task] {Facts {key:"{run}-{selected.id}-{operation:?}",language,details,task:selected.clone(),view:controls.clone(),scheduled:schedule.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
+                for selected in [task] {Facts {key:"{run}-{selected.id}-{operation:?}",language,details,task:selected.clone(),
+                    controls:selected.checks.iter().map(|c|generation.plan().is_some_and(|p|p.independent_control(&selected.id,c))).collect::<Vec<_>>(),
+                    view:controls.clone(),scheduled:schedule.is_some(),linked:scope.is_some_and(|s|matches!(s.registration.target,Target::T3(_)))}}
             }
         }
         if changes && let Some(view)=controls.as_ref() && schedule.is_some(){
@@ -338,6 +340,7 @@ fn Changes(
 fn Facts(
     language: Language,
     details: Details,
+    controls: Vec<bool>,
     task: Task,
     view: Option<pipeline::Snapshot>,
     scheduled: bool,
@@ -391,7 +394,7 @@ fn Facts(
                 small {"{language.inbox().outputs}"}
                 for output in &task.outputs {p {"{output}"}}
                 small {"{language.workspace().checks}"}
-                for check in &task.checks {code {"#{check.criterion} · {check.command}"}}
+                for (check,control) in task.checks.iter().zip(&controls) {code {if !*control {"#{check.criterion} · "} "{check.command}"}}
                 small {"{language.history().evidence}"}
                 if status!=Some(TaskState::Succeeded) && (worker.is_some()||suite.is_some()){strong {class:"notice","{language.history().unverified}"}}
                 if let Some(e)=worker.and_then(|w|w.implementation.as_ref()?.evidence.as_ref()) {

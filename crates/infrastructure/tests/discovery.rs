@@ -111,7 +111,7 @@ fn scans_a_mixed_repository_and_preserves_distinct_working_directories() {
         .checks
         .iter()
         .filter(|check| {
-            check.command.starts_with("pnpm")
+            TestCommand::parse(&check.command).unwrap().program == "pnpm"
                 && TestCommand::parse(&check.command).unwrap().args == ["run", "test"]
         })
         .collect();

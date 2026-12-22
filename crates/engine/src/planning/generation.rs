@@ -407,7 +407,7 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
                         rationale,
                         tasks,
                         impacts,
-                    } => generation.assessed(rationale, tasks, impacts),
+                    } => generation.assessed(rationale, tasks, impacts, true),
                     Proposal::Plan { .. } if generation.workspace.is_some() => State::Malformed,
                     Proposal::Plan { rationale, tasks } => {
                         State::NonExecutable { rationale, tasks }

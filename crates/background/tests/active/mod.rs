@@ -205,6 +205,7 @@ exit 1
             Change::Attach(
                 owner,
                 Registration {
+                    profile: None,
                     target: Target::Local(repo),
                     base: "main".into(),
                     checks: vec!["sh verify.sh".into()],

@@ -1,4 +1,5 @@
 //! Canvas projects journal snapshots and submits versioned scheduling commands.
+pub(crate) mod coverage;
 mod publication;
 pub(crate) mod review;
 pub(crate) mod verification;
@@ -392,6 +393,9 @@ pub(crate) fn Controls(
     let online = crate::workspace::ready(discovery);
     let problem = driver.read().command_failures.get(&g.input.run).copied();
     rsx! {
+        if g.workspace.as_ref().is_some_and(|w| w.registrations.iter().any(|r| r.registration.profile.is_some())) {
+            coverage::Panel { key: "{g.input.run}", language, run:g.input.run }
+        }
         if snapshot.schedule.is_none() && let Some(error)=problem {
             p{role:"alert",class:"notice",{language.schedule_error(error)}}
         }

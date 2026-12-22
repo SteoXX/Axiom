@@ -72,7 +72,32 @@ impl Job {
             },
             "prior": self.packet.prior,
         });
-        let regressions = if let Some(criteria) = &c.plan.repair_criteria {
+        let controls = c
+            .plan
+            .tasks
+            .iter()
+            .flat_map(|t| {
+                t.checks
+                    .iter()
+                    .filter(|check| c.plan.independent_control(&t.id, check))
+                    .map(|check| (&t.id, check))
+            })
+            .collect::<Vec<_>>();
+        let regressions = if !controls.is_empty() {
+            data["independentControls"] = if c.plan.tasks.iter().any(|t| c.plan.has_setup(&t.id)) {
+                json!(controls)
+            } else {
+                json!(
+                    c.plan
+                        .tasks
+                        .iter()
+                        .filter(|t| c.plan.supplemental(&t.id))
+                        .map(|t| &t.id)
+                        .collect::<Vec<_>>()
+                )
+            };
+            "\nThe listed independentControls are additional gates. Never cite their numbered slots as evidence for an acceptance criterion."
+        } else if let Some(criteria) = &c.plan.repair_criteria {
             data["repairCriteria"] = json!(criteria);
             "\nFor each repair criterion cite its original regression in repairCriteria. Use the other registered checks as controls."
         } else {

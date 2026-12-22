@@ -6,6 +6,7 @@ mod failure;
 mod pinned;
 mod product;
 mod product_pause;
+mod profiles;
 mod publication;
 mod reported;
 use super::*;

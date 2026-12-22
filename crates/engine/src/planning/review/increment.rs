@@ -175,6 +175,7 @@ impl Generation {
             ),
             tasks,
             BTreeSet::new(),
+            false,
         );
         let plan = generation
             .workspace

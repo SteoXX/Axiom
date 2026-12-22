@@ -1,0 +1,74 @@
+.verification-profile,
+.verification-checks,
+.verification-check,
+.verification-fields {
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.verification-profile h3 { margin: 0; }
+.verification-profile p { margin: 0; }
+.verification-profile li,
+.verification-profile code,
+.verification-profile small { overflow-wrap: anywhere; }
+.verification-profile summary, .verification-manual summary {
+  cursor: pointer;
+  padding: 0.35rem 0;
+}
+.verification-profile .catalog-option { align-items: start; }
+.verification-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.verification-inventory {
+  background: #22262d;
+  border: 1px solid #393e47;
+  padding: 0.65rem;
+  border-radius: 0.5rem;
+}
+.verification-profile ul { padding-inline-start: 1.15rem; }
+.verification-check {
+  gap: 0.25rem;
+  border: 1px solid #393e47;
+  border-radius: 0.5rem;
+  padding: 0.65rem;
+}
+.verification-command {
+  background: #17191e;
+  border-radius: 0.3rem;
+  padding: 0.4rem 0.5rem;
+  white-space: pre-wrap;
+}
+.verification-fields label:not(.catalog-option),
+.verification-manual { display: grid; gap: 0.25rem; }
+.verification-fields input:not([type=checkbox]) { min-width: 0; width: 100%; }
+.verification-approve {
+  border-inline-start: 2px solid #9faeff;
+  padding-inline-start: 0.55rem;
+}
+.verification-profile input[type=checkbox] { flex: 0 0 auto; width: 1rem; height: 1rem; margin: .2rem .15rem 0 0; accent-color: #88b9ff; }
+.verification-check:has(> label input:checked) { border-color: #475e7c; background: #1d222a; }
+.verification-checks { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); align-items: start; }
+.verification-command { display:block; min-width:0; color:#d5e6ff; }
+.verification-approve { padding: .65rem; background: #222b38; border-radius: .25rem; }
+.verification-profile .verification-inventory strong { color: #a7d1ff; }
+.verification-profile details[open] > summary { color: #c4deff; }
+@media (min-width: 901px) {
+  .catalog:has(.verification-profile) > .catalog-center { display: none; }
+  .catalog:has(.verification-profile) > .catalog-editor {
+    grid-column: 2 / -1;
+    display: grid;
+    grid-template-columns: minmax(14rem, 32%) minmax(0, 1fr);
+    column-gap: 1.5rem;
+    align-content: start;
+    align-items: start;
+  }
+  .catalog-editor:has(.verification-profile) > * { grid-column: 1; min-width: 0; }
+  .catalog-editor:has(.verification-profile) > .verification-profile {
+    grid-column: 2;
+    grid-row: 1 / span 20;
+    border-inline-start: 1px solid #393e47;
+    padding-inline-start: 1.5rem;
+  }
+}

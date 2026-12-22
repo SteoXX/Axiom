@@ -136,6 +136,11 @@ async fn smoke_test_heading(_: Event<MountedData>) {
     }
     eprintln!("AXIOM_SMOKE_STAGE mounted");
     let mut smoke = document::eval(include_str!("smoke.js"));
+    if let Err(error) = smoke.send(env::var("AXIOM_SMOKE_REPOSITORY").ok()) {
+        eprintln!("Could not send the smoke test checkout: {error}");
+        dioxus_desktop::window().close();
+        return;
+    }
     // The WebView can release a finished evaluation before the next Rust
     // poll. Acknowledge the result on the same live channel as the stages.
     let outcome = loop {

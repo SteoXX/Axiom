@@ -677,6 +677,7 @@ mod tests {
         let local = |name: &str| Repository {
             id: RepositoryId::new(),
             registration: Registration {
+                profile: None,
                 target: Target::Local(name.into()),
                 base: "main".into(),
                 checks: vec!["test".into()],
