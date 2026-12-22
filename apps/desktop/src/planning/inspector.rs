@@ -37,6 +37,7 @@ pub(super) fn Inspector(
     let id = task.id.clone();
     let original = task.clone();
     let worker = crate::agents::task_choice(language, &g, &task);
+    let supplemental = plan.supplemental(&task.id);
     rsx! {
         div {class:"workspace-block plan-inspector","data-inspect":"{task.id}",
             div {
@@ -131,7 +132,7 @@ pub(super) fn Inspector(
                     }
                 }
             }
-            if editing(){
+            if editing() && !supplemental{
                 div {class:"plan-form",
                     label {"{l.title}" input {id:"edit-task-title",disabled,value:"{draft.read().title}",oninput:move|e|draft.write().title=e.value()}}
                     label {"{l.objective}" textarea {rows:3,disabled,initial_value:"{draft.read().objective}",oninput:move|e|draft.write().objective=e.value()}}
@@ -161,7 +162,7 @@ pub(super) fn Inspector(
                     else {strong {"{labels.dependencies}"} for dep in &task.dependencies {code {"{dep}"}}}
                     strong {"{labels.outputs}"}
                     for output in &task.outputs {p {"{output}"}}
-                    if plan.repair.is_none() && execution.as_ref().is_none_or(|s|s.schedule.is_none()) {
+                    if !supplemental && plan.repair.is_none() && execution.as_ref().is_none_or(|s|s.schedule.is_none()) {
                         button {class:"text-link",id:"edit-task",disabled,onclick:move |_|editing.set(true),"{l.change} →"}
                     }
                 }
@@ -179,14 +180,16 @@ pub(super) fn Inspector(
             div {
                 strong {"{labels.checks}"}
                 for check in &task.checks{
-                    p {"#{check.criterion} · " {g.input.criteria.get(usize::from(check.criterion.get()-1)).cloned().unwrap_or_default()}}
+                    if !supplemental {
+                        p {"#{check.criterion} · " {g.input.criteria.get(usize::from(check.criterion.get()-1)).cloned().unwrap_or_default()}}
+                    }
                     if let Some(repo)=w.registrations.iter().find(|r|r.id==check.repository){
                         small {"{repository_label(repo)}"}
                     }
                     code {"{check.command}"}
                 }
             }
-            if plan.repair.is_none() && !editing() && plan.disposition!=Disposition::Declined && execution.as_ref().is_none_or(|s|s.schedule.is_none()){
+            if !supplemental && plan.repair.is_none() && !editing() && plan.disposition!=Disposition::Declined && execution.as_ref().is_none_or(|s|s.schedule.is_none()){
                 details {
                     summary {"{l.ask}"}
                     label {"{language.messages().decision}" textarea {rows:2,id:"ask-task",disabled,oninput:move |e|question.set(e.value())}}

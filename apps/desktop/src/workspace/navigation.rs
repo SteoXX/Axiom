@@ -61,6 +61,7 @@ pub(super) fn Icon(view: WorkspaceView) -> Element {
 fn Pending(project: Option<ProjectId>) -> Element {
     let products = crate::product::use_pending(project);
     let recoveries = crate::recovery::use_items(project);
+    let coverage = crate::pipeline::coverage::use_inbox(project);
     let count = use_resource(move || {
         crate::lifecycle::epoch();
         async move {
@@ -87,6 +88,11 @@ fn Pending(project: Option<ProjectId>) -> Element {
             .as_ref()
             .and_then(|count| *count)
             .unwrap_or_default()
+        + coverage
+            .read()
+            .as_ref()
+            .and_then(|rows| rows.as_ref().ok())
+            .map_or(0, Vec::len)
         + recoveries
             .read()
             .as_ref()

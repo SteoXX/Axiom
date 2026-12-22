@@ -176,6 +176,7 @@ fn Detail(
                 summary {{l.translated("Usage for this run","Consumi dell’esecuzione")}}
                 Providers {language,rows:run.providers.clone(),single:true}
             }
+            crate::pipeline::coverage::Panel {language,run:id}
             crate::routing::Records {language,run:id}
             for work in [run.work] {
                 time::OperatorTime {key:"{id}-{work.revision}",project,run:id,work,language,archived,saved}

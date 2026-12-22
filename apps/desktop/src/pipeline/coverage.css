@@ -1,0 +1,40 @@
+.coverage-panel {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+  border: 1px solid #3c4656;
+  border-radius: 0.55rem;
+  padding: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.coverage-panel h3, .coverage-panel h4, .coverage-panel p { margin: 0; }
+.coverage-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+.coverage-repository, .coverage-receipts li {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.coverage-counts, .coverage-reasons {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  column-gap: 0.65rem;
+  row-gap: 0.3rem;
+  margin: 0.45rem 0;
+}
+.coverage-counts dt, .coverage-reasons dt { color: #adb3be; }
+.coverage-counts dd, .coverage-reasons dd { margin: 0; }
+.coverage-check {
+  border-top: 1px solid #3c4656;
+  padding: 0.4rem 0;
+}
+.coverage-check summary { cursor: pointer; }
+.coverage-check summary span { margin-inline-start: 0.6em; }
+.coverage-check > code, .coverage-check > small { display: block; margin: 0.3rem 0; }
+.coverage-receipts { display: grid; gap: 0.5rem; padding-inline-start: 1.25rem; }
+.coverage-receipts li { padding: 0.45rem; background: #22262d; border-radius: 0.3rem; }

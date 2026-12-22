@@ -179,7 +179,10 @@ pub(super) fn Panel(
                     }
                     for result in &r.candidate().checks {
                         div {class:"review-row",
-                            strong {"#{result.check.criterion} · {result.owner} · {l.exit} {result.exit} · {result.duration_ms} ms"}
+                            strong {
+                                if !r.candidate().plan.supplemental(&result.owner) { "#{result.check.criterion} · " }
+                                "{result.owner} · {l.exit} {result.exit} · {result.duration_ms} ms"
+                            }
                             code {"{result.check.repository} · {result.check.command}"}
                             for (repository,sha) in &result.vector { code {"{repository} · SHA {sha}"} }
                         }
@@ -194,7 +197,7 @@ pub(super) fn Panel(
                                 strong {class:"notice"," · {l.impact} · {f.impact}"}
                             }
                         }
-                        if let Some(criterion)=f.criterion {
+                        if !r.candidate().plan.supplemental(&f.owner) && let Some(criterion)=f.criterion {
                             strong { "#{criterion}" if f.unmet {" · {l.unmet}"} }
                         }
                         p {"{l.impact} · {f.impact}"}
