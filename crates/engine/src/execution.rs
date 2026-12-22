@@ -478,7 +478,7 @@ pub async fn start_pinned<J: Journal, G: Worktrees + CandidateOps, P: FeatureThr
         .pins
         .get(&scope.repository)
         .ok_or(Error::Destination)?;
-    let mut request = request(&launch.generation, task)?;
+    let mut request = request_at(&launch.generation, task, root)?;
     for read in task
         .scopes
         .iter()
