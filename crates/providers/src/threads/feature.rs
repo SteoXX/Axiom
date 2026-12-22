@@ -134,7 +134,10 @@ fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Bind
             m.run_id.as_ref() == Some(&turn)
                 && match &run.implementation {
                     Some(work) => m.text == prompt(run, &work.request.prompt()),
-                    None => m.text.starts_with(&prompt(run, "")),
+                    None => {
+                        m.text.starts_with(&prompt(run, ""))
+                            && run.prompt_bytes.is_none_or(|n| n == m.text.len() as u64)
+                    }
                 }
         })
         || sent.next().is_some()

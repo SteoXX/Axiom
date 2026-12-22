@@ -476,14 +476,15 @@ impl SqliteJournal {
         if recovering && !matches!(result, ReviewResult::Completed(_)) {
             return Err(Error::InvalidCandidate);
         }
+        let binding = binding.with_previous(review.binding.as_ref());
         if result == ReviewResult::Running
-            && review.binding.is_some()
+            && review.binding.as_ref() == Some(&binding)
             && review.observed_route == route
         {
             return Ok(review);
         }
         review.observed_route = route;
-        review.binding = Some(binding.with_previous(review.binding.as_ref()));
+        review.binding = Some(binding);
         match result {
             ReviewResult::Running => review.stage = Stage::Running,
             ReviewResult::Failed => review.stage = Stage::Failed,

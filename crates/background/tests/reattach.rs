@@ -57,6 +57,7 @@ fn server(path: &Path) -> Process {
     command
         .arg("--axiom-engine")
         .arg(path)
+        .env("AXIOM_SIMULATED_T3", "1")
         .env("AXIOM_T3_PATH", path.join("fixture"))
         .env("T3CODE_HOME", path);
     command

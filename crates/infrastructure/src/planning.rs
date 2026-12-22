@@ -260,6 +260,9 @@ impl SqliteJournal {
                         .zip(after.binding.as_ref())
                         .is_some_and(|(a, b)| a.same_turn(b))
                     && previous.revision == after.revision;
+                if native && after.state == State::NativePending {
+                    continue;
+                }
                 let disposition = match &after.state {
                     State::Clarified(answer) if answer.decision == decision => {
                         Disposition::Answered(answer.answer.clone())

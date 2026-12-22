@@ -361,8 +361,8 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
             return Err(decisions::Error::Invalid);
         }
         let observed = self.observe(generation).await;
-        // A still-pending observation does not append. Recheck its sequence
-        // even on failure, so an expired question takes precedence.
+        // A new measurement may have advanced the sequence. Check that the
+        // snapshot this inspection returned is still the latest question.
         if observed.is_err()
             || observed
                 .as_ref()
@@ -373,7 +373,13 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
                 .generation(run)
                 .await?
                 .ok_or(decisions::Error::Stale)?;
-            expected.current(&latest)?;
+            if let Ok(ref refreshed) = observed {
+                if refreshed != &latest {
+                    return Err(decisions::Error::Replaced);
+                }
+            } else {
+                expected.current(&latest)?;
+            }
         }
         observed.map_err(Into::into)
     }
@@ -436,7 +442,7 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
                 },
             },
         };
-        if generation.state != state {
+        if generation.state != state || generation.binding.as_ref() != Some(&binding) {
             generation.binding = Some(binding);
             generation.state = state;
             generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;

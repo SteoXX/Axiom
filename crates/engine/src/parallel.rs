@@ -110,7 +110,11 @@ pub fn sources(items: &[Contribution]) -> Result<Sources, Error> {
     for item in items {
         let value = Source {
             feature_run: FeatureRunId(item.run.id),
-            session: item.session.clone(),
+            // Optional usage can arrive later. It is not dependency evidence.
+            session: Binding {
+                measurement: None,
+                ..item.session.clone()
+            },
             candidate: item.candidate.sha.clone(),
         };
         if result

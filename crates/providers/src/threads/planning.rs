@@ -659,9 +659,13 @@ esac
         }
         let mut background = report.clone();
         background["thread"]["pendingBackgroundTasks"] = json!([{}]);
-        assert!(matches!(read(&background), Ok((_, Response::Running))));
+        let (pending, response) = read(&background).unwrap();
+        assert!(matches!(response, Response::Running));
+        assert_eq!(pending.measurement.unwrap().response_bytes, None);
         background["thread"]["status"] = json!("waiting");
-        assert!(matches!(read(&background), Ok((_, Response::Running))));
+        let (pending, response) = read(&background).unwrap();
+        assert!(matches!(response, Response::Running));
+        assert_eq!(pending.measurement.unwrap().response_bytes, None);
         background["thread"]["pendingRequestCount"] = json!(1);
         assert!(matches!(
             read(&background),

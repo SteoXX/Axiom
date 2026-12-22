@@ -303,6 +303,7 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
             delivery: None,
             cancelled: false,
         };
+        run.prompt_bytes = Some(run.prompt(brief).len() as u64);
         self.save(&mut run, Phase::Preparing).await?;
         match self.git.create(&run).await {
             Err(Error::Collision) => {
@@ -322,7 +323,6 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
         // this check and the provider's final qualification.
         self.threads.before_launch(&run).await?;
         self.git.verify(&run).await?;
-        run.prompt_bytes = Some(run.prompt(brief).len() as u64);
         self.save(&mut run, Phase::Launching).await?;
         let binding = match self.threads.launch(&run, brief).await {
             Ok(binding) => binding,

@@ -2,6 +2,9 @@
 use super::{Generation, Protocol};
 use crate::{clarification::Error, profiles::Slot};
 
+pub const MAX_PLAN_BYTES: usize = 16 * 1024;
+pub const MAX_STANDARD_BYTES: usize = 8192;
+
 impl Generation {
     pub fn prompt(&self) -> Result<String, Error> {
         prompt(self)
@@ -22,7 +25,7 @@ Use ordered increments with stable unique ASCII ids, dependencies by prior id. F
         "{}\n{guidance}{instructions}\nBrief and requirements: {data}",
         g.thread_title()
     );
-    if result.len() > 16 * 1024 {
+    if result.len() > MAX_PLAN_BYTES {
         return Err(Error::InvalidInput);
     }
     Ok(result)
@@ -69,8 +72,8 @@ Use 2 to 6 distinct choices. Recommend by 1-based position. Only for a visual de
         format!("{}\n{options}{instructions}\n{input}", g.thread_title())
     };
     let limit = match g.protocol {
-        Protocol::V1 | Protocol::V2 => 8192,
-        Protocol::V3 | Protocol::Product => 16 * 1024,
+        Protocol::V1 | Protocol::V2 => MAX_STANDARD_BYTES,
+        Protocol::V3 | Protocol::Product => MAX_PLAN_BYTES,
     };
     if prompt.len() > limit {
         return Err(Error::InvalidInput);

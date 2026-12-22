@@ -6,9 +6,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Measurement {
+    /// True only after matching the user message returned for this turn.
+    pub echoed: bool,
     pub prompt_bytes: Option<u64>,
     pub response_bytes: Option<u64>,
     pub duration_ms: Option<u64>,
+    /// Turn token counters. Cached input and reasoning are included subsets.
     pub input: Option<u64>,
     pub cached: Option<u64>,
     pub output: Option<u64>,
@@ -45,9 +48,20 @@ impl Measurement {
             *current = Some(next);
             return;
         };
+        // A locally prepared prompt has no provider provenance yet.
+        if !old.echoed
+            && *old
+                == (Self {
+                    prompt_bytes: old.prompt_bytes,
+                    ..Self::default()
+                })
+        {
+            old.simulated = next.simulated;
+        }
         if old.simulated != next.simulated {
             return;
         }
+        old.echoed |= next.echoed;
         old.prompt_bytes = old.prompt_bytes.or(next.prompt_bytes);
         old.response_bytes = old.response_bytes.or(next.response_bytes);
         old.observed = old.observed.or(next.observed);

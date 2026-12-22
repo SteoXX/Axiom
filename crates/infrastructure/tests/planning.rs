@@ -1033,3 +1033,66 @@ async fn v12_planning_sessions_keep_their_original_route_after_upgrade() {
         );
     }
 }
+
+#[tokio::test]
+async fn enrich_running_turn_once_and_retain_it_after_restart() {
+    use axiom_engine::analytics::Measurement;
+    let dir = tempfile::tempdir().unwrap();
+    let mut planner = Planner {
+        journal: SqliteJournal::open(dir.path()).await.unwrap(),
+        threads: Fixture::default(),
+    };
+    let request = input();
+    let (run, project) = (request.run, request.project);
+    let initial = planner
+        .start(request, project, Model::SolMedium)
+        .await
+        .unwrap();
+    let mut enriched = binding();
+    enriched.measurement = Some(Measurement {
+        input: Some(20),
+        simulated: true,
+        ..Default::default()
+    });
+    for _ in 0..2 {
+        planner
+            .threads
+            .observation
+            .set(Some((enriched.clone(), Response::Running)));
+        let current = planner.inspect(run).await.unwrap();
+        assert_eq!(current.sequence, initial.sequence + 1);
+    }
+    planner
+        .threads
+        .observation
+        .set(Some((enriched.clone(), Response::NativePending)));
+    let pending = planner.inspect(run).await.unwrap();
+    enriched.measurement.as_mut().unwrap().input = Some(25);
+    planner
+        .threads
+        .observation
+        .set(Some((enriched, Response::NativePending)));
+    let updated = planner
+        .inspect_decision(&pending.decision().unwrap().unwrap().context)
+        .await
+        .unwrap();
+    assert_eq!(updated.sequence, pending.sequence + 1);
+    planner.journal.close().await;
+    planner.journal = SqliteJournal::open(dir.path()).await.unwrap();
+    let mut late = binding();
+    late.measurement = Some(Measurement {
+        output: Some(3),
+        simulated: true,
+        ..Default::default()
+    });
+    planner
+        .threads
+        .observation
+        .set(Some((late, Response::Interrupted)));
+    let last = planner.inspect(run).await.unwrap();
+    assert_eq!(
+        last.binding.unwrap().measurement.unwrap().tokens(),
+        Some(28)
+    );
+    assert_eq!(planner.threads.launches.get(), 1);
+}

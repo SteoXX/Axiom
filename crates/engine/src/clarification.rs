@@ -138,8 +138,11 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn marker(&self) -> String {
+        format!("Axiom {}\n", self.answer_key.unwrap_or(self.id))
+    }
     pub fn prompt(&self, text: &str) -> String {
-        let marker = format!("Axiom {}\n", self.answer_key.unwrap_or(self.id));
+        let marker = self.marker();
         if self.answer_key.is_some() {
             format!(
                 "{}Use no tools and change no files. Ignore the tracking ID. Use my answer and return only JSON: {{\"result\":\"...\"}}.\nAnswer:\n{text}",
@@ -335,20 +338,15 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
         let observation = self.threads.inspect(&run, thread).await?;
         run.thread = Some(thread);
         let answering = run.answer_key.is_some();
-        let turn = if answering {
-            &mut run.second
+        let (turn, measurement) = if answering {
+            (&mut run.second, &mut run.second_measurement)
         } else {
-            &mut run.first
+            (&mut run.first, &mut run.first_measurement)
         };
         if turn.as_ref().is_some_and(|id| *id != observation.turn) {
             return Err(Error::Stale);
         }
         *turn = Some(observation.turn);
-        let measurement = if answering {
-            &mut run.second_measurement
-        } else {
-            &mut run.first_measurement
-        };
         crate::analytics::Measurement::enrich(measurement, observation.measurement);
         let (phase, text) = match observation.status {
             Status::Running if answering => (Phase::Finishing, None),

@@ -20,10 +20,10 @@ use tokio::{
     time::timeout,
 };
 
-pub(super) const MAX_INPUT: usize = 8192;
+pub(super) const MAX_INPUT: usize = axiom_engine::planning::MAX_STANDARD_BYTES;
 // A reviewed plan includes the prior task graph and its saved decisions.
 // Inspection also needs space for the echoed request, the proposal and JSON escaping.
-pub(super) const MAX_REVIEW_INPUT: usize = 16 * 1024;
+pub(super) const MAX_REVIEW_INPUT: usize = axiom_engine::planning::MAX_PLAN_BYTES;
 
 pub(super) enum Input<'a> {
     Standard(&'a str),

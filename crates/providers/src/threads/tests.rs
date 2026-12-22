@@ -97,7 +97,7 @@ fn lost_send_ack_requires_the_unique_marker_and_result_on_the_same_turn() {
     messages.push(json!({"role":"user","runId":"turn-2","text":"other client"}));
     messages.push(json!({"role":"assistant","runId":"turn-2","text":"{\"result\":\"ok\"}"}));
     assert!(matches!(observe(&run, &report), Err(Error::Uncertain)));
-    report["messages"][2]["text"] = json!(format!("{}fixture", marker(&run)));
+    report["messages"][2]["text"] = json!(format!("{}fixture", run.marker()));
     assert!(matches!(observe(&run,&report),Ok(Status::Reply(text)) if text=="ok"));
     run.second = Some(TurnId("unrelated".into()));
     assert!(matches!(observe(&run, &report), Err(Error::Uncertain)));

@@ -53,8 +53,8 @@ fn title(run: &Run) -> String {
     format!("Axiom {}", run.id)
 }
 
-fn marker(run: &Run) -> String {
-    format!("Axiom {}\n", run.answer_key.unwrap_or(run.id))
+fn simulated() -> bool {
+    cfg!(test) || std::env::var_os("AXIOM_SIMULATED_T3").is_some_and(|v| v == "1")
 }
 
 fn decode<T: serde::de::DeserializeOwned>(data: &str) -> Result<T, Error> {
@@ -320,8 +320,11 @@ impl Report {
                 .map(|m| m.text.len() as u64)
         };
         Measurement {
+            simulated: simulated(),
+            echoed: true,
             prompt_bytes: bytes("user"),
-            response_bytes: if self.thread.active_run_id.is_none()
+            response_bytes: if !self.pending()
+                && self.thread.active_run_id.is_none()
                 && matches!(
                     self.thread.status.as_str(),
                     "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back"
@@ -396,10 +399,17 @@ impl Report {
             .iter()
             .filter(|msg| msg.run_id.as_ref() == Some(&turn));
         let mut sent = current.clone().filter(|msg| msg.role == "user");
-        if !sent
-            .next()
-            .is_some_and(|msg| msg.text.starts_with(&marker(run)))
-            || sent.next().is_some()
+        let prepared = if answering {
+            run.second_measurement
+        } else {
+            run.first_measurement
+        };
+        if !sent.next().is_some_and(|msg| {
+            msg.text.starts_with(&run.marker())
+                && prepared
+                    .and_then(|m| m.prompt_bytes)
+                    .is_none_or(|n| n == msg.text.len() as u64)
+        }) || sent.next().is_some()
         {
             return Err(Error::Uncertain);
         }
