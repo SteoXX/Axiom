@@ -183,7 +183,8 @@ pub(super) async fn check_replacement(
 /// Prioritize actual changes inside an approved supplemental suite. Selection
 /// closes over earlier prerequisites, so stable partition keeps every build
 /// ahead of its consumers. All deferred checks remain in the final suite.
-fn prioritized(
+async fn prioritized(
+    db: &SqliteJournal,
     launch: &Launch,
     items: &[Contribution],
     pins: &Pins,
@@ -202,7 +203,9 @@ fn prioritized(
                 .filter(|c| c.repository == *id)
                 .flat_map(|c| c.candidate.files.iter().cloned())
                 .collect::<Vec<_>>();
+            let failures = db.prior_failures(launch.generation.input.run, *id).await?;
             let input = Selection {
+                failures: &failures,
                 paths: &paths,
                 criteria: &launch.generation.input.criteria,
                 ..Default::default()
@@ -236,7 +239,7 @@ async fn prepare(
     let commands = if writer {
         vec![]
     } else {
-        prioritized(launch, &items, pins)?
+        prioritized(db, launch, &items, pins).await?
     };
     let port = launch
         .requirements

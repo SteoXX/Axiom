@@ -92,3 +92,7 @@ For a reported failure line, initial reproduction requires two complete exit-1 r
 A valid journey failure, exact regression mismatch or recognizable build, lint or test failure can qualify for correction. A trusted check can signal a temporary failure with exit 75 or identify a code diagnostic with a nonzero exit and a line beginning with `AXIOM_BUILD_FAILURE ` followed by details. Treat environmental errors, ambiguous results and inconclusive assertions as stops. Never use a worker statement to override a check. The engine classifies locally without a provider turn.
 
 The existing **Repair cycles** and **Attempts per problem** settings apply, with defaults of three and two. A batch charges one cycle and one attempt to each failing problem. Earlier verified passes remain mandatory. Applicable lower ceilings, frozen worker and reviewer profiles, the remaining worker budget, concurrent leases and the original scope still apply. The effective consent expires on restart or applicable settings changes. A clean independent review still requires separate permission for delivery.
+
+## Local verification profiles
+
+Follow [automatic verification](VERIFICATION.md) and [ADR 033](adr/033-verification-profiles.md). A proposal or heuristic cannot authorize execution or supply evidence. Missing required checks and stale approvals block delivery. Preserve the final suite, independent review and the limits of fixed repair recovery. Surface gaps in functional UI coverage separately from measured failures.

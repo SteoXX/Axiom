@@ -56,6 +56,29 @@ fn status(e: &Evidence, accepted: bool, stale: bool) -> Coverage {
 }
 
 impl SqliteJournal {
+    /// Priority only. A receipt from an older attempt never clears a new check.
+    pub(crate) async fn prior_failures(
+        &self,
+        run: RunId,
+        repository: RepositoryId,
+    ) -> Result<Vec<String>, Error> {
+        sqlx::query_scalar(
+            "SELECT DISTINCT json_extract(c.value,'$.command')
+             FROM schedules s JOIN current_integrations i ON i.operation=s.operation
+             JOIN json_each(i.state,'$.suite.commands') c
+             JOIN json_each(i.state,'$.suite.evidence') e ON e.key=c.key
+             WHERE s.run_id=? AND json_extract(c.value,'$.repository')=?
+             AND (json_extract(e.value,'$.exit')<>0
+                  OR json_extract(i.state,'$.suite.verdicts['||e.key||']')=0)
+             ORDER BY 1",
+        )
+        .bind(run.to_string())
+        .bind(repository.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| Error::Storage)
+    }
+
     pub async fn coverage(&self, run: RunId) -> Result<Vec<Report>, Error> {
         let Some(g) = self.generation(run).await.map_err(|_| Error::Storage)? else {
             return Ok(vec![]);
@@ -198,13 +221,7 @@ impl SqliteJournal {
                 .collect::<Vec<_>>();
             let actual = files.get(&id).unwrap_or(&planned);
             let regressions = plan.assertions.keys().cloned().collect::<Vec<_>>();
-            let failures = results
-                .iter()
-                .filter(|((r, _), rows)| {
-                    *r == id && rows.iter().any(|r| r.status == Coverage::Failed)
-                })
-                .map(|((_, cmd), _)| cmd.clone())
-                .collect::<Vec<_>>();
+            let failures = self.prior_failures(run, id).await?;
             let criterion_commands = plan
                 .tasks
                 .iter()

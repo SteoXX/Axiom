@@ -227,3 +227,115 @@ impl Profile {
         rows
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mixed() -> Profile {
+        let mut p = Profile {
+            components: BTreeMap::from([
+                ("core".into(), vec![]),
+                ("web".into(), vec!["core".into()]),
+                ("api".into(), vec!["core".into()]),
+                ("docs".into(), vec![]),
+            ]),
+            ..Default::default()
+        };
+        for root in p.components.keys() {
+            p.checks.push(Definition {
+                id: CheckId(root.clone()),
+                name: root.clone(),
+                origin: "operator".into(),
+                command: format!("verify {root}"),
+                cwd: root.clone(),
+                paths: vec![root.clone()],
+                prerequisites: vec![],
+                platforms: vec![],
+                kind: Kind::Unit,
+                dependencies: vec![],
+                timeout_secs: 60,
+                approved: true,
+                required: true,
+                availability: Availability::Available,
+            });
+        }
+        p
+    }
+
+    #[test]
+    fn deleted_and_renamed_paths_include_dependents_without_shrinking_the_final_suite() {
+        let mut p = mixed();
+        let select = |p: &Profile, paths: &[&str], stage| {
+            let paths = paths.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            p.select(
+                stage,
+                &Selection {
+                    paths: &paths,
+                    ..Default::default()
+                },
+            )
+            .iter()
+            .zip(&p.checks)
+            .filter(|((yes, _), _)| *yes)
+            .map(|(_, c)| c.name.clone())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(select(&p, &["api/gone"], Stage::Task), ["api"]);
+        assert_eq!(
+            select(&p, &["api/old", "web/new"], Stage::Task),
+            ["api", "web"]
+        );
+        assert_eq!(
+            select(&p, &["core/file"], Stage::Task),
+            ["api", "core", "web"]
+        );
+        assert_eq!(select(&p, &["api/file"], Stage::Final).len(), 4);
+        for path in [
+            "unknown",
+            "api/Cargo.toml",
+            "api/pnpm-lock.yaml",
+            "shared/config",
+            ".github/workflows/test.yml",
+        ] {
+            assert_eq!(select(&p, &[path], Stage::Task).len(), 4);
+        }
+        p.components.get_mut("web").unwrap().push("unknown".into());
+        assert_eq!(select(&p, &["api/file"], Stage::Task).len(), 4);
+    }
+
+    #[test]
+    fn previous_failures_and_criteria_have_priority_but_grant_no_execution_rights() {
+        let mut p = mixed();
+        p.checks[0].kind = Kind::Compilation;
+        p.checks[3].kind = Kind::Ui;
+        p.checks[3].dependencies.push(CheckId("api".into()));
+        let input = Selection {
+            paths: &["docs/readme".into()],
+            criteria: &["keyboard layout".into()],
+            criterion_commands: &["verify docs".into()],
+            failures: &["verify web".into()],
+            regressions: &["verify core".into()],
+        };
+        assert!(input.ui());
+        assert_eq!(
+            p.select(Stage::Task, &input),
+            [
+                (true, Reason::Prerequisite),
+                (true, Reason::Regression),
+                (true, Reason::Criterion),
+                (true, Reason::Regression)
+            ]
+        );
+        p.checks[3].approved = false;
+        assert!(!p.valid());
+        p.checks[3].required = false;
+        p.checks[1].platforms.push("other".into());
+        let rows = p.select(Stage::Final, &input);
+        assert_eq!(rows[1], (false, Reason::Platform));
+        assert_eq!(rows[3], (false, Reason::NotApproved));
+        assert!(p.valid());
+        p.incomplete = true;
+        assert!(!p.valid());
+    }
+}

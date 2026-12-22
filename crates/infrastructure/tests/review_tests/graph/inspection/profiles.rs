@@ -160,6 +160,7 @@ async fn embedded_module_syntax_blocks_a_cargo_green_candidate() {
         .unwrap();
     assert!(node.feedback.0 && node.integrated.0);
     assert_eq!(node.status, Coverage::Failed);
+    assert_eq!(node.feedback.1, axiom_engine::checks::Reason::Regression);
     assert_eq!(node.results[0].sha.as_str(), candidate(&writer));
     assert!(node.results[0].criteria.is_empty());
     assert_eq!(
@@ -173,5 +174,119 @@ async fn embedded_module_syntax_blocks_a_cargo_green_candidate() {
     assert_eq!((stats.checks_passed, stats.checks_failed), (2, 1));
     eprintln!(
         "WebView discovery {elapsed:?}, proposed {proposals}, targeted {targeted}, full 3, executed 3, passed 2, failed 1"
+    );
+}
+
+#[tokio::test]
+async fn approved_checks_are_reviewed_on_the_same_sha_and_cannot_survive_reapproval() {
+    use axiom_engine::checks::{Availability, CheckId, Definition, Profile};
+    let dir = tempfile::tempdir().unwrap();
+    let (planner, project, request) = setup(dir.path()).await;
+    let db = &planner.journal;
+    let repo = &project.repositories[0];
+    let mut reg = repo.registration.clone();
+    let Target::Local(source) = &reg.target else {
+        unreachable!()
+    };
+    git(source, &["commit", "--allow-empty", "-m", "base"]);
+    let mut profile = Profile::default();
+    for (name, command, kind) in [
+        ("contract", CONTRACT_CHECK, CheckKind::Functional),
+        ("slow", "git ls-files", CheckKind::Compilation),
+        ("fast", "git status --short", CheckKind::Lint),
+    ] {
+        profile.checks.push(Definition {
+            id: CheckId(name.into()),
+            name: name.into(),
+            origin: "operator".into(),
+            command: command.into(),
+            cwd: ".".into(),
+            paths: vec!["contract".into()],
+            prerequisites: vec![],
+            platforms: vec![],
+            kind,
+            dependencies: vec![],
+            timeout_secs: 5,
+            approved: true,
+            required: true,
+            availability: Availability::Suggested,
+        });
+    }
+    reg.checks = profile.commands();
+    reg.profile = Some(profile);
+    let project = db
+        .change_catalog(2, Change::Update(project.id, repo.id, reg.clone()))
+        .await
+        .unwrap()
+        .projects
+        .remove(0);
+    let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+    let g = planner
+        .request(&project, request, Model::SolHigh, settings)
+        .await
+        .unwrap();
+    let mut owner = task(&g, "contract", &[]);
+    owner.checks[0].command = CONTRACT_CHECK.into();
+    let approved = propose(&planner, &g, vec![owner], &[]).await;
+    let run = approved.input.run;
+    let mut missing = approved.clone();
+    missing.workspace.as_mut().unwrap().registrations[0]
+        .registration
+        .profile
+        .as_mut()
+        .unwrap()
+        .checks[1]
+        .availability = Availability::Missing(vec!["tool".into()]);
+    assert!(!missing.complete_profile());
+    assert!(
+        db.coverage(run).await.unwrap()[0]
+            .rows
+            .iter()
+            .all(|r| r.status == Coverage::NotRun)
+    );
+    db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
+        .await
+        .unwrap();
+    let original = writer(dir.path(), db, VERSION, true).await;
+    let control = db.reserve(&provider()).await.unwrap().unwrap();
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    assert_eq!(
+        drive(db, &control, &Threads::new(None, None), Step::Start(&root)).await,
+        Ok(Observation::Succeeded)
+    );
+    let suite = db
+        .integration(control.lease.operation)
+        .await
+        .unwrap()
+        .unwrap()
+        .suite
+        .unwrap();
+    assert_eq!(suite.commands[0].command, "git status --short");
+    assert_eq!(suite.evidence.len(), 2);
+    let reports = db.coverage(run).await.unwrap();
+    let rows = &reports[0].rows;
+    assert_eq!(rows[0].results[0].criteria, [1]);
+    assert!(rows.iter().all(|r| r.status == Coverage::Passed
+        && r.results.len() == 1
+        && r.results[0].sha.as_str() == candidate(&original)));
+    assert_eq!(
+        rows[2].results[0].duration_ms,
+        suite.evidence[0].duration_ms
+    );
+    let clean = Reviewer::reporting("clean");
+    db.start_review(run, &clean).await.unwrap().unwrap();
+    assert!(db.inspect_review(run, &clean).await.unwrap().clear());
+    assert!(db.delivery_candidates(run).await.is_ok());
+    db.change_catalog(3, Change::Update(project.id, repo.id, reg))
+        .await
+        .unwrap();
+    assert!(db.delivery_candidates(run).await.is_err());
+    assert!(
+        db.coverage(run).await.unwrap()[0]
+            .rows
+            .iter()
+            .all(|r| r.status == Coverage::Stale)
     );
 }
