@@ -89,6 +89,8 @@ pub struct Plan {
     pub repair_criteria: Option<Vec<RepairCriterion>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     controls: BTreeSet<TaskId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    setup: BTreeMap<TaskId, Vec<Check>>,
     pub rationale: String,
     pub tasks: Vec<Task>,
     pub impacts: BTreeSet<Impact>,
@@ -227,12 +229,16 @@ impl Plan {
             self.criteria_for_repair(input, repository)
                 .map_err(|_| Error::Invalid(Invalid::Input))?;
         }
-        if !self.controls.is_empty() {
+        if !self.controls.is_empty() || !self.setup.is_empty() {
             let covered: BTreeSet<_> = self
                 .tasks
                 .iter()
-                .filter(|t| !self.supplemental(&t.id))
-                .flat_map(|t| t.checks.iter().map(|c| c.criterion.get()))
+                .flat_map(|t| {
+                    t.checks
+                        .iter()
+                        .filter(|c| !self.independent_control(&t.id, c))
+                        .map(|c| c.criterion.get())
+                })
                 .collect();
             for index in 1..=input.criteria.len() as u16 {
                 if !covered.contains(&index) {
@@ -308,6 +314,7 @@ impl Generation {
         }
         let mut plan = Plan {
             controls: BTreeSet::new(),
+            setup: BTreeMap::new(),
             repair: None,
             assertions: BTreeMap::new(),
             repair_criteria: None,
@@ -373,7 +380,7 @@ impl Generation {
         }
         match edit {
             Edit::Replace(task) => {
-                if plan.supplemental(&task.id) {
+                if plan.supplemental(&task.id) || plan.has_setup(&task.id) {
                     return Err(Error::Stale);
                 }
                 let current = plan
@@ -400,7 +407,9 @@ impl Generation {
                 plan.disposition = Disposition::Declined;
             }
             Edit::Ask(id, prompt)
-                if plan.disposition != Disposition::Declined && !plan.supplemental(&id) =>
+                if plan.disposition != Disposition::Declined
+                    && !plan.supplemental(&id)
+                    && !plan.has_setup(&id) =>
             {
                 let affected = plan
                     .tasks

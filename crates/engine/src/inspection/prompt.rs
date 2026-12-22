@@ -76,8 +76,12 @@ impl Job {
             .plan
             .tasks
             .iter()
-            .filter(|t| c.plan.supplemental(&t.id))
-            .map(|t| &t.id)
+            .flat_map(|t| {
+                t.checks
+                    .iter()
+                    .filter(|check| c.plan.independent_control(&t.id, check))
+                    .map(|check| (&t.id, check))
+            })
             .collect::<Vec<_>>();
         let regressions = if !controls.is_empty() {
             data["independentControls"] = json!(controls);

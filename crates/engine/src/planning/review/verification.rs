@@ -8,11 +8,107 @@ impl Plan {
         self.controls.contains(id)
     }
 
+    /// A prerequisite can gate a suite without demonstrating its criterion.
+    pub fn independent_control(&self, owner: &TaskId, check: &Check) -> bool {
+        self.supplemental(owner)
+            || self
+                .setup
+                .get(owner)
+                .is_some_and(|checks| checks.contains(check))
+    }
+
+    pub fn has_setup(&self, task: &TaskId) -> bool {
+        self.setup.contains_key(task)
+    }
+
+    fn expand_prerequisites(&mut self, workspace: &Workspace) -> Result<(), Invalid> {
+        let count = self.tasks.len();
+        for index in 0..count {
+            let task = &self.tasks[index];
+            if !task.checks.iter().any(|c| {
+                workspace
+                    .registrations
+                    .iter()
+                    .find(|r| r.id == c.repository)
+                    .and_then(|r| r.registration.profile.as_ref())
+                    .and_then(|p| p.lookup(&c.command))
+                    .is_some_and(|d| !d.dependencies.is_empty())
+            }) {
+                continue;
+            }
+            let mut expanded = vec![];
+            let mut setup = vec![];
+            for check in &task.checks {
+                let profile = workspace
+                    .registrations
+                    .iter()
+                    .find(|r| r.id == check.repository)
+                    .and_then(|r| r.registration.profile.as_ref());
+                if let Some(profile) = profile {
+                    for command in profile.prerequisites(&check.command) {
+                        let same =
+                            |c: &Check| c.repository == check.repository && c.command == command;
+                        if expanded.iter().any(same) {
+                            continue;
+                        }
+                        if let Some(original) = task.checks.iter().find(|c| same(c)) {
+                            expanded.push(original.clone());
+                        } else {
+                            let extra = Check {
+                                command: command.into(),
+                                ..check.clone()
+                            };
+                            setup.push(extra.clone());
+                            expanded.push(extra);
+                        }
+                    }
+                }
+                if !expanded.contains(check) {
+                    expanded.push(check.clone());
+                }
+            }
+            if setup.is_empty() && expanded == task.checks {
+                continue;
+            }
+            let mut owner = task.id.clone();
+            if crate::execution::writer(task).is_some() {
+                // A writer can run only one check. Give it the first build
+                // and move its actual acceptance checks to a read-only task
+                // with a fresh build in that suite's private output tree.
+                let first = expanded
+                    .first()
+                    .ok_or_else(|| Invalid::Check(owner.clone()))?
+                    .clone();
+                let mut read = task.scopes.clone();
+                for scope in &mut read {
+                    scope.write.clear();
+                }
+                let consumer = self.add_control(vec![owner.clone()], read, expanded, false)?;
+                self.controls.remove(&consumer);
+                self.tasks[index].checks = vec![first.clone()];
+                self.setup.insert(owner.clone(), vec![first]);
+                for dependent in &mut self.tasks[..count] {
+                    if dependent.dependencies.contains(&owner) {
+                        dependent.dependencies.push(consumer.clone());
+                    }
+                }
+                owner = consumer;
+            } else {
+                self.tasks[index].checks = expanded;
+            }
+            if !setup.is_empty() {
+                self.setup.insert(owner, setup);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn include_profiles(
         &mut self,
         workspace: &Workspace,
         input: &Input,
     ) -> Result<(), Invalid> {
+        self.expand_prerequisites(workspace)?;
         let original = self.tasks.len();
         let mut final_checks = Vec::new();
         let mut scopes = Vec::new();
@@ -48,8 +144,9 @@ impl Plan {
             let dependent: BTreeSet<_> = profile
                 .checks
                 .iter()
-                .filter(|c| c.approved && c.compatible())
-                .flat_map(|c| c.dependencies.iter())
+                .filter(|c| c.approved && c.compatible() && !existing.contains(&c.command))
+                .flat_map(|c| profile.prerequisites(&c.command))
+                .filter_map(|command| profile.lookup(command).map(|c| &c.id))
                 .collect();
             let paths: Vec<_> = writers
                 .iter()
@@ -140,7 +237,7 @@ impl Plan {
         if !final_checks.is_empty() {
             self.add_control(dependencies, scopes, final_checks, true)?;
         }
-        if !self.controls.is_empty() {
+        if !self.controls.is_empty() || !self.setup.is_empty() {
             Proposal::Plan {
                 rationale: self.rationale.clone(),
                 tasks: self.tasks.clone(),

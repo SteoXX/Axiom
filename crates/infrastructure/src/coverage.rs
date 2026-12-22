@@ -143,7 +143,8 @@ impl SqliteJournal {
                     task.checks
                         .iter()
                         .filter(|c| {
-                            c.repository == repo
+                            !plan.independent_control(owner, c)
+                                && c.repository == repo
                                 && c.command == command
                                 && plan
                                     .repair_criteria
@@ -227,8 +228,11 @@ impl SqliteJournal {
             let criterion_commands = plan
                 .tasks
                 .iter()
-                .filter(|t| !plan.supplemental(&t.id))
-                .flat_map(|t| &t.checks)
+                .flat_map(|t| {
+                    t.checks
+                        .iter()
+                        .filter(|c| !plan.independent_control(&t.id, c))
+                })
                 .filter(|c| {
                     c.repository == id
                         && plan

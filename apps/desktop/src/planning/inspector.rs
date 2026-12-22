@@ -37,7 +37,7 @@ pub(super) fn Inspector(
     let id = task.id.clone();
     let original = task.clone();
     let worker = crate::agents::task_choice(language, &g, &task);
-    let supplemental = plan.supplemental(&task.id);
+    let supplemental = plan.supplemental(&task.id) || plan.has_setup(&task.id);
     rsx! {
         div {class:"workspace-block plan-inspector","data-inspect":"{task.id}",
             div {
@@ -180,7 +180,7 @@ pub(super) fn Inspector(
             div {
                 strong {"{labels.checks}"}
                 for check in &task.checks{
-                    if !supplemental {
+                    if !plan.independent_control(&task.id,check) {
                         p {"#{check.criterion} · " {g.input.criteria.get(usize::from(check.criterion.get()-1)).cloned().unwrap_or_default()}}
                     }
                     if let Some(repo)=w.registrations.iter().find(|r|r.id==check.repository){

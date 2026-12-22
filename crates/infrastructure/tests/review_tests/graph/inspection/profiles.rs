@@ -294,3 +294,107 @@ async fn approved_checks_are_reviewed_on_the_same_sha_and_cannot_survive_reappro
             .all(|r| r.status == Coverage::Stale)
     );
 }
+
+#[tokio::test]
+async fn criterion_prerequisites_run_in_the_consuming_copy_for_writers_and_verifiers() {
+    use axiom_engine::checks::{Availability, CheckId, Definition, Profile};
+    for writer_owns_check in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (planner, project, request) = setup(dir.path()).await;
+        let db = &planner.journal;
+        let repository = &project.repositories[0];
+        let mut reg = repository.registration.clone();
+        let Target::Local(source) = &reg.target else {
+            unreachable!()
+        };
+        git(source, &["commit", "--allow-empty", "-m", "base"]);
+        let mut profile = Profile::default();
+        for (name, cmd, deps) in [
+            ("build", "git ls-files", vec![]),
+            ("smoke", CONTRACT_CHECK, vec![CheckId("build".into())]),
+        ] {
+            profile.checks.push(Definition {
+                id: CheckId(name.into()),
+                name: name.into(),
+                origin: "operator".into(),
+                command: cmd.into(),
+                cwd: ".".into(),
+                paths: vec![],
+                prerequisites: vec![],
+                platforms: vec![],
+                kind: CheckKind::Custom,
+                dependencies: deps,
+                timeout_secs: 5,
+                approved: true,
+                required: true,
+                availability: Availability::Suggested,
+            });
+        }
+        reg.checks = profile.commands();
+        reg.profile = Some(profile);
+        let project = db
+            .change_catalog(2, Change::Update(project.id, repository.id, reg))
+            .await
+            .unwrap()
+            .projects
+            .remove(0);
+        let settings = db.settings(project.id).await.unwrap().effective().unwrap();
+        let g = planner
+            .request(&project, request, Model::SolHigh, settings)
+            .await
+            .unwrap();
+        let mut owner = task(&g, "contract", &[]);
+        owner.checks[0].command = CONTRACT_CHECK.into();
+        let tasks = if writer_owns_check {
+            vec![owner]
+        } else {
+            let mut verify = owner.clone();
+            verify.id = "validation".to_owned().try_into().unwrap();
+            verify.dependencies = vec![owner.id.clone()];
+            verify.role = Role::Verifier;
+            verify.scopes[0].write.clear();
+            verify
+                .capabilities
+                .retain(|c| *c != axiom_engine::planning::Capability::Write);
+            owner.checks[0].command = "git ls-files".into();
+            vec![owner, verify]
+        };
+        let approved = propose(&planner, &g, tasks, &[]).await;
+        let plan = approved.plan().unwrap();
+        assert_eq!(plan.tasks.len(), 2);
+        assert!(approved.complete_profile());
+        let verifier = &plan.tasks[1];
+        assert_eq!(verifier.checks.len(), 2);
+        assert!(plan.independent_control(&verifier.id, &verifier.checks[0]));
+        assert!(!plan.independent_control(&verifier.id, &verifier.checks[1]));
+        db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
+            .await
+            .unwrap();
+        writer(dir.path(), db, VERSION, true).await;
+        let launch = db.reserve(&provider()).await.unwrap().unwrap();
+        let root = axiom_infrastructure::worktree_root(dir.path())
+            .await
+            .unwrap();
+        assert_eq!(
+            drive(db, &launch, &Threads::new(None, None), Step::Start(&root)).await,
+            Ok(Observation::Succeeded)
+        );
+        let suite = db
+            .integration(launch.lease.operation)
+            .await
+            .unwrap()
+            .unwrap()
+            .suite
+            .unwrap();
+        assert_eq!(suite.evidence.len(), 2);
+        assert_eq!(suite.evidence[0].directory, suite.evidence[1].directory);
+        let clean = Reviewer::reporting("clean");
+        db.start_review(g.input.run, &clean).await.unwrap().unwrap();
+        assert!(
+            db.inspect_review(g.input.run, &clean)
+                .await
+                .unwrap()
+                .clear()
+        );
+    }
+}

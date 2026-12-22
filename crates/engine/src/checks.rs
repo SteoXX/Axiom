@@ -128,6 +128,24 @@ impl Profile {
         (1..=32).contains(&approved.len())
     }
 
+    /// Profiles have already passed topological validation at registration.
+    pub fn prerequisites(&self, command: &str) -> Vec<&str> {
+        use std::collections::BTreeSet;
+        let Some(check) = self.lookup(command) else {
+            return vec![];
+        };
+        let mut needed: BTreeSet<_> = check.dependencies.iter().collect();
+        let mut commands = vec![];
+        for prior in self.checks.iter().rev() {
+            if needed.contains(&prior.id) {
+                needed.extend(prior.dependencies.iter());
+                commands.push(prior.command.as_str());
+            }
+        }
+        commands.reverse();
+        commands
+    }
+
     pub fn lookup(&self, command: &str) -> Option<&Definition> {
         self.checks
             .iter()

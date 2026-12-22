@@ -180,7 +180,7 @@ pub(super) fn Panel(
                     for result in &r.candidate().checks {
                         div {class:"review-row",
                             strong {
-                                if !r.candidate().plan.supplemental(&result.owner) { "#{result.check.criterion} · " }
+                                if !r.candidate().plan.independent_control(&result.owner,&result.check) { "#{result.check.criterion} · " }
                                 "{result.owner} · {l.exit} {result.exit} · {result.duration_ms} ms"
                             }
                             code {"{result.check.repository} · {result.check.command}"}
