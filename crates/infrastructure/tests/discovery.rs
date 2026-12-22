@@ -233,9 +233,14 @@ fn uses_matrix_literals_only_for_the_referenced_platform_field() {
     } else {
         "$SMOKE_PLATFORM"
     };
+    let executable = if cfg!(windows) {
+        "my-app.exe"
+    } else {
+        "my-app"
+    };
     let workflow = |field| {
         format!(
-            "jobs:\n  desktop:\n    runs-on: {runner}\n    strategy:\n      matrix:\n        include:\n          - {field}: {host}\n    env:\n      SMOKE_PLATFORM: ${{{{ matrix.platform }}}}\n    steps:\n      - run: python3 smoke.py target/debug/my-app \"{variable}\"\n"
+            "jobs:\n  desktop:\n    runs-on: {runner}\n    strategy:\n      matrix:\n        include:\n          - {field}: {host}\n    env:\n      SMOKE_PLATFORM: ${{{{ matrix.platform }}}}\n    steps:\n      - run: python3 smoke.py target/debug/{executable} \"{variable}\"\n"
         )
     };
     let path = ".github/workflows/test.yml";
@@ -258,10 +263,36 @@ fn uses_matrix_literals_only_for_the_referenced_platform_field() {
         .unwrap();
     assert!(smoke.command.contains(&host));
     assert_eq!(smoke.dependencies.len(), 1);
+    let extra_environment = workflow("platform").replace(
+        "    env:\n",
+        r#"    env:
+      EXTRA: ${{ matrix.other }}
+"#,
+    );
+    put(root, path, &extra_environment);
+    let additional = scan(root, &cancel).unwrap();
+    assert!(additional.checks.iter().any(|check| {
+        check.kind == Kind::NativeSmoke && check.availability != Availability::Available
+    }));
+    if !cfg!(windows) {
+        put(
+            root,
+            path,
+            &workflow("platform").replace("target/debug/my-app", "target/debug/my-app.exe"),
+        );
+        let wrong_suffix = scan(root, &cancel).unwrap();
+        assert!(
+            wrong_suffix
+                .checks
+                .iter()
+                .all(|check| check.kind != Kind::NativeSmoke)
+        );
+    }
+
     fs::remove_file(root.join("src/main.rs")).unwrap();
     let workflow = workflow("platform").replace(
         "    steps:\n",
-        "    steps:\n      - run: cargo build --bin another-app\n",
+        "    steps:\n      - run: cargo build --bin my-app\n",
     );
     put(root, path, &workflow);
     let mismatched = scan(root, &cancel).unwrap();
@@ -294,6 +325,8 @@ jobs:
       TEST_MODE: hosted
     steps:
       - run: npm run test
+      - run: npm test
+      - run: pnpm run test
       - run: pytest -q
 "#,
     );
@@ -305,8 +338,10 @@ jobs:
             .find(|check| check.command == command)
             .unwrap()
     };
-    assert!(matches!(&check("npm run test").availability,
-        Availability::Missing(missing) if missing.iter().any(|value| value == "package dependencies")));
+    for command in ["npm run test", "npm test", "pnpm run test"] {
+        assert!(matches!(&check(command).availability,
+            Availability::Missing(missing) if missing.iter().any(|value| value == "package dependencies")));
+    }
     assert_ne!(check("pytest -q").availability, Availability::Available);
     assert!(!profile.partial.is_empty());
 }
@@ -326,6 +361,67 @@ fn binds_scripts_within_the_same_budget_as_manifests_and_workflows() {
     assert_eq!(profile.checks.len(), 24);
     assert!(profile.incomplete);
     assert!(profile.inputs.len() < 24);
+}
+
+#[test]
+fn rejects_verification_script_inputs_in_excluded_or_excessively_deep_directories() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let too_deep = format!("{}/check.js", vec!["depth"; 17].join("/"));
+    put(root, &too_deep, "process.exit(0)");
+    put(root, "dist/check.js", "process.exit(0)");
+    put(root, "vendor/check.js", "process.exit(0)");
+    let manifest = serde_json::json!({"scripts": {
+        "test:dist": "node dist/check.js",
+        "test:vendor": "node vendor/check.js",
+        "test:depth": format!("node {too_deep}")
+    }});
+    put(root, "package.json", &manifest.to_string());
+    let mut profile = scan(root, &AtomicBool::new(false)).unwrap();
+    assert!(profile.incomplete);
+    for excluded in ["dist/check.js", "vendor/check.js", &too_deep] {
+        assert!(!profile.inputs.contains_key(excluded));
+        let name = match excluded {
+            "dist/check.js" => "test:dist",
+            "vendor/check.js" => "test:vendor",
+            _ => "test:depth",
+        };
+        let check = profile
+            .checks
+            .iter_mut()
+            .find(|check| check.name == name)
+            .unwrap();
+        assert!(
+            matches!(&check.availability, Availability::Missing(details) if details.iter().any(|value| value.starts_with(excluded)))
+        );
+        check.approved = true;
+        assert_eq!(
+            bind(root, &mut profile),
+            Err(Error::Input(excluded.to_owned()))
+        );
+        profile
+            .checks
+            .iter_mut()
+            .for_each(|check| check.approved = false);
+    }
+}
+
+#[test]
+fn suggests_a_test_runner_for_a_bare_python_test_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    put(
+        root,
+        "tests/test_example.py",
+        "def test_fixture():\n    assert True",
+    );
+    let profile = scan(root, &AtomicBool::new(false)).unwrap();
+    assert!(
+        profile
+            .checks
+            .iter()
+            .any(|check| check.command == "pytest" && check.cwd == ".")
+    );
 }
 
 #[test]
@@ -357,6 +453,12 @@ fn unknown_oversized_and_uninterpretable_repositories_are_explicit() {
     put(root, "README.md", "# Unknown project");
     let empty = scan(root, &AtomicBool::new(false)).unwrap();
     assert!(empty.technologies.is_empty() && empty.checks.is_empty());
+    assert!(
+        empty
+            .partial
+            .iter()
+            .any(|note| note.contains("no local checks identified"))
+    );
     put(root, "nested/package.json", "{ broken");
     put(root, "Cargo.toml", &"a".repeat(400 * 1024));
     let partial = scan(root, &AtomicBool::new(false)).unwrap();

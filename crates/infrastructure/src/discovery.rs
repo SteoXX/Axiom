@@ -661,7 +661,7 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
     let mut profile = builder.profile;
     profile.incomplete |= inventory.incomplete;
     profile.inputs = inventory.inputs;
-    for check in &profile.checks {
+    for check in &mut profile.checks {
         cancellation(cancelled)?;
         if let Err(Error::Input(path)) = bind_definition(
             &root,
@@ -671,13 +671,17 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
             cancelled,
         ) {
             profile.incomplete = true;
-            profile
-                .partial
-                .push(format!("{path}: unavailable verification input"));
+            let missing = format!("{path}: unavailable verification input");
+            profile.partial.push(missing.clone());
+            check.availability =
+                merge_availability(&check.availability, Availability::Missing(vec![missing]));
         }
     }
     cancellation(cancelled)?;
     profile.partial.extend(inventory.partial);
+    if profile.checks.is_empty() {
+        profile.partial.push(".: no local checks identified".into());
+    }
     for values in [
         &mut profile.technologies,
         &mut profile.signals,

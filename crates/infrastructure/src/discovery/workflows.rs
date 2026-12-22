@@ -281,8 +281,13 @@ fn inspect_step(
         }
     }
 
+    let extra_matrix_environment = job
+        .variables
+        .keys()
+        .any(|variable| args.last().and_then(|value| platform_operand(value)) != Some(*variable));
     let native = native_smoke(builder, &cwd, job, &mut args, &platforms);
-    let known_environment = !global_environment && !job.opaque_environment;
+    let known_environment =
+        !global_environment && !job.opaque_environment && !extra_matrix_environment;
     let native_detected = native.is_some();
     if !native_detected
         && (run.contains(['$', '`', ';', '|', '>', '<', '&', '\n', '\r', '%'])
@@ -341,8 +346,24 @@ fn inspect_step(
         && (native_detected || !job.dynamic && job.variables.is_empty() && step.guard.is_empty());
     proposal.platforms = platforms;
     proposal.dependencies.extend(native);
+    if matches!(args.first().copied(), Some("npm" | "pnpm" | "yarn" | "bun"))
+        && let Some(manifest) = builder
+            .inventory
+            .configs
+            .get(&path_join(&cwd, "package.json"))
+        && let Ok(manifest) = serde_json::from_str(manifest)
+        && ecosystems::needs_package_dependencies(builder.inventory, &cwd, args[0], &manifest)
+    {
+        proposal.prerequisites.push("package dependencies".into());
+    }
     builder.propose(proposal);
     true
+}
+
+fn platform_operand(value: &str) -> Option<&str> {
+    value
+        .strip_prefix("$env:")
+        .or_else(|| value.strip_prefix('$'))
 }
 
 fn native_smoke(
@@ -389,16 +410,18 @@ fn native_smoke(
     let platform = format!("{host}/{}", std::env::consts::ARCH);
     let supplied = &args[script + 2];
     let direct = supplied == &platform;
-    let matrix_platform = supplied
-        .strip_prefix("$env:")
-        .or_else(|| supplied.strip_prefix('$'))
+    let matrix_platform = platform_operand(supplied)
         .and_then(|var| job.variables.get(var))
         .and_then(|field| job.matrix.get(field))
         .is_some_and(|values| values.contains(&platform));
     if !direct && !matrix_platform {
         return None;
     }
-    let binary = executable.strip_suffix(".exe").unwrap_or(executable);
+    let binary = if host == "windows" {
+        executable.strip_suffix(".exe")?
+    } else {
+        executable
+    };
     let build = builder.profile.checks.iter().find(|check| {
         if check.cwd != cwd || check.kind != Kind::Compilation {
             return false;
@@ -411,16 +434,15 @@ fn native_smoke(
         }
         let mut flags = cmd.args[1..].iter();
         let mut workspace = false;
-        let mut explicit_bin = false;
         while let Some(flag) = flags.next() {
             match flag.as_str() {
-                "--bin" if flags.next().is_some_and(|bin| bin == binary) => explicit_bin = true,
+                "--bin" if flags.next().is_some_and(|bin| bin == binary) => {}
                 "--workspace" => workspace = true,
                 "--locked" | "--offline" | "--frozen" => {}
                 _ => return false,
             }
         }
-        explicit_bin || has_default_binary(builder.inventory, cwd, binary, workspace)
+        has_default_binary(builder.inventory, cwd, binary, workspace)
     })?;
     args[script + 1] = format!("${{CARGO_TARGET_DIR}}/debug/{executable}");
     args[script + 2] = platform;
@@ -481,8 +503,16 @@ fn has_default_binary(inventory: &Inventory, cwd: &str, binary: &str, workspace:
             .get("bin")
             .and_then(toml::Value::as_array)
             .is_some_and(|bins| {
-                bins.iter()
-                    .any(|target| target.get("name").and_then(toml::Value::as_str) == Some(binary))
+                bins.iter().any(|target| {
+                    target.get("name").and_then(toml::Value::as_str) == Some(binary)
+                        && target
+                            .get("path")
+                            .and_then(toml::Value::as_str)
+                            .is_some_and(|path| {
+                                resolve(member, path)
+                                    .is_some_and(|path| inventory.files.contains(&path))
+                            })
+                })
             });
         explicit
             || manifest.get("package").is_some_and(|package| {
