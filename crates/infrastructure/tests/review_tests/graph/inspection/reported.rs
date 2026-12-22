@@ -54,6 +54,19 @@ async fn fixture(dir: &Path) -> (SqliteJournal, Probe, PathBuf) {
     (db, probe, source)
 }
 
+async fn register_probe(db: &SqliteJournal, probe: &mut Probe) {
+    let mut reg = probe.repository.registration.clone();
+    reg.checks[0] = probe.command.clone();
+    probe.repository = db
+        .change_catalog(3, Change::Update(probe.project, probe.repository.id, reg))
+        .await
+        .unwrap()
+        .projects
+        .remove(0)
+        .repositories
+        .remove(0);
+}
+
 #[tokio::test]
 async fn reported_regression_reaches_review_on_the_candidate_only() {
     let dir = tempfile::Builder::new()
@@ -319,17 +332,8 @@ async fn reported_output_assertion_rejects_a_false_green_and_checks_the_same_com
         let dir = tempfile::tempdir().unwrap();
         let (db, mut probe, _) = fixture(dir.path()).await;
         let project = probe.project;
-        let mut reg = probe.repository.registration.clone();
         probe.command = "git show HEAD:contract/version".into();
-        reg.checks[0] = probe.command.clone();
-        probe.repository = db
-            .change_catalog(3, Change::Update(project, probe.repository.id, reg))
-            .await
-            .unwrap()
-            .projects
-            .remove(0)
-            .repositories
-            .remove(0);
+        register_probe(&db, &mut probe).await;
         if let Source::Reported { failure_line, .. } = &mut probe.source {
             failure_line.clear();
         }
@@ -431,16 +435,7 @@ raise SystemExit(int(value == 'old'))
     git(&source, &["commit", "-m", "Register diagnostic"]);
     let python = if cfg!(windows) { "python" } else { "python3" };
     probe.command = format!("{python} -B verify.py");
-    let mut reg = probe.repository.registration.clone();
-    reg.checks[0] = probe.command.clone();
-    probe.repository = db
-        .change_catalog(3, Change::Update(probe.project, probe.repository.id, reg))
-        .await
-        .unwrap()
-        .projects
-        .remove(0)
-        .repositories
-        .remove(0);
+    register_probe(&db, &mut probe).await;
     let row = db
         .reproduce_report(dir.path(), probe.clone())
         .await
