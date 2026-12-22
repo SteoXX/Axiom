@@ -54,6 +54,19 @@ async fn fixture(dir: &Path) -> (SqliteJournal, Probe, PathBuf) {
     (db, probe, source)
 }
 
+async fn register_probe(db: &SqliteJournal, probe: &mut Probe) {
+    let mut reg = probe.repository.registration.clone();
+    reg.checks[0] = probe.command.clone();
+    probe.repository = db
+        .change_catalog(3, Change::Update(probe.project, probe.repository.id, reg))
+        .await
+        .unwrap()
+        .projects
+        .remove(0)
+        .repositories
+        .remove(0);
+}
+
 #[tokio::test]
 async fn reported_regression_reaches_review_on_the_candidate_only() {
     let dir = tempfile::Builder::new()
@@ -319,17 +332,8 @@ async fn reported_output_assertion_rejects_a_false_green_and_checks_the_same_com
         let dir = tempfile::tempdir().unwrap();
         let (db, mut probe, _) = fixture(dir.path()).await;
         let project = probe.project;
-        let mut reg = probe.repository.registration.clone();
         probe.command = "git show HEAD:contract/version".into();
-        reg.checks[0] = probe.command.clone();
-        probe.repository = db
-            .change_catalog(3, Change::Update(project, probe.repository.id, reg))
-            .await
-            .unwrap()
-            .projects
-            .remove(0)
-            .repositories
-            .remove(0);
+        register_probe(&db, &mut probe).await;
         if let Source::Reported { failure_line, .. } = &mut probe.source {
             failure_line.clear();
         }
@@ -408,4 +412,79 @@ async fn reported_newer_inconclusive_evidence_retires_earlier_authority() {
     };
     assert_eq!(db.promote(&request).await, Err(DefectError::Stale));
     assert!(db.generations(project).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn retained_failure_line_on_exit_zero_allows_authorized_correction() {
+    use axiom_engine::analytics::Input;
+    use axiom_infrastructure::verification::Failure;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (db, mut probe, source) = fixture(dir.path()).await;
+    fs::write(
+        source.join("verify.py"),
+        r#"from pathlib import Path
+value = Path('contract/version').read_text()
+if value != 'filter-v1':
+    print('-old')
+raise SystemExit(int(value == 'old'))
+"#,
+    )
+    .unwrap();
+    git(&source, &["add", "verify.py"]);
+    git(&source, &["commit", "-m", "Register diagnostic"]);
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    probe.command = format!("{python} -B verify.py");
+    register_probe(&db, &mut probe).await;
+    let row = db
+        .reproduce_report(dir.path(), probe.clone())
+        .await
+        .unwrap();
+    assert_eq!(row.outcome, Outcome::Confirmed);
+    let mut receipts = row.receipts;
+    receipts[0].exit = Some(0);
+    assert_eq!(probe.classify_report(&receipts).0, Outcome::NeedsEvidence);
+
+    let run = db
+        .repair_report(probe.project, row.operation, CONTRACT.into())
+        .await
+        .unwrap();
+    let generation = db.generation(run).await.unwrap().unwrap();
+    let approved = edit(&db, &generation, Edit::Approve).await.unwrap();
+    db.enqueue_local(RequestId::new(), &approved, Default::default(), true)
+        .await
+        .unwrap();
+    let first = writer(dir.path(), &db, "filter-v1-preview", true).await;
+    let check = reserve(&db, "verify").await;
+    let root = axiom_infrastructure::worktree_root(dir.path())
+        .await
+        .unwrap();
+    assert_eq!(
+        drive(&db, &check, &Threads::new(None, None), Step::Start(&root)).await,
+        Ok(Observation::Failed)
+    );
+    let state = db.verification(run).await.unwrap().unwrap();
+    assert_eq!(state.failure, Some(Failure::Functional));
+    assert!(state.can_authorize);
+    assert!(db.delivery_candidates(run).await.is_err());
+    let command = RequestId::new();
+    let owner = db
+        .clone()
+        .with_input(command, Input::RecoverVerification, false)
+        .with_feature_automation(run, command);
+    assert_eq!(
+        owner
+            .correct_verification(state.receipt().unwrap(), true)
+            .await,
+        Ok(true)
+    );
+    assert_eq!(db.repair_budget(run).await.unwrap().cycles, 1);
+    let next = writer(dir.path(), &db, VERSION, true).await;
+    assert_eq!(next.base, candidate(&first));
+    let retry = db.reserve(&provider()).await.unwrap().unwrap();
+    assert_eq!(retry.task.checks, check.task.checks);
+    assert_eq!(
+        drive(&db, &retry, &Threads::new(None, None), Step::Start(&root)).await,
+        Ok(Observation::Succeeded)
+    );
 }
