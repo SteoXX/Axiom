@@ -129,7 +129,7 @@ pub fn classify(
     {
         return Failed(defect);
     }
-    if failure_line_matches && exit == 1 {
+    if failure_line_matches && matches!(exit, 0 | 1) {
         return Failed(defect);
     }
     if exit != 0 && build_failure {
@@ -186,6 +186,17 @@ mod tests {
         e.exit = Some(1);
         assert_eq!(classify(&e, Some(&line), None, false), Failed(Functional));
         e.exit = Some(0);
+        assert_eq!(classify(&e, Some(&line), None, false), Failed(Functional));
+        assert_eq!(classify(&e, Some(&line), None, true), Failed(Regression));
+        for (text, result) in [
+            ("wrong fee\n[…]\n", Failed(Inconclusive)),
+            ("wrong fee\nPermission denied", Failed(Environment)),
+            ("wrong fee\nAXIOM_JOURNEY {}", Failed(Inconclusive)),
+            ("wrong fee corrected", Passed),
+        ] {
+            e.output = text.into();
+            assert_eq!(classify(&e, Some(&line), None, true), result);
+        }
         e.output = "other".into();
         let wanted = Assertion::Output("ok".into());
         assert_eq!(classify(&e, Some(&wanted), None, false), Failed(Functional));
