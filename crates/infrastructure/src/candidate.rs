@@ -1,6 +1,6 @@
 //! Candidate commits and explicit local checks in a single owned worktree.
 use crate::git::{
-    Git, Mode, OwnedChild, canonical, checkout, executable, exists, git, head, isolated_git, line,
+    Git, Mode, OwnedChild, canonical, checkout, exists, git, head, isolated_git, line,
     local_command, run_git, visible_index,
 };
 use axiom_engine::{
@@ -337,26 +337,7 @@ pub(super) async fn check_command(
         context.map(|(suite, _)| suite),
     )
     .await?;
-    let cwd = match definition {
-        Some(d) if d.cwd != "." => {
-            let path = directory.join(&d.cwd);
-            if canonical(&path).await? != path
-                || !fs::metadata(&path).await.is_ok_and(|m| m.is_dir())
-            {
-                return Err(Error::Unowned);
-            }
-            path
-        }
-        _ => directory.clone(),
-    };
-    let search = if command.program.contains(['/', '\\']) {
-        &cwd
-    } else {
-        &directory
-    };
-    let program = executable(search, &command.program)
-        .await
-        .ok_or(Error::TestUnavailable)?;
+    let (cwd, program) = crate::check_profiles::resolve(&directory, definition, command).await?;
     let mut process = local_command(&cwd, &program);
     for arg in &command.args {
         if definition.is_some_and(|d| d.kind == axiom_engine::checks::Kind::NativeSmoke)

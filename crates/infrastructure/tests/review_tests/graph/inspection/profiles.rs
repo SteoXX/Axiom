@@ -181,7 +181,8 @@ async fn embedded_module_syntax_blocks_a_cargo_green_candidate() {
 async fn approved_checks_are_reviewed_on_the_same_sha_and_cannot_survive_reapproval() {
     use axiom_engine::checks::{Availability, CheckId, Definition, Profile};
     let dir = tempfile::tempdir().unwrap();
-    let (planner, project, request) = setup(dir.path()).await;
+    let (planner, project, mut request) = setup(dir.path()).await;
+    request.criteria = vec!["The keyboard UI works".into()];
     let db = &planner.journal;
     let repo = &project.repositories[0];
     let mut reg = repo.registration.clone();
@@ -229,6 +230,7 @@ async fn approved_checks_are_reviewed_on_the_same_sha_and_cannot_survive_reappro
     owner.checks[0].command = CONTRACT_CHECK.into();
     let approved = propose(&planner, &g, vec![owner], &[]).await;
     let run = approved.input.run;
+    assert!(db.coverage(run).await.unwrap()[0].ui_gap);
     let mut missing = approved.clone();
     missing.workspace.as_mut().unwrap().registrations[0]
         .registration
@@ -266,6 +268,7 @@ async fn approved_checks_are_reviewed_on_the_same_sha_and_cannot_survive_reappro
     assert_eq!(suite.commands[0].command, "git status --short");
     assert_eq!(suite.evidence.len(), 2);
     let reports = db.coverage(run).await.unwrap();
+    assert!(!reports[0].ui_gap);
     let rows = &reports[0].rows;
     assert_eq!(rows[0].results[0].criteria, [1]);
     assert!(rows.iter().all(|r| r.status == Coverage::Passed
@@ -283,6 +286,7 @@ async fn approved_checks_are_reviewed_on_the_same_sha_and_cannot_survive_reappro
         .await
         .unwrap();
     assert!(db.delivery_candidates(run).await.is_err());
+    assert!(db.coverage(run).await.unwrap()[0].ui_gap);
     assert!(
         db.coverage(run).await.unwrap()[0]
             .rows

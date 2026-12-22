@@ -22,7 +22,18 @@ fn compare(root: &Path, profile: &Profile, saving: bool) -> Result<Profile, Erro
     {
         return Err(Error::Stale);
     }
-    current.checks.clone_from(&profile.checks);
+    let scanned = std::mem::replace(&mut current.checks, profile.checks.clone());
+    // An ignored installation directory or a tool can disappear without
+    // changing a single tracked byte. Never overwrite this with saved readiness.
+    for check in &mut current.checks {
+        if let Some(fresh) = scanned.iter().find(|c| {
+            c.cwd == check.cwd
+                && TestCommand::parse(&c.command) == TestCommand::parse(&check.command)
+        }) && matches!(fresh.availability, Availability::Missing(_))
+        {
+            check.availability.clone_from(&fresh.availability);
+        }
+    }
     discovery::bind(root, &mut current).map_err(|_| Error::Stale)?;
     if expected
         .iter()
@@ -41,8 +52,20 @@ pub(crate) fn approve(root: &Path, profile: &mut Profile, revision: i64) -> Resu
 }
 
 pub async fn current(root: &Path, profile: &Profile) -> Result<(), Error> {
+    let fresh = inspect(root, profile).await?;
+    if fresh
+        .checks
+        .iter()
+        .any(|c| c.approved && c.compatible() && matches!(c.availability, Availability::Missing(_)))
+    {
+        return Err(Error::TestUnavailable);
+    }
+    Ok(())
+}
+
+pub(crate) async fn inspect(root: &Path, profile: &Profile) -> Result<Profile, Error> {
     let (root, profile) = (root.to_owned(), profile.clone());
-    tokio::task::spawn_blocking(move || compare(&root, &profile, false).map(drop))
+    tokio::task::spawn_blocking(move || compare(&root, &profile, false))
         .await
         .map_err(|_| Error::Storage)?
 }
@@ -60,8 +83,13 @@ pub(crate) async fn invocation<'a>(
     if profile.revision <= 0 || !profile.valid() || TestCommand::parse(key)? != *command {
         return Err(Error::Stale);
     }
-    current(root, profile).await?;
-    if !definition.compatible() || matches!(definition.availability, Availability::Missing(_)) {
+    let fresh = inspect(root, profile).await?;
+    if !definition.compatible()
+        || fresh
+            .lookup(key)
+            .is_none_or(|c| matches!(c.availability, Availability::Missing(_)))
+        || matches!(definition.availability, Availability::Missing(_))
+    {
         return Err(Error::TestUnavailable);
     }
     for id in &definition.dependencies {
@@ -94,7 +122,6 @@ pub(crate) async fn preflight(
     profile: &Profile,
     input: &axiom_engine::checks::Selection<'_>,
 ) -> Result<(), Error> {
-    use crate::git::{canonical, executable};
     use axiom_engine::checks::Stage;
     for (check, (selected, _)) in profile
         .checks
@@ -105,24 +132,38 @@ pub(crate) async fn preflight(
             continue;
         }
         let command = TestCommand::parse(&check.command)?;
-        let cwd = if check.cwd == "." {
-            root.to_owned()
-        } else {
-            root.join(&check.cwd)
-        };
-        if canonical(&cwd).await? != cwd
-            || !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir())
-        {
-            return Err(Error::TestUnavailable);
-        }
-        let search = if command.program.contains(['/', '\\']) {
-            &cwd
-        } else {
-            root
-        };
-        if executable(search, &command.program).await.is_none() {
-            return Err(Error::TestUnavailable);
-        }
+        resolve(root, Some(check), &command).await?;
     }
     Ok(())
+}
+
+/// A PATH entry below the checkout cannot supply an implicit command,
+/// even if a nested working directory is selected.
+pub(crate) async fn resolve(
+    root: &Path,
+    check: Option<&Definition>,
+    command: &TestCommand,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), Error> {
+    use crate::git::{canonical, executable};
+    let cwd = match check {
+        Some(d) if d.cwd != "." => {
+            let path = root.join(&d.cwd);
+            if canonical(&path).await? != path
+                || !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir())
+            {
+                return Err(Error::Unowned);
+            }
+            path
+        }
+        _ => root.to_owned(),
+    };
+    let search = if command.program.contains(['/', '\\']) {
+        &cwd
+    } else {
+        root
+    };
+    let program = executable(search, &command.program)
+        .await
+        .ok_or(Error::TestUnavailable)?;
+    Ok((cwd, program))
 }

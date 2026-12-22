@@ -490,44 +490,12 @@ impl Builder<'_> {
             return;
         }
         let id = CheckId(format!("{:x}", Sha256::digest(format!("{cwd}\n{command}"))));
-        let mut token = command;
-        // The journal currently addresses checks by text. Preserve distinct
-        // working directories with equivalent shlex spellings.
-        if self
-            .profile
-            .checks
-            .iter()
-            .any(|check| check.command == token)
-            && let Some((program, rest)) = token.split_once(' ')
-        {
-            for spaces in 2..=MAX_PROPOSALS {
-                let candidate = format!("{program}{}{rest}", " ".repeat(spaces));
-                if !self
-                    .profile
-                    .checks
-                    .iter()
-                    .any(|check| check.command == candidate)
-                {
-                    token = candidate;
-                    break;
-                }
-            }
-        }
-        if self
-            .profile
-            .checks
-            .iter()
-            .any(|check| check.command == token)
-        {
-            self.partial(origin, "ambiguous command identity");
-            return;
-        }
         self.keys.insert(key, self.profile.checks.len());
         self.profile.checks.push(Definition {
             id,
             name: name.into(),
             origin: origin.into(),
-            command: token,
+            command,
             cwd: cwd.into(),
             paths,
             prerequisites,
@@ -664,6 +632,7 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
     workflows::inspect(&mut builder)?;
     cancellation(cancelled)?;
     let mut profile = builder.profile;
+    profile.distinguish_directories();
     profile.incomplete |= inventory.incomplete;
     profile.inputs = inventory.inputs;
     for check in &mut profile.checks {
@@ -796,6 +765,12 @@ fn bind_script(
     };
     if let Some(file) = file {
         let path = resolve(cwd, file).ok_or_else(|| Error::Input(file.into()))?;
+        #[cfg(windows)]
+        let path = if file == program && Path::new(&path).extension().is_none() {
+            format!("{path}.exe")
+        } else {
+            path
+        };
         let (_, digest) = files::file_at(root, &path)
             .and_then(|file| budget.read(file, cancelled))
             .map_err(|_| Error::Input(path.clone()))?;

@@ -205,11 +205,6 @@ impl Generation {
                 return true;
             }
             profile.valid()
-                && !profile.incomplete
-                && profile
-                    .checks
-                    .iter()
-                    .all(|c| !c.compatible() || !c.required || c.approved)
                 && profile.revision > 0
                 && plan.tasks.iter().all(|task| {
                     let mut done = BTreeSet::new();

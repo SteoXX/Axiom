@@ -142,6 +142,7 @@ impl Editor {
                 recommend(&mut profile);
             }
         }
+        profile.distinguish_directories();
         self.undiscovered = undiscovered;
         self.scan_revision += 1;
         self.review_revision += 1;
@@ -154,6 +155,7 @@ impl Editor {
     fn edit(&mut self, change: impl FnOnce(&mut Profile)) {
         if let Some(profile) = &mut self.profile {
             change(profile);
+            profile.distinguish_directories();
             self.review_revision += 1;
             self.consent = Consent::Needed;
         }

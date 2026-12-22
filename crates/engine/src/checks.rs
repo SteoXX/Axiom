@@ -63,6 +63,22 @@ pub struct Profile {
     pub inputs: BTreeMap<String, String>,
 }
 impl Profile {
+    /// The original planner and receipt schema use command text as a key.
+    /// Leading whitespace changes neither argv nor quoted arguments. Only
+    /// disambiguate equal text across directories, before consent.
+    pub fn distinguish_directories(&mut self) {
+        let mut keys = BTreeMap::new();
+        for check in &mut self.checks {
+            while keys
+                .get(&check.command)
+                .is_some_and(|cwd| cwd != &check.cwd)
+            {
+                check.command.insert(0, ' ');
+            }
+            keys.insert(check.command.clone(), check.cwd.clone());
+        }
+    }
+
     pub fn commands(&self) -> Vec<String> {
         self.checks
             .iter()

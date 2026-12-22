@@ -607,3 +607,31 @@ async fn verification_profile_survives_restart_but_changed_inputs_need_consent()
     fs::write(source.join("package.json"), "{}").unwrap();
     assert!(check_profiles::current(&source, approved).await.is_err());
 }
+
+#[tokio::test]
+async fn a_disappearing_dependency_directory_invalidates_saved_readiness() {
+    use axiom_engine::checks::Availability;
+    use axiom_infrastructure::{check_profiles, discovery};
+    let temp = tempfile::tempdir().unwrap();
+    let source = repo(temp.path(), "components");
+    fs::write(
+        source.join("package.json"),
+        r#"{"scripts":{"test":"vitest"},"dependencies":{"vitest":"1"}}"#,
+    )
+    .unwrap();
+    fs::create_dir(source.join("node_modules")).unwrap();
+    let mut profile = discovery::scan(&source, &false.into()).unwrap();
+    let check = profile
+        .checks
+        .iter_mut()
+        .find(|c| c.command == "npm run test")
+        .unwrap();
+    check.approved = true;
+    // Simulate prior availability even on a host without npm.
+    check.availability = Availability::Available;
+    fs::remove_dir(source.join("node_modules")).unwrap();
+    assert_eq!(
+        check_profiles::current(&source, &profile).await,
+        Err(feature::Error::TestUnavailable)
+    );
+}

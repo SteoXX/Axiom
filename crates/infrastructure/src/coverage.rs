@@ -121,9 +121,11 @@ impl SqliteJournal {
                 let Some(record) = self.integration(op).await? else {
                     continue;
                 };
+                let inputs_current = self.inputs_current(run, &record).await?;
                 let Some(suite) = record.suite else { continue };
                 let owner = s.derived.get(&task.id).unwrap_or(&task.id);
-                let stale = suite.stale
+                let stale = !inputs_current
+                    || suite.stale
                     || s.state == State::Cancelled
                     || matches!(
                         entry.state,
@@ -210,8 +212,8 @@ impl SqliteJournal {
                 continue;
             };
             let id = repo.id;
-            let stale = !g.current_grants(&catalog)
-                || check_profiles::current(root, profile).await.is_err();
+            let fresh = check_profiles::inspect(root, profile).await;
+            let stale = !g.current_grants(&catalog) || fresh.is_err();
             let planned = plan
                 .tasks
                 .iter()
@@ -250,19 +252,12 @@ impl SqliteJournal {
             };
             let feedback = profile.select(Stage::Task, &changes);
             let integrated = profile.select(Stage::Final, &changes);
-            let ui_gap = changes.ui()
-                && !profile.checks.iter().any(|c| {
-                    c.approved
-                        && c.compatible()
-                        && c.interactive()
-                        && c.applies_to(actual)
-                        && !matches!(c.availability, Availability::Missing(_))
-                });
-            let rows = profile
+            let rows: Vec<Row> = profile
                 .checks
                 .iter()
                 .enumerate()
                 .map(|(i, c)| {
+                    let c = fresh.as_ref().map_or(c, |p| &p.checks[i]);
                     let mut history = if c.approved {
                         results.remove(&(id, c.command.clone())).unwrap_or_default()
                     } else {
@@ -309,6 +304,12 @@ impl SqliteJournal {
                     }
                 })
                 .collect();
+            let ui_gap = changes.ui()
+                && !rows.iter().any(|row| {
+                    row.status == Coverage::Passed
+                        && row.check.interactive()
+                        && row.check.applies_to(actual)
+                });
             let unknown_script = actual.iter().any(|p| {
                 p.ends_with(".js")
                     && !profile
