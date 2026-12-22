@@ -21,8 +21,25 @@ pub enum Model {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Binding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement: Option<crate::analytics::Measurement>,
     pub thread: ThreadId,
     pub turn: TurnId,
+}
+
+impl Binding {
+    pub fn same_turn(&self, other: &Self) -> bool {
+        self.thread == other.thread && self.turn == other.turn
+    }
+
+    pub fn with_previous(mut self, previous: Option<&Self>) -> Self {
+        let mut measurement = previous
+            .filter(|b| b.same_turn(&self))
+            .and_then(|b| b.measurement);
+        crate::analytics::Measurement::enrich(&mut measurement, self.measurement);
+        self.measurement = measurement;
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,10 +388,14 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
             .await
             .map_err(Error::from)
             .and_then(|(binding, observed)| {
-                if generation.binding.as_ref().is_some_and(|b| b != &binding) {
+                if generation
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| !b.same_turn(&binding))
+                {
                     Err(Error::Stale)
                 } else {
-                    Ok((binding, observed))
+                    Ok((binding.with_previous(generation.binding.as_ref()), observed))
                 }
             });
         if generation.state == State::Running {

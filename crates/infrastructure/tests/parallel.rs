@@ -107,6 +107,7 @@ async fn writer(root: &Path, pin: &Pin, base: &CommitId) -> Run {
     run.phase = Phase::Bound;
     run.project = Some(project);
     run.binding = Some(Binding {
+        measurement: None,
         project,
         thread: ThreadId::try_from(run.id.to_string()).unwrap(),
         turn: TurnId("turn".into()),

@@ -449,6 +449,7 @@ mod tests {
         Git.create(&run).await.unwrap();
         let project = ProjectId::parse(&run.id.to_string()).unwrap();
         let session = Binding {
+            measurement: None,
             project,
             thread: ThreadId::try_from(run.id.to_string()).unwrap(),
             turn: TurnId("turn".into()),

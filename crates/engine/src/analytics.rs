@@ -1,12 +1,14 @@
 //! Run analytics are observations. Neither a reservation nor a verified turn
 //! establishes a token count, a charge, or independent acceptance.
 mod inputs;
+mod measurement;
 use crate::{
     history::{Status, Workflow},
     ids::RunId,
     planning::Model,
 };
 pub use inputs::{Input, Inputs, Origin};
+pub use measurement::Measurement;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

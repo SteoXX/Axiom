@@ -101,6 +101,7 @@ impl PlanningThreads for Plan {
     }
     async fn launch(&self, _: &Generation) -> Result<Binding, axiom_engine::feature::LaunchError> {
         Ok(Binding {
+            measurement: None,
             thread: ThreadId::try_from("mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28".to_owned())
                 .unwrap(),
             turn: TurnId("turn-1".into()),
@@ -505,6 +506,7 @@ mod receipt {
                 LaunchReceipt::Completed => {
                     fs::write(run.path.join("verify.sh"), "exit 0").unwrap();
                     Ok(feature::Binding {
+                        measurement: None,
                         project: run.project.unwrap(),
                         thread: ThreadId::try_from(run.id.to_string()).unwrap(),
                         turn: TurnId("original".into()),

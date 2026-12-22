@@ -70,6 +70,7 @@ impl Reviewer {
             return binding();
         }
         Binding {
+            measurement: None,
             thread: ThreadId::try_from(job.id.to_string()).unwrap(),
             turn: TurnId("independent".into()),
         }

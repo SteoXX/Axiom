@@ -59,12 +59,14 @@ async fn fixture() -> (tempfile::TempDir, Run) {
         cancelled: false,
         project: Some(project),
         binding: Some(Binding {
+            measurement: None,
             project,
             thread: ThreadId::try_from("52222222-2222-4333-a444-555555555555".to_owned()).unwrap(),
             turn: TurnId("turn".into()),
             status: AgentStatus::Completed,
             dispositions: Default::default(),
         }),
+        prompt_bytes: None,
         implementation: None,
         delivery: None,
     };

@@ -13,6 +13,7 @@ fn input() -> Input {
 
 fn binding() -> Binding {
     Binding {
+        measurement: None,
         thread: ThreadId::try_from("mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28".to_owned()).unwrap(),
         turn: TurnId("turn-1".into()),
     }

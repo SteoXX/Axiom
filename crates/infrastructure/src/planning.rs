@@ -254,8 +254,11 @@ impl SqliteJournal {
                 let after: Generation =
                     serde_json::from_str(&next).map_err(|_| DecisionError::Storage)?;
                 let native = previous.state == State::NativePending
-                    && previous.binding.is_some()
-                    && previous.binding == after.binding
+                    && previous
+                        .binding
+                        .as_ref()
+                        .zip(after.binding.as_ref())
+                        .is_some_and(|(a, b)| a.same_turn(b))
                     && previous.revision == after.revision;
                 let disposition = match &after.state {
                     State::Clarified(answer) if answer.decision == decision => {

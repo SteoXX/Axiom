@@ -82,13 +82,7 @@ fn title(run: &Run) -> String {
 }
 
 fn prompt(run: &Run, brief: &str) -> String {
-    format!(
-        "{}\nBefore editing, verify the current Git branch is {} and HEAD is {}. Stop on mismatch. Work only in this checkout. Do not commit, create another worktree, push, publish, delegate or change branches.\n{}",
-        title(run),
-        run.branch,
-        run.base,
-        brief
-    )
+    run.prompt(brief)
 }
 
 #[derive(Deserialize)]
@@ -173,6 +167,7 @@ fn inspect(data: &serde_json::Value, run: &Run, thread: ThreadId) -> Result<Bind
         _ => BTreeMap::new(),
     };
     Ok(Binding {
+        measurement: Some(report.measurement(&turn)),
         project,
         thread,
         turn,
@@ -190,17 +185,19 @@ impl LocalCli {
     ) -> Result<Binding, LaunchError> {
         let project = run.project.ok_or(LaunchError::Unsent(Error::Stale))?;
         let (model, effort) = super::route(run.profile);
+        let text = prompt(run, brief);
         let (thread, turn) = self
             .start_turn_tracked(
                 project,
                 &title(run),
-                cli::Input::Standard(&prompt(run, brief)),
+                cli::Input::Standard(&text),
                 model,
                 &format!("reasoningEffort={effort}"),
                 timeout_secs,
             )
             .await?;
         Ok(Binding {
+            measurement: Some(super::Measurement::prompt(&text)),
             project,
             thread,
             turn,
@@ -277,10 +274,12 @@ impl FeatureThreads for LocalCli {
                 None,
             )
             .await?;
-        let binding = inspect(&report, run, thread)?;
+        let mut binding = inspect(&report, run, thread)?;
         if run.profile != Profile::LocalCodex {
             let (model, effort) = super::route(run.profile);
             self.check_selection(thread, model, effort).await?;
+            binding.measurement.get_or_insert_default().observed =
+                Some(axiom_engine::planning::Model::TerraHigh);
         }
         Ok(Some(binding))
     }
@@ -517,14 +516,16 @@ impl FeatureThreads for WorkerCli {
         if run.profile != self.route {
             return Err(Error::Stale);
         }
-        let observed = self.cli.find(run).await?;
+        let mut observed = self.cli.find(run).await?;
         if self.verify_effort
             && run.profile == Profile::LocalCodex
-            && let Some(binding) = &observed
+            && let Some(binding) = &mut observed
         {
             self.cli
                 .check_selection(binding.thread, Profile::MODEL, "medium")
                 .await?;
+            binding.measurement.get_or_insert_default().observed =
+                Some(axiom_engine::planning::Model::SolMedium);
         }
         Ok(observed)
     }
@@ -701,6 +702,7 @@ mod tests {
             cancelled: false,
             project: serde_json::from_value(report["thread"]["projectId"].clone()).unwrap(),
             binding: None,
+            prompt_bytes: None,
             implementation: None,
             delivery: None,
         };
@@ -766,7 +768,10 @@ esac
             if effort == "medium" {
                 assert_eq!(found, Err(Error::Stale))
             } else {
-                assert_eq!(found, Ok(run.binding.clone()))
+                let mut expected = run.binding.clone().unwrap();
+                expected.measurement.as_mut().unwrap().observed =
+                    Some(axiom_engine::planning::Model::TerraHigh);
+                assert_eq!(found, Ok(Some(expected)))
             }
         }
         // A routed built-in Sol worker also needs a verified effort before
@@ -783,7 +788,10 @@ esac
             if effort == "high" {
                 assert_eq!(found, Err(Error::Stale));
             } else {
-                assert_eq!(found, Ok(run.binding.clone()));
+                let mut expected = run.binding.clone().unwrap();
+                expected.measurement.as_mut().unwrap().observed =
+                    Some(axiom_engine::planning::Model::SolMedium);
+                assert_eq!(found, Ok(Some(expected)));
             }
         }
         assert_eq!(

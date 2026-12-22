@@ -822,12 +822,14 @@ mod tests {
             cancelled: false,
             project: Some(project),
             binding: Some(Binding {
+                measurement: None,
                 project,
                 thread: id.to_owned().try_into().unwrap(),
                 turn: TurnId("turn".into()),
                 status: AgentStatus::Completed,
                 dispositions: Default::default(),
             }),
+            prompt_bytes: None,
             implementation: Some(task),
             delivery: None,
         }

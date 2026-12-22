@@ -175,6 +175,7 @@ impl FeatureThreads for &Fake {
             return Ok(None);
         }
         Ok(Some(Binding {
+            measurement: None,
             project: project(),
             thread: ThreadId::try_from(run.id.to_string()).unwrap(),
             dispositions: self.claim.get().into_iter().collect(),

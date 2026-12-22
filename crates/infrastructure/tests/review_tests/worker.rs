@@ -159,6 +159,7 @@ impl FeatureThreads for &Threads {
             turn.turn.0.push_str("-other");
         }
         Ok(Some(feature::Binding {
+            measurement: None,
             project: run.project.unwrap(),
             thread: turn.thread,
             turn: turn.turn,

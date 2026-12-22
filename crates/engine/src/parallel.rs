@@ -41,6 +41,7 @@ impl Pin {
             cancelled: false,
             project: None,
             binding: None,
+            prompt_bytes: None,
             implementation: None,
             delivery: None,
         })

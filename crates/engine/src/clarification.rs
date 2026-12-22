@@ -122,6 +122,10 @@ impl Profile {
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_measurement: Option<crate::analytics::Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_measurement: Option<crate::analytics::Measurement>,
     pub profile: Profile,
     pub revision: i64,
     pub id: Uuid,
@@ -131,6 +135,23 @@ pub struct Run {
     pub answer_key: Option<Uuid>,
     pub second: Option<TurnId>,
     pub phase: Phase,
+}
+
+impl Run {
+    pub fn prompt(&self, text: &str) -> String {
+        let marker = format!("Axiom {}\n", self.answer_key.unwrap_or(self.id));
+        if self.answer_key.is_some() {
+            format!(
+                "{}Use no tools and change no files. Ignore the tracking ID. Use my answer and return only JSON: {{\"result\":\"...\"}}.\nAnswer:\n{text}",
+                marker
+            )
+        } else {
+            format!(
+                "{}Use no tools and change no files. Ignore the tracking ID. In the language of the request, ask one short question about a missing decision, then stop. Return only JSON: {{\"question\":\"...\"}}. Do not invoke a native question tool. After my answer return only JSON: {{\"result\":\"...\"}}.\nRequest:\n{text}",
+                marker
+            )
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -163,6 +184,7 @@ pub enum Status {
 }
 
 pub struct Observation {
+    pub measurement: Option<crate::analytics::Measurement>,
     pub turn: TurnId,
     pub status: Status,
 }
@@ -240,10 +262,13 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
             project,
             thread: None,
             first: None,
+            first_measurement: None,
+            second_measurement: None,
             answer_key: None,
             second: None,
             phase: Phase::Launching,
         };
+        run.first_measurement = Some(crate::analytics::Measurement::prompt(&run.prompt(brief)));
         self.journal.append(&run).await?;
         let (thread, turn) = match self.threads.launch(&run, brief).await {
             Err(Error::ModelUnavailable) => {
@@ -319,6 +344,12 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
             return Err(Error::Stale);
         }
         *turn = Some(observation.turn);
+        let measurement = if answering {
+            &mut run.second_measurement
+        } else {
+            &mut run.first_measurement
+        };
+        crate::analytics::Measurement::enrich(measurement, observation.measurement);
         let (phase, text) = match observation.status {
             Status::Running if answering => (Phase::Finishing, None),
             Status::Running => (Phase::Asking, None),
@@ -357,6 +388,7 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
             return Err(Error::Stale);
         }
         run.answer_key = Some(Uuid::new_v4());
+        run.second_measurement = Some(crate::analytics::Measurement::prompt(&run.prompt(answer)));
         run.phase = Phase::Sending;
         run.revision += 1;
         self.journal.append(&run).await?;

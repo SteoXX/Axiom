@@ -62,10 +62,14 @@ fn observe(
     expected: Option<&Binding>,
 ) -> Result<(Binding, ReviewResult), Error> {
     let turn = report.check(job.project, thread, &job.title(), selected(job)?)?;
-    let binding = Binding { thread, turn };
+    let binding = Binding {
+        measurement: Some(report.measurement(&turn)),
+        thread,
+        turn,
+    };
     let mut users = report.messages.iter().filter(|m| m.role == "user");
     let user = users.next().ok_or(Error::Uncertain)?;
-    if expected.is_some_and(|b| b != &binding)
+    if expected.is_some_and(|b| !b.same_turn(&binding))
         || report.thread.run_count != 1
         || user.run_id.as_ref() != Some(&binding.turn)
         || user.text != prompt(job)?
@@ -152,7 +156,11 @@ impl ReviewThreads for LocalCli {
         if history.iter().any(|entry| entry.thread_id == thread) {
             return Err(LaunchError::PossiblySent(Error::Uncertain));
         }
-        Ok(Binding { thread, turn })
+        Ok(Binding {
+            measurement: Some(super::Measurement::prompt(&text)),
+            thread,
+            turn,
+        })
     }
 
     async fn inspect(
@@ -176,9 +184,13 @@ impl ReviewThreads for LocalCli {
         let id = thread.to_string();
         let reply = cli::inspect_plan(&self.0, &id).await;
         let report = Self::decode_reply(&["thread", "show", &id, "--json"], reply).await?;
-        let result = observe(report, job, thread, binding)?;
+        let mut result = observe(report, job, thread, binding)?;
         let (model, effort) = super::route(selected(job)?);
         self.check_selection(thread, model, effort).await?;
+        result.0.measurement.get_or_insert_default().observed = Some(match selected(job)? {
+            Profile::TerraHigh => axiom_engine::planning::Model::TerraHigh,
+            Profile::LocalCodex => axiom_engine::planning::Model::SolMedium,
+        });
         Ok(result)
     }
 }
@@ -196,6 +208,7 @@ mod tests {
         .unwrap();
         let thread = &report["thread"];
         let binding = Binding {
+            measurement: None,
             thread: serde_json::from_value(thread["threadId"].clone()).unwrap(),
             turn: serde_json::from_value(thread["latestRunId"].clone()).unwrap(),
         };
@@ -424,7 +437,15 @@ esac
         assert_eq!(cli.inspect(&job, None).await, Err(Error::Uncertain));
         write("history", &json!([thread]).to_string());
         let (found, result) = cli.inspect(&job, None).await.unwrap();
-        assert_eq!(found, binding);
+        assert!(found.same_turn(&binding));
+        let m = found.measurement.unwrap();
+        assert_eq!(m.prompt_bytes, Some(job.prompt().unwrap().len() as u64));
+        assert_eq!(m.observed, Some(axiom_engine::planning::Model::SolMedium));
+        assert_eq!(
+            m.response_bytes,
+            Some(report["messages"][1]["text"].as_str().unwrap().len() as u64)
+        );
+        assert_eq!((m.tokens(), m.executed), (None, None));
         assert!(matches!(result, ReviewResult::Completed(_)));
         assert!(matches!(cli.preflight(&job).await, Err(Error::Uncertain)));
         assert_eq!(

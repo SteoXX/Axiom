@@ -18,6 +18,8 @@ fn fixture() -> (Run, Value) {
         first: Some(TurnId(
             "run:thread:mcp%3A82f3adb5-10a2-4aa3-88dc-cfe364151c28:ordinal:1".into(),
         )),
+        first_measurement: None,
+        second_measurement: None,
         answer_key: None,
         second: None,
         phase: Phase::Asking,
@@ -248,5 +250,26 @@ async fn one_turn_preflight_requires_all_launch_and_observation_flags() {
             require_thread_flags(&Help(missing)).await,
             Err(Error::Unavailable)
         );
+    }
+}
+
+#[test]
+fn usage_only_counts_this_turn_and_does_not_trust_unknown_fields() {
+    let (run, mut body) = fixture();
+    body["usage"] = json!({"inputTokens": 999});
+    body["messages"][1]["text"] = json!("{\"question\":\"Città?\"}");
+    body["messages"].as_array_mut().unwrap().push(json!({
+        "role":"assistant", "runId":"different", "text":"unrelated"
+    }));
+    for (status, response) in [("running", None), ("completed", Some(22))] {
+        body["thread"]["status"] = json!(status);
+        let report: Report = serde_json::from_value(body.clone()).unwrap();
+        let m = report
+            .observe(&run, run.thread.unwrap())
+            .unwrap()
+            .measurement
+            .unwrap();
+        assert_eq!(m.response_bytes, response);
+        assert_eq!((m.input, m.tool_calls, m.observed), (None, None, None));
     }
 }
