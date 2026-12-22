@@ -39,8 +39,15 @@ pub(super) async fn read(
     run: RunId,
     policy: UsagePolicy,
 ) -> Result<UsageAdmission, Error> {
-    let key = run.to_string();
-    let elapsed = elapsed_seconds(db, &key, &policy).await?;
+    read_key(db, &run.to_string(), policy).await
+}
+
+pub(super) async fn read_key(
+    db: &mut SqliteConnection,
+    key: &str,
+    policy: UsagePolicy,
+) -> Result<UsageAdmission, Error> {
+    let elapsed = elapsed_seconds(db, key, &policy).await?;
     let mut per_role = BTreeMap::new();
     if policy.needs_counts(elapsed) {
         let counts: Vec<(String, i64)> = sqlx::query_as(

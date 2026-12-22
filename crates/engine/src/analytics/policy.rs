@@ -49,6 +49,20 @@ impl UsagePolicy {
         self.requires_tokens |= enabled(Flag::RequireTokenAccounting);
     }
 
+    /// A voluntary review can discover a blocker. A subsequent correction
+    /// invalidates the old assessment and must leave room for a fresh one.
+    pub fn apply_workflow(
+        &mut self,
+        workflow: crate::history::Workflow,
+        automated: bool,
+        fixed_repair: bool,
+        product: bool,
+        review_started: bool,
+    ) {
+        self.reserve_review = workflow == crate::history::Workflow::Planning
+            && (self.reserve_review || automated || fixed_repair || product || review_started);
+    }
+
     fn limit(&self, key: Limit) -> Option<u64> {
         self.limits.get(&key).and_then(|&value| key.ai_value(value))
     }

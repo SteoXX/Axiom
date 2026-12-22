@@ -880,7 +880,7 @@ for (const language of [initialLanguage, nextLanguage]) {
     const group = await waitFor("#analytics-group");
     group.focus();
     if (document.activeElement !== group) throw new Error("Cannot focus usage grouping");
-    for (const axis of ["agent", "model", "feature", "role"]) {
+    for (const axis of ["agent", "model", "observed", "executed", "feature", "role"]) {
         group.value = axis;
         group.dispatchEvent(new Event("change", { bubbles: true }));
         const table = await waitFor(`[data-axis="${axis}"] table`);
@@ -889,7 +889,7 @@ for (const language of [initialLanguage, nextLanguage]) {
             throw new Error("Incorrect start grouping or simulation label");
         }
         const groups = table.querySelectorAll(".group-runs");
-        if (groups.length !== (axis === "feature" ? 2 : 1)) throw new Error("Wrong usage group count");
+        if (groups.length !== (["observed", "feature"].includes(axis) ? 2 : 1)) throw new Error("Wrong usage group count");
         if (axis === "model" && !groups[0].textContent.includes("sol")) throw new Error("Lost requested model");
         if (axis === "feature") {
             groups[0].focus();

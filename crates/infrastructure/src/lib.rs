@@ -468,7 +468,7 @@ impl Journal for SqliteJournal {
             return Err(Error::Stale);
         }
         let run = event.run;
-        history::record(&mut tx, event, None)
+        let key = history::record(&mut tx, event, None)
             .await
             .map_err(|_| Error::Storage)?;
         let preparation = match next.phase {
@@ -477,7 +477,10 @@ impl Journal for SqliteJournal {
             _ => None,
         };
         if let Some(measurement) = preparation {
-            let admission = ai_usage::current(&mut tx, run)
+            let limits = history::run_limits_for_key(&mut tx, &key)
+                .await
+                .map_err(|_| Error::Storage)?;
+            let admission = ai_usage::read_key(&mut tx, &key, limits.ai)
                 .await
                 .map_err(|_| Error::Storage)?;
             if !admission.allows(axiom_engine::analytics::Role::Clarification, 0)

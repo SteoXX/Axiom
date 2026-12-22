@@ -283,7 +283,7 @@ async fn usage_denials(
         if matches!(scheduled.state, TaskState::Queued(_))
             && axiom_engine::execution::writer(task).is_some()
         {
-            let role = if schedule.derived.contains_key(&task.id) {
+            let role = if plan.repair.is_some() || schedule.derived.contains_key(&task.id) {
                 AiRole::Repair
             } else {
                 AiRole::Worker

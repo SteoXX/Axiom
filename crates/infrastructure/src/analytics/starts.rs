@@ -68,6 +68,7 @@ pub(super) async fn read(
         Option<String>,
         Option<String>,
         Option<i64>,
+        Option<String>,
     );
     let rows: Vec<Row> = sqlx::query_as(include_str!("starts.sql"))
         .bind(project.to_string())
@@ -91,6 +92,7 @@ pub(super) async fn read(
         point,
         decision,
         prepared_bytes,
+        preparation,
     ) in rows
     {
         let role = serde_json::from_str::<Role>(&role).map_err(storage)?;
@@ -100,7 +102,15 @@ pub(super) async fn read(
             .map(serde_json::from_str)
             .transpose()
             .map_err(storage)?;
-        let mut measurement = binding.as_ref().and_then(|b| b.measurement);
+        let mut measurement = preparation
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(storage)?;
+        Measurement::enrich(
+            &mut measurement,
+            binding.as_ref().and_then(|b| b.measurement),
+        );
         let observed: Option<Model> = serde_json::from_str(&observed_route).map_err(storage)?;
         if let Some(observed) = observed
             && binding.is_some()

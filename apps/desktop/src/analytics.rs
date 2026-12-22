@@ -115,6 +115,7 @@ fn Providers(language: Language, rows: Vec<Usage>, single: bool) -> Element {
 fn Detail(
     project: ProjectId,
     run: Run,
+    selection: Option<turns::Selection>,
     language: Language,
     archived: bool,
     saved: EventHandler<()>,
@@ -148,7 +149,7 @@ fn Detail(
                     span {small {{l.translated("Automatic repair batches","Cicli di correzione automatici")}} "{inputs.automatic_correction_batches}"}
                 }
             }
-            {turns::detail(l,&run)}
+            {turns::detail(l,&run,selection)}
             details {class:"run-usage",
                 summary {{l.translated("Decisions and permissions","Decisioni e autorizzazioni")}}
                 if let Some(i)=run.inputs {
@@ -207,7 +208,7 @@ pub(crate) fn Analytics(
         }
     });
     let mut cohort = use_signal(|| None::<Provider>);
-    let mut matching = use_signal(Vec::<RunId>::new);
+    let mut matching = use_signal(|| None::<turns::Selection>);
     let selection = use_memo(move || {
         source.read().as_ref().map(|result| {
             let filter = cohort();
@@ -260,7 +261,7 @@ pub(crate) fn Analytics(
                         {l.translated("Runs by provider","Esecuzioni per fornitore")}
                         select {id:"analytics-provider",value:match cohort(){None=>"all",Some(Provider::T3Codex)=>"t3",Some(Provider::Simulation)=>"simulation",_=>"unknown"},
                             onchange:move|e|{
-                                matching.set(vec![]);cohort.set(match e.value().as_str(){"simulation"=>Some(Provider::Simulation),"t3"=>Some(Provider::T3Codex),"unknown"=>Some(Provider::Unknown),_=>None});receipt.set(None);
+                                matching.set(None);cohort.set(match e.value().as_str(){"simulation"=>Some(Provider::Simulation),"t3"=>Some(Provider::T3Codex),"unknown"=>Some(Provider::Unknown),_=>None});receipt.set(None);
                             },
                             option {value:"all",{l.translated("All","Tutti")}}
                             option {value:"t3","T3 Code · Codex"}
@@ -286,8 +287,8 @@ pub(crate) fn Analytics(
                 Some(Ok(report)) if report.runs.is_empty()=>rsx!{p {role:"status",{l.translated("No runs in this selection.","Nessuna esecuzione in questa selezione.")}}},
                 Some(Ok(report))=>{
                     let totals=report.totals();
-                    let ids=matching.read();
-                    let runs=report.runs.iter().filter(|r|ids.is_empty() || ids.contains(&r.run)).collect::<Vec<_>>();
+                    let group=matching();
+                    let runs=report.runs.iter().filter(|r|group.is_none_or(|g|g.includes(r))).collect::<Vec<_>>();
                     let selected=runs.iter().copied().find(|r|Some(r.run)==active).or_else(||runs.first().copied());
                     rsx!{
                         Summary {language,totals:totals.clone()}
@@ -299,8 +300,8 @@ pub(crate) fn Analytics(
                         div {class:"analytics-split",
                             div {class:"analytics-list",
                                 h2 {{l.translated("Inspect a run","Esamina un’esecuzione")}}
-                                if !ids.is_empty() {
-                                    button {id:"analytics-all-runs",class:"text-link",onclick:move |_|matching.set(vec![]),
+                                if group.is_some() {
+                                    button {id:"analytics-all-runs",class:"text-link",onclick:move |_|matching.set(None),
                                         {l.translated("Show all runs","Mostra tutte le esecuzioni")}
                                     }
                                 }
@@ -318,7 +319,7 @@ pub(crate) fn Analytics(
                                 }
                             }
                             if let Some(current)=selected {
-                                Detail {key:"{current.run}",project,run:current.clone(),language,archived,saved:move |_|source.restart(),navigate,focus}
+                                Detail {key:"{current.run}",project,run:current.clone(),selection:group,language,archived,saved:move |_|source.restart(),navigate,focus}
                             }
                         }
                     }

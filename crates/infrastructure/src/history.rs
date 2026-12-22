@@ -64,7 +64,7 @@ pub(super) async fn record(
     db: &mut SqliteConnection,
     event: Event,
     legacy_date: Option<&str>,
-) -> Result<(), Error> {
+) -> Result<String, Error> {
     let mut run = event.run.to_string();
     let mut request = event.request.id.to_string();
     let intent = encode(&event.request)?;
@@ -153,7 +153,7 @@ pub(super) async fn record(
             .await
             .map_err(storage)?;
     }
-    Ok(())
+    Ok(run)
 }
 
 /// A failed read changes confidence in a future release, never capacity
@@ -248,7 +248,7 @@ pub(super) async fn run_limits_for_key(
 ) -> Result<RunLimits, Error> {
     use axiom_engine::settings::{EffectiveSettings, Limit, Settings};
     let (owner, snapshot, workflow): (Option<String>, Option<String>, String) = sqlx::query_as(
-        "SELECT project_id,settings,json_extract(intent,'$.workflow')
+        "SELECT project_id,settings,json_quote(json_extract(intent,'$.workflow'))
          FROM runs JOIN requests USING(request_id) WHERE run_id=?",
     )
     .bind(key)
@@ -341,22 +341,25 @@ pub(super) async fn run_limits_for_key(
     // needs no persistent fence. No other AI control can be relaxed this way.
     ai.limits
         .insert(Limit::TokenWarningK, limit(Limit::TokenWarningK)?);
-    if workflow == "Planning" && !ai.reserve_review {
-        // These workflows need an independent assessment even when both
-        // publication preference layers explicitly disable optional review.
-        ai.reserve_review = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM feature_automation WHERE run_id=?1
-              UNION ALL SELECT 1 FROM planning p WHERE p.run_id=?1 AND
-                (json_type(p.state,'$.workspace.plan.repair')='text'
-                 OR EXISTS(SELECT 1 FROM json_each(p.state,'$.workspace.plan.impacts') i
-                           WHERE i.value='NewProduct')))",
-        )
-        .bind(key)
-        .fetch_one(&mut *db)
-        .await
-        .map_err(storage)?;
-    }
-    ai.reserve_review &= workflow == "Planning";
+    let workflow: Workflow = decode(&workflow)?;
+    let (automation, fixed, product, reviewed) =
+        if workflow == Workflow::Planning && !ai.reserve_review {
+            sqlx::query_as::<_, (bool, bool, bool, bool)>(
+                "SELECT EXISTS(SELECT 1 FROM feature_automation WHERE run_id=?1),
+                    EXISTS(SELECT 1 FROM planning p WHERE p.run_id=?1
+                        AND json_type(p.state,'$.workspace.plan.repair')='text'),
+                    EXISTS(SELECT 1 FROM planning p, json_each(p.state,'$.workspace.plan.impacts') i
+                        WHERE p.run_id=?1 AND i.value='NewProduct'),
+                    EXISTS(SELECT 1 FROM review_events WHERE run_id=?1)",
+            )
+            .bind(key)
+            .fetch_one(&mut *db)
+            .await
+            .map_err(storage)?
+        } else {
+            Default::default()
+        };
+    ai.apply_workflow(workflow, automation, fixed, product, reviewed);
     Ok(RunLimits {
         owner,
         global: limit(Limit::GlobalAgents)?,

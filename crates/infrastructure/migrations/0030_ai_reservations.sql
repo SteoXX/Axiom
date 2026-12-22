@@ -3,6 +3,7 @@
 CREATE VIEW IF NOT EXISTS ai_reservations AS
 WITH writers AS (
     SELECT s.run_id, s.operation, s.sequence, s.recorded_at,
+           json_type(p.state,'$.workspace.plan.repair')='text' AS fixed_repair,
            json_extract(t.value,'$.id') AS task,
            json_extract(t.value,'$.attempts') > 1 AS retry,
            EXISTS (
@@ -51,11 +52,11 @@ SELECT p.run_id, 'Planning' AS role, NULL AS task, NULL AS operation,
           AND json_type(n.state,'$.binding')='object'
           AND coalesce(json_extract(n.state,'$.state') NOT IN ('Launching','Running','NativePending'),0)
         ) AS ended_at, json_extract(p.state,'$.prepared_prompt_bytes') AS prepared_bytes,
-       p.recorded_at AS launched_at
+       p.recorded_at AS launched_at, NULL AS prepared_measurement
 FROM planning p WHERE json_extract(p.state,'$.state')='Launching'
 
 UNION ALL
-SELECT w.run_id, CASE w.fix WHEN 1 THEN 'Repair' ELSE 'Worker' END, w.task, w.operation,
+SELECT w.run_id, CASE WHEN w.fix OR w.fixed_repair THEN 'Repair' ELSE 'Worker' END, w.task, w.operation,
        w.recorded_at, w.sequence, NULL, json_extract(n.state,'$.profile'),
        json_object('Worker',json_object('operation',w.operation,'task',w.task,
                    'fix',json(CASE w.fix WHEN 1 THEN 'true' ELSE 'false' END))),
@@ -64,7 +65,7 @@ SELECT w.run_id, CASE w.fix WHEN 1 THEN 'Repair' ELSE 'Worker' END, w.task, w.op
         AND json_extract(ended.state,'$.binding.status') IN ('Completed','Failed','Interrupted')),
        json_extract(n.state,'$.prompt_bytes'),
        (SELECT min(launch.recorded_at) FROM worker_steps launch WHERE launch.operation=w.operation
-        AND json_extract(launch.state,'$.phase')='Launching')
+        AND json_extract(launch.state,'$.phase')='Launching'), NULL
 FROM writers w
 LEFT JOIN worker_steps n ON n.operation=w.operation AND n.revision=(
     SELECT max(revision) FROM worker_steps WHERE operation=w.operation
@@ -79,7 +80,9 @@ SELECT r.run_id, 'Review', NULL, r.operation, r.recorded_at, r.revision, NULL,
         WHERE n.run_id=r.run_id AND n.operation=r.operation
           AND json_type(n.state,'$.binding')='object'
         ORDER BY n.revision DESC LIMIT 1),
-       1, (SELECT i.review_retry FROM run_inputs i WHERE i.command_id=r.command_id AND i.run_id=r.run_id),
+       1, EXISTS(SELECT 1 FROM review_events prior
+                 WHERE prior.run_id=r.run_id AND prior.schedule_sequence=r.schedule_sequence
+                   AND prior.revision<r.revision AND json_extract(prior.state,'$.stage')='Launching'),
        0, (SELECT json_extract(n.state,'$.observed_route') FROM review_events n
            WHERE n.run_id=r.run_id AND n.operation=r.operation
              AND json_type(n.state,'$.observed_route')='text'
@@ -88,7 +91,7 @@ SELECT r.run_id, 'Review', NULL, r.operation, r.recorded_at, r.revision, NULL,
         WHERE n.run_id=r.run_id AND n.operation=r.operation
           AND json_type(n.state,'$.binding')='object'
           AND json_extract(n.state,'$.stage') IN ('Reviewed','Failed','Stale','Exhausted')),
-       json_extract(r.state,'$.job.context.input_bytes'), r.recorded_at
+       json_extract(r.state,'$.job.context.input_bytes'), r.recorded_at, NULL
 FROM review_events r WHERE json_extract(r.state,'$.stage')='Launching'
 
 UNION ALL
@@ -100,7 +103,7 @@ SELECT f.run_id, 'Worker', NULL, NULL, f.recorded_at, f.revision, NULL, f.model,
        json_extract(f.state,'$.phase')='Launching', NULL, 0, NULL,
        (SELECT min(n.recorded_at) FROM direct_features n WHERE n.run_id=f.run_id
         AND json_extract(n.state,'$.binding.status') IN ('Completed','Failed','Interrupted')),
-       json_extract(f.state,'$.prompt_bytes'), f.recorded_at
+       json_extract(f.state,'$.prompt_bytes'), f.recorded_at, NULL
 FROM direct_features f WHERE f.revision=(
     SELECT n.revision FROM direct_features n
     WHERE n.run_id=f.run_id AND (json_extract(n.state,'$.phase')='Launching'
@@ -120,7 +123,7 @@ SELECT c.run_id, 'Clarification', NULL, NULL, c.recorded_at, c.revision, NULL, c
        (SELECT min(n.recorded_at) FROM clarifications_by_run n
         WHERE n.run_id=c.run_id AND json_type(n.state,'$.first')='text'
           AND json_extract(n.state,'$.phase') IN ('Waiting','Interrupted','Failed','InvalidReply')),
-       json_extract(c.state,'$.first_measurement.prompt_bytes'), c.recorded_at
+       json_extract(c.state,'$.first_measurement.prompt_bytes'), c.recorded_at, json_extract(c.state,'$.first_measurement')
 FROM clarifications_by_run c WHERE c.revision=(
     SELECT n.revision FROM clarifications_by_run n
     WHERE n.run_id=c.run_id AND (json_extract(n.state,'$.phase')='Launching'
@@ -140,7 +143,7 @@ SELECT c.run_id, 'Clarification', NULL, NULL, c.recorded_at, c.revision, NULL, c
        (SELECT min(n.recorded_at) FROM clarifications_by_run n
         WHERE n.run_id=c.run_id AND json_type(n.state,'$.second')='text'
           AND json_extract(n.state,'$.phase') IN ('Completed','Interrupted','Failed','InvalidReply')),
-       json_extract(c.state,'$.second_measurement.prompt_bytes'), c.recorded_at
+       json_extract(c.state,'$.second_measurement.prompt_bytes'), c.recorded_at, json_extract(c.state,'$.second_measurement')
 FROM clarifications_by_run c WHERE c.revision=(
     SELECT n.revision FROM clarifications_by_run n
     WHERE n.run_id=c.run_id AND (json_extract(n.state,'$.phase')='Sending'

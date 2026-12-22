@@ -30,6 +30,48 @@ enum Axis {
     Agent,
     Feature,
     Model,
+    Observed,
+    Executed,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Key {
+    Role(Role),
+    Agent(Option<axiom_engine::ids::ProfileId>, Option<u32>),
+    Feature(Option<axiom_engine::ids::RequestId>, Option<RunId>),
+    Model(Option<axiom_engine::planning::Model>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Selection {
+    axis: Axis,
+    simulated: bool,
+    key: Key,
+}
+
+impl Selection {
+    fn new(axis: Axis, run: &Run, s: &Start) -> Self {
+        let simulated = s.measurement.is_some_and(|m| m.simulated);
+        let key = match axis {
+            Axis::Agent => Key::Agent(s.agent_id, s.agent_revision),
+            Axis::Feature => Key::Feature(run.request, run.request.is_none().then_some(run.run)),
+            Axis::Role => Key::Role(s.role),
+            Axis::Model => Key::Model(s.requested),
+            Axis::Observed => Key::Model(s.measurement.and_then(|m| m.observed)),
+            Axis::Executed => Key::Model(s.measurement.and_then(|m| m.executed)),
+        };
+        Self {
+            axis,
+            simulated,
+            key,
+        }
+    }
+
+    pub(super) fn includes(self, run: &Run) -> bool {
+        run.starts
+            .iter()
+            .any(|s| Self::new(self.axis, run, s) == self)
+    }
 }
 
 fn group(l: Language, axis: Axis, run: &Run, s: &Start) -> (String, String) {
@@ -45,10 +87,14 @@ fn group(l: Language, axis: Axis, run: &Run, s: &Start) -> (String, String) {
                 s.agent_id.map(|id| id.to_string()).unwrap_or_default(),
             )
         }
-        Axis::Model => (
-            s.requested
-                .map_or(l.unknown_metric(), |m| l.model(m))
-                .to_owned(),
+        Axis::Model | Axis::Observed | Axis::Executed => (
+            match axis {
+                Axis::Observed => s.measurement.and_then(|m| m.observed),
+                Axis::Executed => s.measurement.and_then(|m| m.executed),
+                _ => s.requested,
+            }
+            .map_or(l.unknown_metric(), |m| l.model(m))
+            .to_owned(),
             String::new(),
         ),
         Axis::Feature => (
@@ -89,7 +135,7 @@ fn cells(l: Language, starts: &[&Start]) -> Element {
 pub(super) fn Breakdown(
     language: Language,
     report: Report,
-    mut matching: Signal<Vec<RunId>>,
+    mut matching: Signal<Option<Selection>>,
 ) -> Element {
     let l = language;
     let mut axis = use_signal(|| Axis::Role);
@@ -106,6 +152,16 @@ pub(super) fn Breakdown(
             "model",
             l.translated("Requested model", "Modello richiesto"),
         ),
+        (
+            Axis::Observed,
+            "observed",
+            l.translated("Configuration read back", "Configurazione rilevata"),
+        ),
+        (
+            Axis::Executed,
+            "executed",
+            l.translated("Executed model", "Modello eseguito"),
+        ),
     ];
     let by = labels
         .iter()
@@ -121,7 +177,7 @@ pub(super) fn Breakdown(
             section
                 .entry(group(l, axis(), run, s))
                 .or_insert_with(Vec::new)
-                .push((run.run, s));
+                .push((run, s));
         }
     }
     rsx! {
@@ -133,7 +189,7 @@ pub(super) fn Breakdown(
                     select {id:"analytics-group", value:by,onchange:move|e|{
                             if let Some((kind,_,_))=labels.iter().find(|(_,key,_)|*key==e.value()) {
                                 axis.set(*kind);
-                                matching.set(vec![]);
+                                matching.set(None);
                             }
                         },
                         for (_,value,label) in labels { option {value,"{label}"} }
@@ -166,13 +222,13 @@ pub(super) fn Breakdown(
                                     tr {class:"ai-total",th {scope:"row",{l.translated("Selection","Selezione")}} {cells(l,&all)}}
                                     for ((name,id),starts) in rows {
                                         {{
-                                            let ids=starts.iter().map(|(id,_)|*id).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-                                            let active=*matching.read()==ids;
+                                            let selection=Selection::new(axis(),starts[0].0,starts[0].1);
+                                            let active=matching()==Some(selection);
                                             let entries=starts.iter().map(|(_,s)|*s).collect::<Vec<_>>();
                                             rsx! {
                                                 tr {th {scope:"row",
                                                     button {class:"text-link group-runs",aria_pressed:active,
-                                                        onclick:move |_|matching.set(if active {vec![]} else {ids.clone()}),
+                                                        onclick:move |_|matching.set((!active).then_some(selection)),
                                                         "{name}" if !id.is_empty() {small {code {"{id}"}}}
                                                     }
                                                 } {cells(l,&entries)}}
@@ -237,7 +293,7 @@ fn receipt(l: Language, s: &Start) -> Element {
     }
 }
 
-pub(super) fn detail(l: Language, run: &Run) -> Element {
+pub(super) fn detail(l: Language, run: &Run, selection: Option<Selection>) -> Element {
     let b = &run.budget;
     rsx! {
         section {class:"ai-budget",
@@ -259,7 +315,7 @@ pub(super) fn detail(l: Language, run: &Run) -> Element {
                 if b.token_warning_reached {small {role:"status",class:"notice",{l.translated("Token threshold reached","Soglia di token raggiunta")}}}
             }
             if run.starts.is_empty() { small {{l.translated("No recorded AI starts.","Nessun avvio IA registrato.")}} }
-            for start in &run.starts { {receipt(l,start)} }
+            for start in run.starts.iter().filter(|s|selection.is_none_or(|filter|Selection::new(filter.axis,run,s)==filter)) { {receipt(l,start)} }
         }
     }
 }

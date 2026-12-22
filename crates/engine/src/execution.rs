@@ -82,6 +82,7 @@ fn worker_guidance(g: &Generation) -> Result<String, Error> {
 
 enum PromptSizing<'a> {
     Launch(&'a Path),
+    Correction(&'a Path),
     Minimum,
 }
 
@@ -90,12 +91,27 @@ enum PromptSizing<'a> {
 /// contains the fixed-width filename plus a root that is resolved later.
 /// Optional hints can disappear when the final path is longer.
 pub fn minimum_prompt_bytes(g: &Generation, task: &Task) -> Result<u64, Error> {
-    let request = compose(g, task, &worker_guidance(g)?, PromptSizing::Minimum)?;
+    sized_prompt_bytes(g, task, PromptSizing::Minimum, 40)
+}
+
+/// Reserve against the canonical profile root and the largest supported Git
+/// identity before spending a corrective cycle. Dispatch rechecks actual bytes.
+pub fn correction_prompt_bound(g: &Generation, task: &Task, root: &Path) -> Result<u64, Error> {
+    sized_prompt_bytes(g, task, PromptSizing::Correction(root), 64)
+}
+
+fn sized_prompt_bytes(
+    g: &Generation,
+    task: &Task,
+    sizing: PromptSizing<'_>,
+    width: usize,
+) -> Result<u64, Error> {
+    let request = compose(g, task, &worker_guidance(g)?, sizing)?;
     let id = uuid::Uuid::nil();
     let prompt = Run::render_prompt(
         id,
         &format!("axiom/{id}"),
-        &"0".repeat(40),
+        &"0".repeat(width),
         &request.prompt(),
     );
     Ok(prompt.len() as u64)
@@ -331,7 +347,7 @@ fn compose(
     // repair must include the canonical profile root before charging a cycle.
     let mut scoped = request.clone();
     let (root, sha_width) = match sizing {
-        PromptSizing::Launch(root) => (root, 64),
+        PromptSizing::Launch(root) | PromptSizing::Correction(root) => (root, 64),
         PromptSizing::Minimum => (Path::new(""), 40),
     };
     let mut has_prerequisites = false;
@@ -361,6 +377,10 @@ fn compose(
         scoped.brief.push_str(DISPOSITIONS);
         if scoped.fits() {
             request.brief.push_str(DISPOSITIONS);
+        } else {
+            scoped
+                .brief
+                .truncate(scoped.brief.len() - DISPOSITIONS.len());
         }
     }
     if !legacy_repair {
@@ -374,7 +394,11 @@ fn compose(
             }
         }
     }
-    Ok(request)
+    Ok(if matches!(sizing, PromptSizing::Correction(_)) {
+        scoped
+    } else {
+        request
+    })
 }
 
 /// Suggestions come from the frozen profile and do not narrow the approved

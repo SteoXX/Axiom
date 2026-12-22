@@ -485,3 +485,36 @@ async fn planning_and_original_local_tools_reserve_the_same_global_capacity() {
         clarification::Phase::Waiting
     );
 }
+
+#[tokio::test]
+async fn lost_clarification_ack_preserves_simulation_without_inventing_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let old: serde_json::Value = serde_json::from_str(include_str!("fixtures/m2-v4.json")).unwrap();
+    let mut run: clarification::Run =
+        serde_json::from_value(old["clarifications"].clone()).unwrap();
+    let project = db
+        .change_catalog(0, Change::Create("Fixture".into(), Some(run.project)))
+        .await
+        .unwrap()
+        .projects[0]
+        .id;
+    run.revision = 1;
+    run.phase = clarification::Phase::Launching;
+    run.first = None;
+    run.second = None;
+    run.thread = None;
+    run.answer_key = None;
+    run.first_measurement = Some(axiom_engine::analytics::Measurement::prompt("è", true));
+    clarification::Journal::append(&db, &run).await.unwrap();
+    let report = db.analytics(project).await.unwrap();
+    let row = &report.runs[0];
+    assert_eq!(row.starts.len(), 1);
+    assert_eq!(
+        row.providers[0].provider,
+        axiom_engine::analytics::Provider::Simulation
+    );
+    assert_eq!(row.providers[0].confirmed_turns, 0);
+    assert_eq!(row.starts[0].prepared_prompt_bytes, Some(2));
+    assert!(row.starts[0].binding.is_none());
+}

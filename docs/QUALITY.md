@@ -26,9 +26,9 @@ Use the User, Project or Next run layer for [AI limits](adr/034-turn-usage.md). 
 
 | Control | Effect |
 | --- | --- |
-| AI starts | Count the original reservations, including ambiguous launches. Inspection and deterministic checks spend no additional slot. A confirmed turn is a separate observation. |
-| Planning, implementation, correction, review, clarification | Each has its own cap. The second clarification on a thread spends another start. Corrections also obey the existing consecutive attempts and cycle stops. |
-| Independent review | Leave at least one total slot and one review slot before admitting other work when review is required. Publication requires review if either frozen or current policy demands it. A Next run override alone cannot waive that gate. An extra correction can require a new review. |
+| AI starts | Count each original reservation, including ambiguous launches. An imported confirmed turn without a reservation uses one slot and remains marked as binding-only. Inspection and deterministic checks spend no additional slot. A confirmed turn is a separate observation. |
+| Planning, implementation, correction, review, clarification | Each has its own cap. The second clarification on a thread spends another start. A promoted defect starts in the correction role. Subsequent corrections also obey the existing consecutive attempts and cycle stops. |
+| Independent review | Leave at least one total slot and one review slot before admitting other work when review is required. Publication requires review if either frozen or current policy demands it. A Next run override alone cannot waive that gate. Once a voluntary review starts, a correction must leave room for a fresh review. |
 | Start window | Whole minutes since run creation, including waiting and restart. Expiry prevents new dispatches. Running turns may continue. |
 | Prompt size | KiB per complete Axiom message, including the envelope. Zero prevents dispatch. The exact check before sending remains necessary when checkout paths become known. Never shorten a mandatory criterion, diagnostic record or review diff to pass a limit. |
 | Token alert | Thousands of input plus output tokens, checked after observation. A measured subtotal can trip the alert, even at zero. Missing coverage leaves the total unknown. The alert never authorizes or blocks work. |
