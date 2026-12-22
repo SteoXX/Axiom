@@ -78,7 +78,7 @@ async fn checkout(run: &Run) -> Result<&str, Error> {
 }
 
 fn title(run: &Run) -> String {
-    format!("Axiom feature {}", run.id)
+    run.title()
 }
 
 fn prompt(run: &Run, brief: &str) -> String {

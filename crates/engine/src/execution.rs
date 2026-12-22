@@ -72,10 +72,33 @@ pub fn request(g: &Generation, task: &Task) -> Result<Request, Error> {
 }
 
 pub(crate) fn request_at(g: &Generation, task: &Task, root: &Path) -> Result<Request, Error> {
-    let guidance = g
-        .agent(crate::profiles::Slot::Worker)?
-        .map_or_else(String::new, |p| p.guidance());
-    compose(g, task, &guidance, root)
+    compose(g, task, &worker_guidance(g)?, PromptSizing::Launch(root))
+}
+
+fn worker_guidance(g: &Generation) -> Result<String, Error> {
+    Ok(g.agent(crate::profiles::Slot::Worker)?
+        .map_or_else(String::new, |p| p.guidance()))
+}
+
+enum PromptSizing<'a> {
+    Launch(&'a Path),
+    Minimum,
+}
+
+/// Lower bound on T3 stdin before worktrees exist. Branch and operation IDs
+/// have fixed widths. Git IDs are at least 40 bytes. A detached prerequisite
+/// contains the fixed-width filename plus a root that is resolved later.
+/// Optional hints can disappear when the final path is longer.
+pub fn minimum_prompt_bytes(g: &Generation, task: &Task) -> Result<u64, Error> {
+    let request = compose(g, task, &worker_guidance(g)?, PromptSizing::Minimum)?;
+    let id = uuid::Uuid::nil();
+    let prompt = Run::render_prompt(
+        id,
+        &format!("axiom/{id}"),
+        &"0".repeat(40),
+        &request.prompt(),
+    );
+    Ok(prompt.len() as u64)
 }
 
 /// Sizing does not need or grant provider access. In particular a missing
@@ -89,7 +112,9 @@ pub(crate) fn check_worker_inputs(g: &Generation) -> Result<(), crate::planning:
         .and_then(|p| p.agents.get(&crate::profiles::Slot::Worker))
         .map_or_else(String::new, |p| p.guidance());
     for task in &plan.tasks {
-        if writer(task).is_some() && compose(g, task, &guidance, Path::new("")).is_err() {
+        if writer(task).is_some()
+            && compose(g, task, &guidance, PromptSizing::Launch(Path::new(""))).is_err()
+        {
             return Err(crate::planning::Invalid::WorkerContext(task.id.clone()));
         }
     }
@@ -184,7 +209,12 @@ fn render_repair_criteria(
     Ok(Some(acceptance))
 }
 
-fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<Request, Error> {
+fn compose(
+    g: &Generation,
+    task: &Task,
+    guidance: &str,
+    sizing: PromptSizing<'_>,
+) -> Result<Request, Error> {
     let scope = writer(task).ok_or(Error::InvalidInput)?;
     let repo = g
         .input
@@ -300,21 +330,30 @@ fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<R
     // filename as the detached copy. Planning knows only the filename. A
     // repair must include the canonical profile root before charging a cycle.
     let mut scoped = request.clone();
+    let (root, sha_width) = match sizing {
+        PromptSizing::Launch(root) => (root, 64),
+        PromptSizing::Minimum => (Path::new(""), 40),
+    };
+    let mut has_prerequisites = false;
     for read in task
         .scopes
         .iter()
         .filter(|s| s.repository != scope.repository)
     {
+        has_prerequisites = true;
         let path = root.join(Run::check_name(uuid::Uuid::nil()));
         prerequisite(
             &mut scoped,
             read,
-            &"0".repeat(64),
+            &"0".repeat(sha_width),
             path.to_str().ok_or(Error::InvalidInput)?,
         );
     }
     if !scoped.fits() {
         return Err(Error::InvalidInput);
+    }
+    if has_prerequisites && matches!(sizing, PromptSizing::Minimum) {
+        return Ok(scoped);
     }
     if legacy_repair {
         const DISPOSITIONS: &str =
@@ -325,15 +364,13 @@ fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<R
         }
     }
     if !legacy_repair {
-        let terms = planning_hints(g, task, scope);
-        let mut candidate = scoped;
-        for term in terms {
-            let previous = candidate.brief.len();
-            candidate.brief.push_str(&term);
-            if candidate.fits() {
-                request.brief.push_str(&term);
+        for hint in planning_hints(g, task, scope) {
+            let previous = scoped.brief.len();
+            scoped.brief.push_str(&hint);
+            if scoped.fits() {
+                request.brief.push_str(&hint);
             } else {
-                candidate.brief.truncate(previous);
+                scoped.brief.truncate(previous);
             }
         }
     }

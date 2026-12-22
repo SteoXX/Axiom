@@ -278,14 +278,22 @@ async fn usage_denials(
         .await
         .map_err(storage)?;
     let mut denied = BTreeSet::new();
-    for task in &generation.plan().ok_or(Error::Storage)?.tasks {
-        if axiom_engine::execution::writer(task).is_some() {
+    let plan = generation.plan().ok_or(Error::Storage)?;
+    for (task, scheduled) in plan.tasks.iter().zip(&schedule.tasks) {
+        if matches!(scheduled.state, TaskState::Queued(_))
+            && axiom_engine::execution::writer(task).is_some()
+        {
             let role = if schedule.derived.contains_key(&task.id) {
                 AiRole::Repair
             } else {
                 AiRole::Worker
             };
-            if !a.allows(role, 1) {
+            if !a.allows(role, 1)
+                || (a.caps_prompt()
+                    && !a.allows_prompt(
+                        axiom_engine::execution::minimum_prompt_bytes(generation, task).ok(),
+                    ))
+            {
                 denied.insert(task.id.clone());
             }
         }

@@ -592,3 +592,47 @@ async fn token_policy_observes_next_run_precedence_and_later_tightening() {
     );
     assert!(db.reserve(&scheduler::provider()).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn oversized_worker_prompt_denies_before_reserving_a_start() {
+    use axiom_engine::{
+        analytics::Role,
+        scheduler::{Blocked, TaskState},
+        settings::Limit,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    scheduler::set(db, project.id, Layer::NextRun, &[(Limit::AiStarts, 3)]).await;
+    let frozen = db.settings(project.id).await.unwrap().effective().unwrap();
+    let g = p
+        .request(&project, request, Model::SolMedium, frozen)
+        .await
+        .unwrap();
+    let mut worker = task(&g, "worker", &[]);
+    worker.objective =
+        "Keep the approved interface and verify the date filter preserves existing entries. "
+            .repeat(18);
+    let g = propose(&p, &g, vec![worker], &[]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    scheduler::set(db, project.id, Layer::Ceilings, &[(Limit::PromptKiB, 1)]).await;
+
+    let provider = scheduler::provider();
+    assert!(db.reserve(&provider).await.unwrap().is_none());
+    assert!(db.active().await.unwrap().is_empty());
+    let schedule = scheduler::view(db, &g).await;
+    assert_eq!(
+        schedule.tasks[0].state,
+        TaskState::Queued(Some(Blocked::Usage))
+    );
+    assert_eq!(schedule.tasks[0].attempts, 0);
+    let report = db.analytics(project.id).await.unwrap();
+    let run = &report.runs[0];
+    assert_eq!(run.budget.remaining_starts, Some(2));
+    assert!(run.starts.iter().all(|s| s.role != Role::Worker));
+
+    scheduler::set(db, project.id, Layer::Ceilings, &[(Limit::PromptKiB, 3)]).await;
+    assert!(db.reserve(&provider).await.unwrap().is_some());
+}
