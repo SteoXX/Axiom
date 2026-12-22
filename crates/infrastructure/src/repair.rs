@@ -118,7 +118,7 @@ pub(super) async fn extend(
         .filter(|task| axiom_engine::execution::writer(task).is_some())
         .count() as u64;
     if writers != 0 {
-        let a = crate::ai_usage::Admission::current(db, run)
+        let a = crate::ai_usage::current(db, run)
             .await
             .map_err(|_| Error::Storage)?;
         if !a.allows(axiom_engine::analytics::Role::Repair, writers) {

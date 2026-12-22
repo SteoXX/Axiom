@@ -465,7 +465,15 @@ async fn late_planner_receipts_keep_a_single_original_start_and_report_partial_u
     let crash = p.journal.analytics(project.id).await.unwrap();
     let pending = &crash.runs[0].starts[0];
     assert_eq!(pending.role, Role::Planning);
-    assert!(pending.prepared_prompt_bytes.unwrap() > 0);
+    let prepared = p
+        .journal
+        .generation(run)
+        .await
+        .unwrap()
+        .unwrap()
+        .prompt()
+        .unwrap();
+    assert_eq!(pending.prepared_prompt_bytes, Some(prepared.len() as u64));
     assert!(pending.binding.is_none());
     assert!(pending.measurement.is_none());
     p.journal.close().await;
@@ -504,6 +512,10 @@ async fn late_planner_receipts_keep_a_single_original_start_and_report_partial_u
     let report = db.analytics(project.id).await.unwrap();
     let run = &report.runs[0];
     assert_eq!(run.starts.len(), 1);
+    assert_eq!(
+        run.starts[0].prepared_prompt_bytes,
+        Some(prepared.len() as u64)
+    );
     assert_eq!(run.budget.observed_tokens, Some(1_600));
     assert_eq!(run.providers[0].tokens, Some(1_600));
     let measure = run.starts[0].measurement.unwrap();
@@ -634,5 +646,52 @@ async fn oversized_worker_prompt_denies_before_reserving_a_start() {
     assert!(run.starts.iter().all(|s| s.role != Role::Worker));
 
     scheduler::set(db, project.id, Layer::Ceilings, &[(Limit::PromptKiB, 3)]).await;
-    assert!(db.reserve(&provider).await.unwrap().is_some());
+    assert!(db.reserve(&provider).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn relaxing_a_temporary_usage_ceiling_cannot_restart_a_frozen_queue() {
+    use axiom_engine::settings::Limit;
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let g = scheduler::graph(&p, &project, &request, &["src"]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+
+    scheduler::set(db, project.id, Layer::Ceilings, &[(Limit::AiStarts, 1)]).await;
+    let provider = scheduler::provider();
+    assert!(db.reserve(&provider).await.unwrap().is_none());
+    let current = db.settings(project.id).await.unwrap();
+    let mut relaxed = current.ceilings;
+    relaxed.limits.remove(&Limit::AiStarts);
+    db.save_settings(project.id, current.revision, Layer::Ceilings, relaxed)
+        .await
+        .unwrap();
+    db.clone().close().await;
+    let reopened = SqliteJournal::open(dir.path()).await.unwrap();
+    let report = reopened.analytics(project.id).await.unwrap();
+    assert_eq!(report.runs[0].budget.remaining_starts, Some(0));
+    assert!(reopened.reserve(&provider).await.unwrap().is_none());
+    let p = Planner {
+        journal: reopened,
+        threads: Fixture::default(),
+    };
+    let next = scheduler::graph(&p, &project, &request, &["src"]).await;
+    p.journal
+        .enqueue(RequestId::new(), &next, Default::default(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        p.journal
+            .reserve(&provider)
+            .await
+            .unwrap()
+            .unwrap()
+            .generation
+            .input
+            .run,
+        next.input.run
+    );
 }

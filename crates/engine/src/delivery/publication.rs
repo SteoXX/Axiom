@@ -11,7 +11,7 @@ use crate::{
     ids::{RepositoryId, RunId},
     implementation::CommitId,
     inspection::Candidate,
-    settings::{EffectiveSettings, Flag},
+    settings::EffectiveSettings,
 };
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
@@ -116,11 +116,7 @@ pub struct Evidence<'a> {
 
 impl Evidence<'_> {
     fn review_required(&self) -> bool {
-        [self.frozen, self.current].iter().any(|s| {
-            s.flags
-                .get(&Flag::IndependentReview)
-                .is_none_or(|f| f.value)
-        })
+        crate::settings::independent_review_required(self.frozen, self.current)
     }
 
     /// Local evidence is identical at preview and dispatch. Only the latter

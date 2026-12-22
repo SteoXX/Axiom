@@ -245,7 +245,7 @@ async fn admission<'a>(
     g: &Generation,
     provider: &'a Provider,
     held: &'a [Launch],
-) -> Result<(Admission<'a>, ai_usage::Policy), Error> {
+) -> Result<(Admission<'a>, axiom_engine::analytics::UsagePolicy), Error> {
     let current_grants = match planning::guard(db, g).await {
         Ok(()) => true,
         Err(plan::Error::Stale) => false,
@@ -272,9 +272,9 @@ async fn usage_denials(
     db: &mut SqliteConnection,
     schedule: &Schedule,
     generation: &Generation,
-    policy: ai_usage::Policy,
+    policy: axiom_engine::analytics::UsagePolicy,
 ) -> Result<BTreeSet<TaskId>, Error> {
-    let a = ai_usage::Admission::read(db, schedule.run, policy)
+    let a = ai_usage::read(db, schedule.run, policy)
         .await
         .map_err(storage)?;
     let mut denied = BTreeSet::new();

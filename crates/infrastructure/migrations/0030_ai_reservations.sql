@@ -50,7 +50,8 @@ SELECT p.run_id, 'Planning' AS role, NULL AS task, NULL AS operation,
           AND json_extract(n.state,'$.revision')=json_extract(p.state,'$.revision')
           AND json_type(n.state,'$.binding')='object'
           AND coalesce(json_extract(n.state,'$.state') NOT IN ('Launching','Running','NativePending'),0)
-        ) AS ended_at, NULL AS prepared_bytes, p.recorded_at AS launched_at
+        ) AS ended_at, json_extract(p.state,'$.prepared_prompt_bytes') AS prepared_bytes,
+       p.recorded_at AS launched_at
 FROM planning p WHERE json_extract(p.state,'$.state')='Launching'
 
 UNION ALL
@@ -86,7 +87,7 @@ SELECT r.run_id, 'Review', NULL, r.operation, r.recorded_at, r.revision, NULL,
        (SELECT min(n.recorded_at) FROM review_events n
         WHERE n.run_id=r.run_id AND n.operation=r.operation
           AND json_type(n.state,'$.binding')='object'
-          AND json_extract(n.state,'$.stage') IN ('Reviewed','Failed','Stale')),
+          AND json_extract(n.state,'$.stage') IN ('Reviewed','Failed','Stale','Exhausted')),
        json_extract(r.state,'$.job.context.input_bytes'), r.recorded_at
 FROM review_events r WHERE json_extract(r.state,'$.stage')='Launching'
 

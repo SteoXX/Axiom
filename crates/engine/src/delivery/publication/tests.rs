@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     decisions::Autonomy,
     ids::{OperationId, RequestId},
-    settings::Settings,
+    settings::{Flag, Settings},
 };
 use Decision::{Apply, Blocked, Merged};
 use Effect::{Create, Merge, Push};

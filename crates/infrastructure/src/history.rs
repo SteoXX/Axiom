@@ -235,7 +235,7 @@ pub(super) struct RunLimits {
     depth: u16,
     pub attempts: u16,
     pub cycles: u16,
-    pub ai: crate::ai_usage::Policy,
+    pub ai: axiom_engine::analytics::UsagePolicy,
 }
 
 pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<RunLimits, Error> {
@@ -276,7 +276,7 @@ pub(super) async fn run_limits_for_key(
     let mut inherited = Settings::default();
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT scope, overrides FROM preferences p
-         WHERE ((scope='user' AND owner='') OR (scope='project' AND owner=?1))
+         WHERE (((scope='user' OR scope='ceilings') AND owner='') OR (scope='project' AND owner=?1))
          AND revision=(SELECT max(revision) FROM preferences
                        WHERE scope=p.scope AND owner=p.owner AND revision<=?2)",
     )
@@ -289,6 +289,7 @@ pub(super) async fn run_limits_for_key(
         match scope.as_str() {
             "user" => inherited.user = decode(&data)?,
             "project" => inherited.project = decode(&data)?,
+            "ceilings" => inherited.ceilings = decode(&data)?,
             _ => return Err(Error::Storage),
         }
     }
@@ -312,10 +313,50 @@ pub(super) async fn run_limits_for_key(
         }
         Ok(saved.min(cap))
     };
-    let token_flag = axiom_engine::settings::Flag::RequireTokenAccounting;
-    let requires_tokens = frozen.flags.get(&token_flag).is_some_and(|f| f.value)
-        || (live.flags.get(&token_flag).is_some_and(|f| f.value)
-            && !inherited.requested_flag(token_flag).value);
+    let mut ai = axiom_engine::analytics::UsagePolicy::from_settings(&frozen, &live);
+    let mut later = inherited.clone();
+    let changes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT scope,overrides FROM preferences
+         WHERE revision>?2
+           AND (((scope='user' OR scope='ceilings') AND owner='') OR (scope='project' AND owner=?1))
+         ORDER BY revision",
+    )
+    .bind(&owner)
+    .bind(frozen.revision)
+    .fetch_all(&mut *db)
+    .await
+    .map_err(storage)?;
+    for (scope, data) in changes {
+        let before = later.clone();
+        let value = decode(&data)?;
+        match scope.as_str() {
+            "user" => later.user = value,
+            "project" => later.project = value,
+            "ceilings" => later.ceilings = value,
+            _ => return Err(Error::Storage),
+        }
+        ai.tighten(&before, &later);
+    }
+    // A warning is advisory, so resolving its latest tighter threshold
+    // needs no persistent fence. No other AI control can be relaxed this way.
+    ai.limits
+        .insert(Limit::TokenWarningK, limit(Limit::TokenWarningK)?);
+    if workflow == "Planning" && !ai.reserve_review {
+        // These workflows need an independent assessment even when both
+        // publication preference layers explicitly disable optional review.
+        ai.reserve_review = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM feature_automation WHERE run_id=?1
+              UNION ALL SELECT 1 FROM planning p WHERE p.run_id=?1 AND
+                (json_type(p.state,'$.workspace.plan.repair')='text'
+                 OR EXISTS(SELECT 1 FROM json_each(p.state,'$.workspace.plan.impacts') i
+                           WHERE i.value='NewProduct')))",
+        )
+        .bind(key)
+        .fetch_one(&mut *db)
+        .await
+        .map_err(storage)?;
+    }
+    ai.reserve_review &= workflow == "Planning";
     Ok(RunLimits {
         owner,
         global: limit(Limit::GlobalAgents)?,
@@ -323,19 +364,7 @@ pub(super) async fn run_limits_for_key(
         depth: limit(Limit::Depth)?,
         attempts: limit(Limit::Attempts)?,
         cycles: limit(Limit::RepairCycles)?,
-        ai: crate::ai_usage::Policy {
-            limits: Limit::AI
-                .into_iter()
-                .map(|key| Ok((key, limit(key)?)))
-                .collect::<Result<_, Error>>()?,
-            reserve_review: workflow == "Planning"
-                && [&frozen, &live].iter().any(|s| {
-                    s.flags
-                        .get(&axiom_engine::settings::Flag::IndependentReview)
-                        .is_none_or(|f| f.value)
-                }),
-            requires_tokens,
-        },
+        ai,
     })
 }
 

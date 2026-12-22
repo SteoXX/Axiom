@@ -167,6 +167,20 @@ pub struct EffectiveSettings {
     pub flags: BTreeMap<Flag, Resolved<bool>>,
 }
 
+/// Publication retains the stronger of frozen and current review requirements.
+/// A run override cannot waive the current delivery requirement by itself.
+pub fn independent_review_required(
+    frozen: &EffectiveSettings,
+    current: &EffectiveSettings,
+) -> bool {
+    [frozen, current].into_iter().any(|settings| {
+        settings
+            .flags
+            .get(&Flag::IndependentReview)
+            .is_none_or(|flag| flag.value)
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Invalid {
     ZeroConcurrency,
@@ -319,6 +333,29 @@ impl Settings {
 mod tests {
     use super::*;
     use Limit::*;
+
+    #[test]
+    fn run_override_cannot_waive_the_current_publication_review_requirement() {
+        let mut settings = Settings::default();
+        settings
+            .next_run
+            .flags
+            .insert(Flag::IndependentReview, false);
+        let frozen = settings.effective().unwrap();
+        settings.next_run = Overrides::default();
+        assert!(independent_review_required(
+            &frozen,
+            &settings.effective().unwrap()
+        ));
+        settings
+            .project
+            .flags
+            .insert(Flag::IndependentReview, false);
+        assert!(!independent_review_required(
+            &frozen,
+            &settings.effective().unwrap()
+        ));
+    }
 
     #[test]
     fn preferences_can_be_raised_but_ceilings_always_win() {

@@ -160,7 +160,7 @@ impl Review {
 
 async fn check_review_budget(db: &mut sqlx::SqliteConnection, job: &Job) -> Result<(), Error> {
     let context = job.context.as_ref().ok_or(Error::InvalidInput)?;
-    let a = crate::ai_usage::Admission::current(db, job.packet.candidate.run)
+    let a = crate::ai_usage::current(db, job.packet.candidate.run)
         .await
         .map_err(storage)?;
     if !a.allows(

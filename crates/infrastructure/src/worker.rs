@@ -213,9 +213,17 @@ impl Journal for Attempt<'_> {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
+        if next.phase == Phase::Preparing {
+            let limits = crate::history::run_limits(&mut tx, self.launch.generation.input.run)
+                .await
+                .map_err(|_| Error::Storage)?;
+            if !limits.ai.allows_prompt(next.prompt_bytes) {
+                return Err(Error::Provider(ProviderError::Limit));
+            }
+        }
         if next.phase == Phase::Launching {
             let run = self.launch.generation.input.run;
-            let a = crate::ai_usage::Admission::current(&mut tx, run)
+            let a = crate::ai_usage::current(&mut tx, run)
                 .await
                 .map_err(|_| Error::Storage)?;
             let role: String = sqlx::query_scalar(

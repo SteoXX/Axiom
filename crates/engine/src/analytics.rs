@@ -2,6 +2,8 @@
 //! establishes a token count, a charge, or independent acceptance.
 mod inputs;
 mod measurement;
+mod policy;
+pub use policy::{UsageAdmission, UsagePolicy};
 mod start;
 use crate::{
     history::{Status, Workflow},

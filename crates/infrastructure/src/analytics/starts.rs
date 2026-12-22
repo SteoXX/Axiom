@@ -9,7 +9,7 @@ use axiom_engine::{
 };
 use axiom_engine::{
     linked::Target,
-    planning::{Generation, Model},
+    planning::Model,
     profiles::{Billing, Slot},
     routing::{Adapter, Point},
 };
@@ -68,7 +68,6 @@ pub(super) async fn read(
         Option<String>,
         Option<String>,
         Option<i64>,
-        i64,
     );
     let rows: Vec<Row> = sqlx::query_as(include_str!("starts.sql"))
         .bind(project.to_string())
@@ -92,7 +91,6 @@ pub(super) async fn read(
         point,
         decision,
         prepared_bytes,
-        ordinal,
     ) in rows
     {
         let role = serde_json::from_str::<Role>(&role).map_err(storage)?;
@@ -111,22 +109,6 @@ pub(super) async fn read(
                 .get_or_insert_with(Default::default)
                 .observed
                 .get_or_insert(observed);
-        }
-        let mut prepared_prompt_bytes: Option<u64> = prepared_bytes
-            .map(TryInto::try_into)
-            .transpose()
-            .map_err(storage)?;
-        if prepared_prompt_bytes.is_none() && binding.is_none() && role == Role::Planning {
-            // This is the original Launching row, never the latest amended plan.
-            let state: String =
-                sqlx::query_scalar("SELECT state FROM planning WHERE run_id=? AND sequence=?")
-                    .bind(&id)
-                    .bind(ordinal)
-                    .fetch_one(&mut *db)
-                    .await
-                    .map_err(storage)?;
-            let original: Generation = serde_json::from_str(&state).map_err(storage)?;
-            prepared_prompt_bytes = original.prompt().ok().map(|text| text.len() as u64);
         }
         let start = Start {
             role,
@@ -153,7 +135,10 @@ pub(super) async fn read(
                 .map(TryInto::try_into)
                 .transpose()
                 .map_err(storage)?,
-            prepared_prompt_bytes,
+            prepared_prompt_bytes: prepared_bytes
+                .map(TryInto::try_into)
+                .transpose()
+                .map_err(storage)?,
             retry,
             continuation,
             reserved,

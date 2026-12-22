@@ -477,7 +477,7 @@ impl Journal for SqliteJournal {
             _ => None,
         };
         if let Some(measurement) = preparation {
-            let admission = ai_usage::Admission::current(&mut tx, run)
+            let admission = ai_usage::current(&mut tx, run)
                 .await
                 .map_err(|_| Error::Storage)?;
             if !admission.allows(axiom_engine::analytics::Role::Clarification, 0)
@@ -587,7 +587,7 @@ impl feature::Journal for SqliteJournal {
             .map_err(|_| feature::Error::Storage)?;
         if starts && !next.cancelled {
             let preparing = next.phase == feature::Phase::Preparing;
-            let a = ai_usage::Admission::current(&mut tx, run)
+            let a = ai_usage::current(&mut tx, run)
                 .await
                 .map_err(|_| feature::Error::Storage)?;
             if !a.allows(axiom_engine::analytics::Role::Worker, u64::from(preparing))

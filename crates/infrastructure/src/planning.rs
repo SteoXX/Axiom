@@ -107,9 +107,30 @@ pub(super) async fn persist(
     db: &mut sqlx::SqliteConnection,
     next: &Generation,
 ) -> Result<(), Error> {
+    persist_with_prompt(db, next, prepared_bytes(next)).await
+}
+
+fn prepared_bytes(next: &Generation) -> Option<i64> {
+    if next.state != State::Launching {
+        return None;
+    }
+    // A legacy or synthetic snapshot may not support today's encoder. An
+    // absent measurement must not change its original receipt semantics.
+    next.prompt()
+        .ok()
+        .and_then(|text| text.len().try_into().ok())
+}
+
+async fn persist_with_prompt(
+    db: &mut sqlx::SqliteConnection,
+    next: &Generation,
+    prompt_bytes: Option<i64>,
+) -> Result<(), Error> {
     let result = sqlx::query(
             "INSERT INTO planning (run_id, sequence, plan_id, state, project_id)
-             SELECT ?1, ?2, ?3, ?4, ?5
+             SELECT ?1, ?2, ?3,
+                    CASE WHEN ?6 IS NULL THEN ?4 ELSE json_insert(?4,'$.prepared_prompt_bytes',?6) END,
+                    ?5
              WHERE ?2 = 1 + (SELECT coalesce(max(sequence), 0) FROM planning WHERE run_id = ?1)
              AND NOT EXISTS (SELECT 1 FROM schedules WHERE run_id = ?1)
              AND (?2 = 1 OR EXISTS (
@@ -121,6 +142,7 @@ pub(super) async fn persist(
         .bind(next.id.to_string())
         .bind(serde_json::to_string(next).map_err(|_| Error::Storage)?)
         .bind(next.input.project.to_string())
+        .bind(prompt_bytes)
         .execute(&mut *db)
         .await
         .map_err(|_| Error::Storage)?;
@@ -171,6 +193,7 @@ impl Journal for SqliteJournal {
                     })?;
             }
         }
+        let prepared_prompt_bytes = prepared_bytes(next);
         let profile = self.starting(next.state == State::Launching).await;
         let mut tx = self
             .pool
@@ -180,13 +203,16 @@ impl Journal for SqliteJournal {
         if next.sequence == 1 && next.plan().is_some_and(|p| p.repair.is_some()) {
             return Err(Error::Stale);
         }
-        persist(&mut tx, next).await?;
+        persist_with_prompt(&mut tx, next, prepared_prompt_bytes).await?;
         if next.state == State::Launching {
-            let a = crate::ai_usage::Admission::current(&mut tx, next.input.run)
+            let mut a = crate::ai_usage::current(&mut tx, next.input.run)
                 .await
                 .map_err(|_| Error::Storage)?;
+            if self.automation.is_some() {
+                a.require_review();
+            }
             if !a.allows(axiom_engine::analytics::Role::Planning, 0)
-                || (a.caps_prompt() && !a.allows_prompt(Some(next.prompt()?.len() as u64)))
+                || !a.allows_prompt(prepared_prompt_bytes.and_then(|n| n.try_into().ok()))
             {
                 return Err(Error::Limit);
             }
