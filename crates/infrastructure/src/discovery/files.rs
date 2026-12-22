@@ -47,8 +47,7 @@ mod platform {
         }
 
         pub fn directory(&self, name: &Path) -> io::Result<Self> {
-            let fd = fs::openat(&self.fd, name, FLAGS | OFlags::DIRECTORY, Mode::empty())?;
-            self.check_device(&fd)?;
+            let fd = self.open_child(name, FLAGS | OFlags::DIRECTORY)?;
             Ok(Self {
                 fd,
                 root_stat: self.root_stat,
@@ -59,8 +58,7 @@ mod platform {
             if self.kind(name)? != super::Kind::File {
                 return Err(io::Error::other("not a regular file"));
             }
-            let fd = fs::openat(&self.fd, name, FLAGS, Mode::empty())?;
-            self.check_device(&fd)?;
+            let fd = self.open_child(name, FLAGS)?;
             let file = File::from(fd);
             if !file.metadata()?.is_file() {
                 return Err(io::Error::other("not a regular file"));
@@ -68,11 +66,26 @@ mod platform {
             Ok(file)
         }
 
-        fn check_device(&self, fd: &std::os::fd::OwnedFd) -> io::Result<()> {
-            if fs::fstat(fd)?.st_dev != self.root_stat.st_dev {
+        fn open_child(&self, name: &Path, flags: OFlags) -> io::Result<std::os::fd::OwnedFd> {
+            #[cfg(target_os = "linux")]
+            match fs::openat2(
+                &self.fd,
+                name,
+                flags,
+                Mode::empty(),
+                fs::ResolveFlags::BENEATH
+                    | fs::ResolveFlags::NO_SYMLINKS
+                    | fs::ResolveFlags::NO_XDEV,
+            ) {
+                Ok(fd) => return Ok(fd),
+                Err(rustix::io::Errno::NOSYS) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let fd = fs::openat(&self.fd, name, flags, Mode::empty())?;
+            if fs::fstat(&fd)?.st_dev != self.root_stat.st_dev {
                 return Err(io::Error::other("repository boundary"));
             }
-            Ok(())
+            Ok(fd)
         }
     }
 }
@@ -88,28 +101,42 @@ mod platform {
     const REPARSE_POINT: u32 = 0x400;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-    pub struct Directory(PathBuf);
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_SHARE_READ_WRITE: u32 = 0x3;
+
+    pub struct Directory {
+        path: PathBuf,
+        // Keep the opened directory from being renamed or replaced while
+        // inspecting its children. The handle is never used for writes.
+        _handle: File,
+    }
 
     impl Directory {
         pub fn open(path: &Path) -> io::Result<Self> {
-            let metadata = fs::symlink_metadata(path)?;
+            let handle = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ_WRITE)
+                .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
+                .open(path)?;
+            let metadata = handle.metadata()?;
             if !metadata.is_dir()
                 || metadata.file_attributes() & REPARSE_POINT != 0
                 || dunce::canonicalize(path)? != path
             {
                 return Err(io::Error::other("repository boundary"));
             }
-            Ok(Self(path.into()))
+            Ok(Self {
+                path: path.into(),
+                _handle: handle,
+            })
         }
 
         pub fn entries(&self) -> io::Result<impl Iterator<Item = io::Result<PathBuf>>> {
-            Self::open(&self.0)?;
-            Ok(fs::read_dir(&self.0)?.map(|e| Ok(PathBuf::from(e?.file_name()))))
+            Ok(fs::read_dir(&self.path)?.map(|e| Ok(PathBuf::from(e?.file_name()))))
         }
 
         pub fn kind(&self, name: &Path) -> io::Result<super::Kind> {
-            Self::open(&self.0)?;
-            let metadata = fs::symlink_metadata(self.0.join(name))?;
+            let metadata = fs::symlink_metadata(self.path.join(name))?;
             Ok(if metadata.file_attributes() & REPARSE_POINT != 0 {
                 super::Kind::Other
             } else if metadata.is_file() {
@@ -122,14 +149,14 @@ mod platform {
         }
 
         pub fn directory(&self, name: &Path) -> io::Result<Self> {
-            Self::open(&self.0.join(name))
+            Self::open(&self.path.join(name))
         }
 
         pub fn file(&self, name: &Path) -> io::Result<File> {
             if self.kind(name)? != super::Kind::File {
                 return Err(io::Error::other("not a regular file"));
             }
-            let path = self.0.join(name);
+            let path = self.path.join(name);
             let file = OpenOptions::new()
                 .read(true)
                 .custom_flags(OPEN_REPARSE_POINT)
@@ -159,18 +186,23 @@ pub enum Kind {
 
 /// Resolve a known repository-relative script one component at a time.
 pub fn file_at(root: &Path, path: &str) -> io::Result<File> {
-    let mut directory = Directory::open(root)?;
+    let root = Directory::open(root)?;
+    let mut directories = vec![root];
     let mut parts = Path::new(path).components().peekable();
     while let Some(std::path::Component::Normal(part)) = parts.next() {
         let part = Path::new(part);
+        let directory = directories
+            .last()
+            .ok_or_else(|| io::Error::other("repository boundary"))?;
         if parts.peek().is_none() {
             return directory.file(part);
         }
-        directory = directory.directory(part)?;
+        let directory = directory.directory(part)?;
         // Do not open files inside a nested checkout or submodule.
         if directory.kind(Path::new(".git")).is_ok() {
             return Err(io::Error::other("repository boundary"));
         }
+        directories.push(directory);
     }
     Err(io::Error::other("invalid repository path"))
 }

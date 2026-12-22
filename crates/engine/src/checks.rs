@@ -47,6 +47,9 @@ pub struct Definition {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
+    /// Traversal or an input read could not finish within safe limits.
+    #[serde(default)]
+    pub incomplete: bool,
     pub technologies: Vec<String>,
     /// Repository-relative component root to its direct local dependencies.
     pub components: BTreeMap<String, Vec<String>>,
