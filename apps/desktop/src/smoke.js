@@ -56,6 +56,7 @@ function waitFor(selector) {
     return until(() => shell.querySelector(selector), () => `Missing desktop element ${selector}`);
 }
 
+const verificationCheckout = await dioxus.recv();
 dioxus.send("workspace " + document.visibilityState);
 await verifyMetadata(initialLanguage);
 await verifySetup(initialLanguage);
@@ -427,6 +428,48 @@ for (const name of ["alpha", "beta"]) {
 }
 if (Array.from(shell.querySelectorAll(".catalog-repo code")).map(e => e.textContent).join(",") !== "test alpha,test beta") {
     throw new Error("Repository commands did not remain separate");
+}
+if (verificationCheckout) {
+    dioxus.send("verification onboarding");
+    (await waitFor("#catalog-attach:enabled")).click();
+    const location = await waitFor("#catalog-location:enabled");
+    location.focus();
+    location.value = verificationCheckout;
+    location.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor("#verification-discover:enabled");
+    // A real focus change starts discovery without pressing Analyze.
+    (await waitFor("#catalog-base:enabled")).focus();
+    await waitFor(".verification-command");
+    await waitFor("#verification-consent:enabled");
+    if (!shell.querySelector("#catalog-save").disabled
+        || ![...shell.querySelectorAll(".verification-command")].some(command => command.textContent.startsWith("cargo "))) {
+        throw new Error("Missing command preview or consent boundary");
+    }
+    for (const language of [nextLanguage, initialLanguage]) {
+        if (language !== shell.lang) languageButton.click();
+        await verifyMetadata(language);
+        const consent = await waitFor("#verification-consent:enabled");
+        consent.focus();
+        const title = shell.querySelector(".verification-profile h3").textContent;
+        if (consent.checked || document.activeElement !== consent
+            || title !== (language === "it" ? "Profilo di verifica" : "Verification profile")) {
+            throw new Error("Verification preview lost localization, focus or fresh consent");
+        }
+        dioxus.send("verification preview " + language);
+    }
+    (await waitFor("#verification-consent:enabled")).click();
+    (await waitFor("#catalog-save:enabled")).click();
+    const entries = await until(() => {
+        const list = [...shell.querySelectorAll(".catalog-repo")];
+        return list.length === 3 && list;
+    }, () => "Approved local registration was not saved");
+    entries.at(-1).click();
+    await waitFor(".verification-check input:checked");
+    if (shell.querySelector("#verification-consent") || !shell.querySelector(".verification-command")) {
+        throw new Error("Saved approval did not reopen with the original commands");
+    }
+    (await waitFor("#catalog-back:enabled")).click();
+    await waitFor("#catalog-name:enabled");
 }
 (await waitFor("#catalog-remove:enabled")).click();
 (await waitFor("#catalog-confirm:enabled")).click();

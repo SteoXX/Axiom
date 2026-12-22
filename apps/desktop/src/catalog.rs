@@ -554,7 +554,7 @@ pub(crate) fn Projects(
                 }
                 if let Some(id) = draft.project {
                     if draft.registering {
-                        button { disabled: busy, onclick: move |_| state.write().select(Some(id)), {copy.back} }
+                        button { id: "catalog-back", disabled: busy, onclick: move |_| state.write().select(Some(id)), {copy.back} }
                     } else if archived {
                         button { id: "catalog-restore", disabled: busy, onclick: move |_| send(Change::Restore(id)),
                             {copy.restore} }
