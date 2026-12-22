@@ -41,12 +41,14 @@ Use Nextest for parallel suites once installed and retain doctest coverage separ
 
 Use the [M12F.2 fixtures and measurements](m12f2.md) with Node 22 or newer, Git, Python 3 and cached Rust dependencies. The WebView fixture needs a native Node executable on PATH. The desktop smoke uses a disposable checkout with a build-script sentinel. A fresh profile must present the command preview and wait for approval in both languages.
 
-Check each tracked JavaScript file as a module, including the scripts embedded in Rust.
+With Bash, check each tracked JavaScript file as a module, including the scripts embedded in Rust.
 
-```sh
-git ls-files -z '*.js' | while IFS= read -r -d '' file; do
+```bash
+bash -o pipefail -c '
+git ls-files -z "*.js" | while IFS= read -r -d "" file; do
     node --input-type=module --check < "$file" || exit 1
 done
+'
 ```
 
 ## Offline repair qualification
