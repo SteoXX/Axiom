@@ -173,6 +173,10 @@ The [assisted M10 recovery](m12d3.md) retained the generated commits locally. Ad
 
 [Offline qualification](m12f1.md) covers [grouped acceptance](https://github.com/SteoXX/Axiom/issues/97), [bounded recovery](https://github.com/SteoXX/Axiom/issues/98), [desktop decisions and evidence](https://github.com/SteoXX/Axiom/issues/99) and [failure and restart checks](https://github.com/SteoXX/Axiom/issues/100). [ADR 030](adr/030-repair-criteria.md) separates acceptance from the worker check. [ADR 031](adr/031-verification-recovery.md) keeps existing grants one-shot. The [M12D.3 result](m12d3.md), Projects feature and M9 hold are unchanged. M12F.2 can use the full registered suite as a baseline for future selection work. General token optimization remains separate for M12F.3.
 
+### M12F.2 · Automatic verification discovery, selection and coverage
+
+[Verification specification](VERIFICATION.md) builds on the [zero-exit recovery correction](https://github.com/SteoXX/Axiom/issues/105). [Static discovery](https://github.com/SteoXX/Axiom/issues/106) supplies proposals for [approved profiles](https://github.com/SteoXX/Axiom/issues/107) and [selection and coverage](https://github.com/SteoXX/Axiom/issues/108). [Offline qualification](https://github.com/SteoXX/Axiom/issues/109) depends on all three. No live AI turns, change to Projects, M9 activation, benchmark or release. M12F.3 remains separate.
+
 ## Closing a milestone
 
 Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.

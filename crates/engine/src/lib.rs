@@ -18,6 +18,7 @@ impl Engine {
 }
 pub mod analytics;
 pub mod catalog;
+pub mod checks;
 pub mod clarification;
 pub mod decisions;
 pub mod defects;

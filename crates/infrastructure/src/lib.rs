@@ -8,6 +8,7 @@ pub mod catalog;
 mod coordination;
 mod defects;
 mod delivery;
+pub mod discovery;
 pub use delivery::Github;
 mod git;
 mod history;

@@ -228,14 +228,20 @@ dependencies = [
  "axiom-engine",
  "axiom-providers",
  "dunce",
+ "glob",
  "nix",
  "process-wrap",
+ "rustix",
  "same-file",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "shlex",
  "sqlx",
  "tempfile",
  "tokio",
+ "toml",
+ "xml-rs",
 ]
 
 [[package]]
@@ -1805,6 +1811,12 @@ dependencies = [
  "libc",
  "system-deps",
 ]
+
+[[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "global-hotkey"
@@ -5703,6 +5715,12 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
+
+[[package]]
+name = "xml-rs"
+version = "0.8.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "y4m"
