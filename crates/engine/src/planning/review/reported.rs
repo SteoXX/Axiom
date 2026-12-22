@@ -383,6 +383,7 @@ impl Generation {
             format!("Two failures on {}. Verify the same assertion and the full suite before independent review.", observation.base),
             vec![worker, verifier],
             BTreeSet::new(),
+            false,
         );
         let plan = generation
             .workspace

@@ -1,6 +1,7 @@
 //! Duplicate declarations in an embedded WebView module survive a real
 //! Cargo build and test. Only worker and planner replies are synthetic.
 use super::*;
+use axiom_engine::checks::Coverage;
 use axiom_engine::checks::{Kind as CheckKind, Selection, Stage as Gate};
 use axiom_infrastructure::discovery::scan;
 
@@ -42,8 +43,8 @@ async fn embedded_module_syntax_blocks_a_cargo_green_candidate() {
     let elapsed = start.elapsed();
     let mut order = vec![];
     for kind in [
-        CheckKind::Unit,
         CheckKind::Compilation,
+        CheckKind::Unit,
         CheckKind::StaticAnalysis,
     ] {
         let c = profile.checks.iter_mut().find(|c| c.kind == kind).unwrap();
@@ -89,6 +90,9 @@ async fn embedded_module_syntax_blocks_a_cargo_green_candidate() {
     assert_eq!(plan.tasks.len(), 2);
     assert!(plan.supplemental(&plan.tasks[1].id));
     assert_eq!(plan.tasks[1].checks.len(), 2);
+    let mut invalid = plan.tasks[1].checks.clone();
+    invalid[1] = invalid[0].clone();
+    assert!(!plan.matches_suite(&plan.tasks[1], &invalid));
     let run = g.input.run;
     db.enqueue_local(RequestId::new(), &g, Default::default(), false)
         .await
@@ -146,6 +150,25 @@ async fn embedded_module_syntax_blocks_a_cargo_green_candidate() {
     let reviewer = Reviewer::reporting("clean");
     assert!(db.start_review(run, &reviewer).await.is_err());
     assert_eq!(reviewer.starts.get(), 0);
+    let reports = db.coverage(run).await.unwrap();
+    let report = &reports[0];
+    assert!(report.ui_gap && !report.stale);
+    let node = report
+        .rows
+        .iter()
+        .find(|r| r.check.kind == CheckKind::StaticAnalysis)
+        .unwrap();
+    assert!(node.feedback.0 && node.integrated.0);
+    assert_eq!(node.status, Coverage::Failed);
+    assert_eq!(node.results[0].sha.as_str(), candidate(&writer));
+    assert!(node.results[0].criteria.is_empty());
+    assert_eq!(
+        db.coverage_inbox(Some(project.id)).await.unwrap(),
+        [(project.id, run)]
+    );
+    let reopened = SqliteJournal::open(dir.path()).await.unwrap();
+    assert_eq!(reopened.coverage(run).await.unwrap(), reports);
+    assert!(reopened.delivery_candidates(run).await.is_err());
     let stats = db.analytics(project.id).await.unwrap().totals();
     assert_eq!((stats.checks_passed, stats.checks_failed), (2, 1));
     eprintln!(

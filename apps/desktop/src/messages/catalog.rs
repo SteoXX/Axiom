@@ -211,8 +211,8 @@ impl Language {
                 "Nessuna verifica trovata. Puoi aggiungere un controllo personalizzato.",
             ),
             approve: tr(
-                "I approve the selected commands for future verification. They will run with my local permissions.",
-                "Approvo i comandi selezionati per le verifiche future. Verranno eseguiti con i miei permessi locali.",
+                "I approve the selected commands for future verification. All selected checks must pass. They run with my local permissions.",
+                "Approvo i comandi selezionati per le verifiche future. Tutte le verifiche selezionate devono riuscire. Verranno eseguite con i miei permessi locali.",
             ),
             saved: tr(
                 "Saved approval. Scan again to review changes to the checkout.",

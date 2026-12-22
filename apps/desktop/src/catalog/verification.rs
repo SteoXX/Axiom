@@ -121,6 +121,7 @@ impl Editor {
                     undiscovered.insert(old.id.clone());
                     profile.checks.push(Definition {
                         approved: false,
+                        required: false,
                         availability: Availability::Suggested,
                         ..old.clone()
                     });
@@ -134,6 +135,7 @@ impl Editor {
                 check.name = command.into();
                 check.command = command.into();
                 check.approved = true;
+                check.required = true;
                 profile.checks.insert(0, check);
             }
             if legacy.trim().is_empty() {
@@ -193,7 +195,7 @@ fn custom(profile: &Profile) -> Definition {
         dependencies: Vec::new(),
         timeout_secs: 300,
         approved: false,
-        required: true,
+        required: false,
         availability: Availability::Suggested,
     }
 }
@@ -216,16 +218,13 @@ fn recommend(profile: &mut Profile) {
     for check in &mut profile.checks {
         if commands.len() < 32
             && matches!(check.availability, Availability::Available)
-            && (check.platforms.is_empty()
-                || check
-                    .platforms
-                    .iter()
-                    .any(|platform| platform == std::env::consts::OS))
+            && check.compatible()
             && check.dependencies.iter().all(|id| preceding.contains(id))
             && !commands.contains(&check.command)
             && invocation(check).is_some_and(|command| invocations.insert(command))
         {
             commands.insert(check.command.clone());
+            check.required = true;
             check.approved = true;
         }
         if check.approved {
@@ -364,7 +363,12 @@ pub(super) fn VerificationEditor(
                         {messages.add}
                     }
                 }
-                if !profile.commands().is_empty() && !profile.valid() {
+                if profile.incomplete {
+                    p { class: "notice", role: "alert", {language.translated(
+                        "Some files could not be inspected safely. Resolve the listed limits or unavailable inputs and scan again.",
+                        "Non è stato possibile esaminare tutti i file in sicurezza. Risolvi i limiti o gli input mancanti indicati e ripeti l’analisi."
+                    )} }
+                } else if !profile.commands().is_empty() && !profile.valid() {
                     p { class: "notice", role: "status", {messages.invalid} }
                 }
                 if editor.consent != Consent::Retained {
@@ -466,7 +470,10 @@ fn CheckRow(
         article { class: "verification-check",
             label { class: "catalog-option",
                 input { r#type: "checkbox", checked: check.approved, disabled,
-                    onchange: move |event| update_check(state, &id, |c| c.approved = event.checked())
+                    onchange: move |event| update_check(state, &id, |c| {
+                        c.approved = event.checked();
+                        c.required = c.approved;
+                    })
                 }
                 strong { "{title}" }
             }
@@ -587,7 +594,7 @@ fn CheckFields(
                 }
             }
             label { class: "catalog-option",
-                input { r#type: "checkbox", checked: check.required, disabled,
+                input { r#type: "checkbox", checked: check.required, disabled: disabled || !check.approved,
                     onchange: move |event| update_check(state, &required, |c| c.required = event.checked())
                 }
                 {messages.required}

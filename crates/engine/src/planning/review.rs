@@ -227,6 +227,19 @@ impl Plan {
             self.criteria_for_repair(input, repository)
                 .map_err(|_| Error::Invalid(Invalid::Input))?;
         }
+        if !self.controls.is_empty() {
+            let covered: BTreeSet<_> = self
+                .tasks
+                .iter()
+                .filter(|t| !self.supplemental(&t.id))
+                .flat_map(|t| t.checks.iter().map(|c| c.criterion.get()))
+                .collect();
+            for index in 1..=input.criteria.len() as u16 {
+                if !covered.contains(&index) {
+                    return Err(Error::Invalid(Invalid::UncoveredCriterion(index)));
+                }
+            }
+        }
         Proposal::Plan {
             rationale: self.rationale.clone(),
             tasks: self.tasks.clone(),
@@ -276,6 +289,7 @@ impl Generation {
         rationale: String,
         tasks: Vec<Task>,
         mut impacts: BTreeSet<Impact>,
+        from_planner: bool,
     ) -> State {
         let Some(workspace) = &mut self.workspace else {
             return State::NonExecutable { rationale, tasks };
@@ -307,9 +321,7 @@ impl Generation {
         };
         // Fixed repairs and approved product increments have their own
         // immutable graphs. Only augment a validated planning response.
-        if self.binding.is_some()
-            && let Err(error) = plan.include_profiles(workspace, &self.input)
-        {
+        if from_planner && let Err(error) = plan.include_profiles(workspace, &self.input) {
             return State::Invalid(error);
         }
         plan.assess_repositories();
@@ -387,7 +399,9 @@ impl Generation {
                 plan.endorsements.clear();
                 plan.disposition = Disposition::Declined;
             }
-            Edit::Ask(id, prompt) if plan.disposition != Disposition::Declined => {
+            Edit::Ask(id, prompt)
+                if plan.disposition != Disposition::Declined && !plan.supplemental(&id) =>
+            {
                 let affected = plan
                     .tasks
                     .iter()

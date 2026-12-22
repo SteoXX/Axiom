@@ -285,15 +285,11 @@ async fn validate_suite(
         .await
         .map_err(storage)?;
     let pins: Pins = history::decode(&data).map_err(storage)?;
-    let commands = if execution::writer(task).is_some() {
-        &[][..]
-    } else {
-        task.checks.as_slice()
-    };
+    let plan = grant.generation.plan().ok_or(Error::Stale)?;
     if suite.stale
         || !suite.evidence.is_empty()
         || !suite.verdicts.is_empty()
-        || suite.commands != commands
+        || !plan.matches_suite(task, &suite.commands)
         || suite.resources.port != grant.requirements.port().map_err(storage)?
         || suite.pins.len() != task.scopes.len()
         || task

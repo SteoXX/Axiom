@@ -78,12 +78,18 @@ impl Profile {
     pub fn valid(&self) -> bool {
         use crate::{implementation::TestCommand, planning::area};
         use std::collections::BTreeSet;
+        if self.incomplete {
+            return false;
+        }
         let mut ids = BTreeSet::new();
         let mut approved = BTreeSet::new();
         let mut commands = BTreeSet::new();
         let mut invocations = BTreeSet::new();
         for c in &self.checks {
             if c.id.0.trim().is_empty() || !ids.insert(&c.id) {
+                return false;
+            }
+            if c.required && !c.approved && c.compatible() {
                 return false;
             }
             if !c.approved {

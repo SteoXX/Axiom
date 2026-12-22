@@ -349,7 +349,12 @@ pub(super) async fn check_command(
         }
         _ => directory.clone(),
     };
-    let program = executable(&cwd, &command.program)
+    let search = if command.program.contains(['/', '\\']) {
+        &cwd
+    } else {
+        &directory
+    };
+    let program = executable(search, &command.program)
         .await
         .ok_or(Error::TestUnavailable)?;
     let mut process = local_command(&cwd, &program);

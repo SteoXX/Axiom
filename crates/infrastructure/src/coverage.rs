@@ -205,7 +205,22 @@ impl SqliteJournal {
                 })
                 .map(|((_, cmd), _)| cmd.clone())
                 .collect::<Vec<_>>();
+            let criterion_commands = plan
+                .tasks
+                .iter()
+                .filter(|t| !plan.supplemental(&t.id))
+                .flat_map(|t| &t.checks)
+                .filter(|c| {
+                    c.repository == id
+                        && plan
+                            .repair_criteria
+                            .as_ref()
+                            .is_none_or(|rows| rows.iter().any(|r| r.check == **c))
+                })
+                .map(|c| c.command.clone())
+                .collect::<Vec<_>>();
             let scope = Selection {
+                criterion_commands: &criterion_commands,
                 paths: &planned,
                 criteria: &g.input.criteria,
                 regressions: &regressions,
@@ -223,6 +238,7 @@ impl SqliteJournal {
                     c.approved
                         && c.compatible()
                         && c.interactive()
+                        && c.applies_to(actual)
                         && !matches!(c.availability, Availability::Missing(_))
                 });
             let rows = profile
@@ -242,14 +258,27 @@ impl SqliteJournal {
                     }
                     let status = if !c.compatible() {
                         Coverage::NotApplicable
+                    } else if !c.approved && c.required {
+                        Coverage::Insufficient
+                    } else if matches!(c.availability, Availability::Missing(_)) {
+                        Coverage::MissingPrerequisite
                     } else if !c.approved {
                         Coverage::NotRun
                     } else if stale {
                         Coverage::Stale
-                    } else if matches!(c.availability, Availability::Missing(_)) {
-                        Coverage::MissingPrerequisite
                     } else if history.iter().any(|r| r.status == Coverage::Failed) {
                         Coverage::Failed
+                    } else if plan.repair.is_some()
+                        && !history.iter().any(|r| {
+                            r.status == Coverage::Passed
+                                && plan
+                                    .tasks
+                                    .iter()
+                                    .any(|t| t.id == r.task && execution::writer(t).is_none())
+                        })
+                        && history.iter().all(|r| r.status == Coverage::Passed)
+                    {
+                        Coverage::NotRun
                     } else {
                         history.last().map_or(Coverage::NotRun, |r| r.status)
                     };

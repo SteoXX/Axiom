@@ -98,7 +98,7 @@ async fn collect(
             continue;
         }
         let owner = schedule.derived.get(&task.id).unwrap_or(&task.id);
-        let receipt = match receipt(db, run, task, op, &pins, owner).await {
+        let receipt = match receipt(db, run, task, op, &pins, owner, &plan).await {
             Ok(value) => value,
             Err(Error::Storage) => return Err(Error::Storage),
             Err(error) => {
@@ -209,6 +209,7 @@ async fn receipt(
     op: OperationId,
     pins: &Pins,
     owner: &TaskId,
+    plan: &axiom_engine::planning::review::Plan,
 ) -> Result<Receipt, Error> {
     let record = db.integration(op).await?.ok_or(Error::Stale)?;
     if !db.inputs_current(run, &record).await?
@@ -267,13 +268,20 @@ async fn receipt(
             durations,
         )
     } else {
-        if record.phase != Phase::Passed || suite.commands != task.checks || !suite.passed() {
+        if record.phase != Phase::Passed
+            || !plan.matches_suite(task, &suite.commands)
+            || !suite.passed()
+        {
             return Err(Error::InvalidCandidate);
         }
         (None, suite.evidence.iter().map(|e| e.duration_ms).collect())
     };
-    let checks = task
-        .checks
+    let executed = if writer.is_some() {
+        &task.checks
+    } else {
+        &suite.commands
+    };
+    let checks = executed
         .iter()
         .zip(durations)
         .map(|(check, duration_ms)| CheckResult {

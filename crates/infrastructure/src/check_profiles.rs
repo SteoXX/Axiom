@@ -11,6 +11,9 @@ use std::{path::Path, sync::atomic::AtomicBool};
 
 fn compare(root: &Path, profile: &Profile, saving: bool) -> Result<Profile, Error> {
     let mut current = discovery::scan(root, &AtomicBool::new(false)).map_err(|_| Error::Stale)?;
+    if profile.incomplete || current.incomplete {
+        return Err(Error::Stale);
+    }
     let expected = &profile.inputs;
     if current
         .inputs
@@ -82,4 +85,44 @@ pub(crate) async fn invocation<'a>(
         }
     }
     Ok(Some(definition))
+}
+
+/// Check tool and directory availability before reserving any worker.
+/// The caller has already authenticated the registration and re-scanned the pin.
+pub(crate) async fn preflight(
+    root: &Path,
+    profile: &Profile,
+    input: &axiom_engine::checks::Selection<'_>,
+) -> Result<(), Error> {
+    use crate::git::{canonical, executable};
+    use axiom_engine::checks::Stage;
+    for (check, (selected, _)) in profile
+        .checks
+        .iter()
+        .zip(profile.select(Stage::Preflight, input))
+    {
+        if !selected {
+            continue;
+        }
+        let command = TestCommand::parse(&check.command)?;
+        let cwd = if check.cwd == "." {
+            root.to_owned()
+        } else {
+            root.join(&check.cwd)
+        };
+        if canonical(&cwd).await? != cwd
+            || !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir())
+        {
+            return Err(Error::TestUnavailable);
+        }
+        let search = if command.program.contains(['/', '\\']) {
+            &cwd
+        } else {
+            root
+        };
+        if executable(search, &command.program).await.is_none() {
+            return Err(Error::TestUnavailable);
+        }
+    }
+    Ok(())
 }

@@ -44,6 +44,7 @@ pub struct Selection<'a> {
     /// Git supplies both names of a rename as deletion plus addition.
     pub paths: &'a [String],
     pub criteria: &'a [String],
+    pub criterion_commands: &'a [String],
     pub regressions: &'a [String],
     pub failures: &'a [String],
 }
@@ -96,6 +97,14 @@ impl Definition {
         matches!(self.kind, Kind::Functional | Kind::Ui | Kind::NativeSmoke)
     }
 
+    pub fn applies_to(&self, paths: &[String]) -> bool {
+        self.paths.is_empty()
+            || self
+                .paths
+                .iter()
+                .any(|a| paths.iter().any(|b| overlaps(a, b)))
+    }
+
     fn fast(&self) -> bool {
         matches!(
             self.kind,
@@ -112,7 +121,7 @@ impl Profile {
     /// The empty set means that narrowing is unsafe.
     fn affected(&self, paths: &[String]) -> BTreeSet<&str> {
         let mut affected = BTreeSet::new();
-        if self.components.is_empty() || !self.partial.is_empty() {
+        if self.incomplete || self.components.is_empty() || !self.partial.is_empty() {
             return affected;
         }
         for path in paths {
@@ -120,6 +129,14 @@ impl Profile {
                 || self.inputs.contains_key(path)
                 || path.ends_with(".lock")
                 || path.ends_with("lock.json")
+                || path.ends_with("lock.yaml")
+                || path.ends_with("Cargo.toml")
+                || path.ends_with("package.json")
+                || path.ends_with("pyproject.toml")
+                || path.ends_with(".csproj")
+                || path.ends_with(".sln")
+                || path.ends_with(".props")
+                || path.ends_with(".targets")
                 || path.starts_with(".github/")
                 || path.starts_with("shared/")
             {
@@ -161,14 +178,11 @@ impl Profile {
         let mut needs: BTreeSet<&CheckId> = BTreeSet::new();
         let mut rows = vec![];
         for c in self.checks.iter().rev() {
-            let direct = c.paths.is_empty()
-                || c.paths
-                    .iter()
-                    .any(|a| input.paths.iter().any(|b| overlaps(a, b)));
+            let direct = c.applies_to(input.paths);
             let dependent = c
                 .paths
                 .iter()
-                .any(|a| affected.iter().any(|b| overlaps(a, b)));
+                .any(|a| affected.iter().any(|b| *b != "." && overlaps(a, b)));
             let reason = if !c.approved {
                 NotApproved
             } else if !c.compatible() {
@@ -178,11 +192,11 @@ impl Profile {
             } else if input.failures.contains(&c.command) || input.regressions.contains(&c.command)
             {
                 Regression
-            } else if input.criteria.contains(&c.command) {
+            } else if input.criterion_commands.contains(&c.command) {
                 Criterion
             } else if stage == Stage::Final && c.required {
                 Required
-            } else if ui && c.interactive() {
+            } else if ui && c.interactive() && (direct || dependent || affected.is_empty()) {
                 Ui
             } else if affected.is_empty() {
                 Conservative

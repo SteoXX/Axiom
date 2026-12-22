@@ -514,6 +514,34 @@ impl SqliteJournal {
                 .find(|r| r.id == id)
                 .ok_or(Error::Invalid)?;
             let pin = parallel::pin(repo).await.map_err(|_| Error::Worker)?;
+            if let Some(profile) = &repo.registration.profile {
+                let paths = tasks
+                    .iter()
+                    .flat_map(|t| &t.scopes)
+                    .filter(|s| s.repository == id)
+                    .flat_map(|s| s.write.iter().cloned())
+                    .collect::<Vec<_>>();
+                let criteria = tasks
+                    .iter()
+                    .filter(|t| !expected.plan().unwrap().supplemental(&t.id))
+                    .flat_map(|t| &t.checks)
+                    .filter(|c| c.repository == id)
+                    .map(|c| c.command.clone())
+                    .collect::<Vec<_>>();
+                let input = axiom_engine::checks::Selection {
+                    paths: &paths,
+                    criteria: &expected.input.criteria,
+                    criterion_commands: &criteria,
+                    ..Default::default()
+                };
+                crate::check_profiles::preflight(
+                    pin.path().map_err(|_| Error::Invalid)?,
+                    profile,
+                    &input,
+                )
+                .await
+                .map_err(|_| Error::Worker)?;
+            }
             pins.insert(id, pin);
         }
         self.enqueue_schedule(request, expected, schedule, Some(pins))

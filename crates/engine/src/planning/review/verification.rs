@@ -205,7 +205,23 @@ impl Generation {
                 return true;
             }
             profile.valid()
+                && !profile.incomplete
+                && profile
+                    .checks
+                    .iter()
+                    .all(|c| !c.compatible() || !c.required || c.approved)
                 && profile.revision > 0
+                && plan.tasks.iter().all(|task| {
+                    let mut done = BTreeSet::new();
+                    task.checks.iter().filter(|k| k.repository == id).all(|k| {
+                        profile.lookup(&k.command).is_some_and(|c| {
+                            let ready =
+                                c.compatible() && c.dependencies.iter().all(|d| done.contains(d));
+                            done.insert(&c.id);
+                            ready
+                        })
+                    })
+                })
                 && profile
                     .checks
                     .iter()
@@ -219,5 +235,24 @@ impl Generation {
                             })
                     })
         })
+    }
+}
+
+impl Plan {
+    /// Only generated controls allow prioritization. Original criterion and
+    /// repair checks keep their contractual order. A permutation cannot
+    /// introduce another command or omit a check from the reviewed task.
+    pub fn matches_suite(&self, task: &Task, commands: &[Check]) -> bool {
+        if crate::execution::writer(task).is_some() {
+            return commands.is_empty();
+        }
+        task.checks == commands
+            || (self.supplemental(&task.id)
+                && self.repair.is_none()
+                && commands.len() == task.checks.len()
+                && task
+                    .checks
+                    .iter()
+                    .all(|c| commands.iter().filter(|v| *v == c).count() == 1))
     }
 }
