@@ -175,7 +175,7 @@ The [assisted M10 recovery](m12d3.md) retained the generated commits locally. Ad
 
 ### M12F.2 · Automatic verification discovery, selection and coverage
 
-[Verification specification](VERIFICATION.md) builds on the [zero-exit recovery correction](https://github.com/SteoXX/Axiom/issues/105). [Static discovery](https://github.com/SteoXX/Axiom/issues/106) supplies proposals for [approved profiles](https://github.com/SteoXX/Axiom/issues/107) and [selection and coverage](https://github.com/SteoXX/Axiom/issues/108). [Offline qualification](https://github.com/SteoXX/Axiom/issues/109) depends on all three. No live AI turns, change to Projects, M9 activation, benchmark or release. M12F.3 remains separate.
+[Verification specification](VERIFICATION.md) builds on the [zero-exit recovery correction](https://github.com/SteoXX/Axiom/issues/105). [Static discovery](https://github.com/SteoXX/Axiom/issues/106) supplies proposals for [approved profiles](https://github.com/SteoXX/Axiom/issues/107) and [selection and coverage](https://github.com/SteoXX/Axiom/issues/108). [Offline qualification and measurements](m12f2.md) cover all three for [#109](https://github.com/SteoXX/Axiom/issues/109). [ADR 033](adr/033-verification-profiles.md) binds approval to the existing execution and review gates. No live AI turns, change to Projects, M9 activation, benchmark or release. M12F.3 remains separate.
 
 ## Closing a milestone
 

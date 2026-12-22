@@ -37,6 +37,18 @@ python3 scripts/check_docs.py
 
 Use Nextest for parallel suites once installed and retain doctest coverage separately. Tests that require live accounts must be explicit, isolated and excluded from routine PR jobs.
 
+## Offline verification profiles
+
+Use the [M12F.2 fixtures and measurements](m12f2.md) with Node 22 or newer, Git, Python 3 and cached Rust dependencies. The WebView fixture needs a native Node executable on PATH. The desktop smoke uses a disposable checkout with a build-script sentinel. A fresh profile must present the command preview and wait for approval in both languages.
+
+Check each tracked JavaScript file as a module, including the scripts embedded in Rust.
+
+```sh
+git ls-files -z '*.js' | while IFS= read -r -d '' file; do
+    node --input-type=module --check < "$file" || exit 1
+done
+```
+
 ## Offline repair qualification
 
 Use a normal development checkout with Git and Python 3 available. The [M12F.1 fixtures](m12f1.md) create disposable repositories and profiles. They require no account, service, provider launcher or live ledger.
