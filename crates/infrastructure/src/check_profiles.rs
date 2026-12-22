@@ -26,9 +26,13 @@ fn compare(root: &Path, profile: &Profile, saving: bool) -> Result<Profile, Erro
     // An ignored installation directory or a tool can disappear without
     // changing a single tracked byte. Never overwrite this with saved readiness.
     for check in &mut current.checks {
-        if let Some(fresh) = scanned.iter().find(|c| {
+        let command = TestCommand::parse(&check.command);
+        if command.as_ref().is_ok_and(|cmd| matches!(cmd.program.as_str(),"npm"|"pnpm"|"yarn"|"bun"))
+            && scanned.iter().any(|c| c.cwd == check.cwd && matches!(&c.availability,Availability::Missing(items) if items.iter().any(|item|item=="package dependencies"))) {
+            check.availability=Availability::Missing(vec!["package dependencies".into()]);
+        } else if let Some(fresh) = scanned.iter().find(|c| {
             c.cwd == check.cwd
-                && TestCommand::parse(&c.command) == TestCommand::parse(&check.command)
+                && TestCommand::parse(&c.command) == command
         }) && matches!(fresh.availability, Availability::Missing(_))
         {
             check.availability.clone_from(&fresh.availability);

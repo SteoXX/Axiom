@@ -300,7 +300,12 @@ async fn criterion_prerequisites_run_in_the_consuming_copy_for_writers_and_verif
     use axiom_engine::checks::{Availability, CheckId, Definition, Profile};
     for writer_owns_check in [true, false] {
         let dir = tempfile::tempdir().unwrap();
-        let (planner, project, request) = setup(dir.path()).await;
+        let (planner, project, mut request) = setup(dir.path()).await;
+        if writer_owns_check {
+            request
+                .criteria
+                .push("Preserve the other interaction".into());
+        }
         let db = &planner.journal;
         let repository = &project.repositories[0];
         let mut reg = repository.registration.clone();
@@ -346,6 +351,9 @@ async fn criterion_prerequisites_run_in_the_consuming_copy_for_writers_and_verif
         let mut owner = task(&g, "contract", &[]);
         owner.checks[0].command = CONTRACT_CHECK.into();
         let tasks = if writer_owns_check {
+            let mut second = owner.checks[0].clone();
+            second.criterion = std::num::NonZeroU16::new(2).unwrap();
+            owner.checks.push(second);
             vec![owner]
         } else {
             let mut verify = owner.clone();
@@ -364,7 +372,11 @@ async fn criterion_prerequisites_run_in_the_consuming_copy_for_writers_and_verif
         assert_eq!(plan.tasks.len(), 2);
         assert!(approved.complete_profile());
         let verifier = &plan.tasks[1];
-        assert_eq!(verifier.checks.len(), 2);
+        assert_eq!(verifier.checks.len(), if writer_owns_check { 3 } else { 2 });
+        if writer_owns_check {
+            let prompt = axiom_engine::execution::request(&approved, &plan.tasks[0]).unwrap();
+            assert_eq!(prompt.criteria, approved.input.criteria.join("\n"));
+        }
         assert!(plan.independent_control(&verifier.id, &verifier.checks[0]));
         assert!(!plan.independent_control(&verifier.id, &verifier.checks[1]));
         db.enqueue_local(RequestId::new(), &approved, Default::default(), false)
@@ -386,8 +398,13 @@ async fn criterion_prerequisites_run_in_the_consuming_copy_for_writers_and_verif
             .unwrap()
             .suite
             .unwrap();
-        assert_eq!(suite.evidence.len(), 2);
+        assert_eq!(suite.evidence.len(), verifier.checks.len());
         assert_eq!(suite.evidence[0].directory, suite.evidence[1].directory);
+        if writer_owns_check {
+            let report = db.coverage(g.input.run).await.unwrap();
+            assert_eq!(report[0].rows[1].results[0].criteria, [1, 2]);
+            continue;
+        }
         let clean = Reviewer::reporting("clean");
         db.start_review(g.input.run, &clean).await.unwrap().unwrap();
         assert!(

@@ -36,7 +36,7 @@ struct MonitoredTask {
     id: TaskId,
     name: String,
     state: TaskState,
-    supplemental: bool,
+    generated: bool,
 }
 
 // Keep every open run, plus the most recent result for each project.
@@ -134,7 +134,7 @@ async fn read(provider: Provider) -> Result<Vec<Activity>, Error> {
                             .map(|t| t.title.clone())
                             .unwrap_or_else(|| task.id.to_string());
                         work.tasks.push(MonitoredTask {
-                            supplemental: g.plan().is_some_and(|p| p.generated(&task.id)),
+                            generated: g.plan().is_some_and(|p| p.generated(&task.id)),
                             id: task.id,
                             name,
                             state: task.state,
@@ -249,7 +249,7 @@ pub(super) fn Monitor(
                                                 for task in &work.tasks {
                                                     {{
                                                         let target=task.id.clone();
-                                                        let name=if task.supplemental { l.profile_control_title(&task.id) } else { &task.name };
+                                                        let name=if task.generated { l.profile_control_title(&task.id) } else { &task.name };
                                                         rsx!{button {key:"{task.id}",class:"monitor-task",onclick:move |_|jump.call((id,Some(run),Some(target.clone()))),
                                                             span {"{name}"}
                                                             small {{eligibility.label(l,task.state)}}

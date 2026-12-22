@@ -630,6 +630,12 @@ async fn a_disappearing_dependency_directory_invalidates_saved_readiness() {
     // Simulate prior availability even on a host without npm.
     check.availability = Availability::Available;
     fs::remove_dir(source.join("node_modules")).unwrap();
+    let mut alias = profile.clone();
+    alias.checks[0].command = "npm test".into();
+    assert_eq!(
+        check_profiles::current(&source, &alias).await,
+        Err(feature::Error::TestUnavailable)
+    );
     assert_eq!(
         check_profiles::current(&source, &profile).await,
         Err(feature::Error::TestUnavailable)

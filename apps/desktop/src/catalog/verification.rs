@@ -403,7 +403,17 @@ pub(super) fn VerificationEditor(
 
 fn inventory(language: Language, profile: &Profile) -> Element {
     let messages = language.verification_profile();
-    let technologies = profile.technologies.join(" · ");
+    let technologies = profile
+        .technologies
+        .iter()
+        .map(|name| match name.as_str() {
+            "Cargo workspace" => language.translated("Cargo workspace", "Area di lavoro Cargo"),
+            "Rust desktop" => language.translated("Rust desktop", "App desktop Rust"),
+            ".NET desktop" => language.translated(".NET desktop", "App desktop .NET"),
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
     rsx! {
         div { class: "verification-inventory",
             strong {

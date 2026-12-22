@@ -55,6 +55,30 @@ fn status(e: &Evidence, accepted: bool, stale: bool) -> Coverage {
     }
 }
 
+fn missing_ui_evidence(changes: &Selection<'_>, rows: &[Row]) -> bool {
+    let measured = |paths: &[String]| {
+        rows.iter().any(|row| {
+            row.status == Coverage::Passed && row.check.interactive() && row.check.applies_to(paths)
+        })
+    };
+    let mut scoped = false;
+    for path in changes.paths {
+        let paths = std::slice::from_ref(path);
+        if (Selection {
+            paths,
+            ..Default::default()
+        })
+        .ui()
+        {
+            scoped = true;
+            if !measured(paths) {
+                return true;
+            }
+        }
+    }
+    !scoped && changes.ui() && !measured(changes.paths)
+}
+
 impl SqliteJournal {
     /// Priority only. A receipt from an older attempt never clears a new check.
     pub(crate) async fn prior_failures(
@@ -308,12 +332,7 @@ impl SqliteJournal {
                     }
                 })
                 .collect();
-            let ui_gap = changes.ui()
-                && !rows.iter().any(|row| {
-                    row.status == Coverage::Passed
-                        && row.check.interactive()
-                        && row.check.applies_to(actual)
-                });
+            let ui_gap = missing_ui_evidence(&changes, &rows);
             let unknown_script = actual.iter().any(|p| {
                 p.ends_with(".js")
                     && !profile

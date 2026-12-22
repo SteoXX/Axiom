@@ -27,14 +27,17 @@ impl Plan {
 
     fn expand_prerequisites(&mut self, workspace: &Workspace) -> Result<(), Invalid> {
         let count = self.tasks.len();
+        let profile_for = |id| {
+            workspace
+                .registrations
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.registration.profile.as_ref())
+        };
         for index in 0..count {
             let task = &self.tasks[index];
             if !task.checks.iter().any(|c| {
-                workspace
-                    .registrations
-                    .iter()
-                    .find(|r| r.id == c.repository)
-                    .and_then(|r| r.registration.profile.as_ref())
+                profile_for(c.repository)
                     .and_then(|p| p.lookup(&c.command))
                     .is_some_and(|d| !d.dependencies.is_empty())
             }) {
@@ -43,12 +46,7 @@ impl Plan {
             let mut expanded = vec![];
             let mut setup = vec![];
             for check in &task.checks {
-                let profile = workspace
-                    .registrations
-                    .iter()
-                    .find(|r| r.id == check.repository)
-                    .and_then(|r| r.registration.profile.as_ref());
-                if let Some(profile) = profile {
+                if let Some(profile) = profile_for(check.repository) {
                     for command in profile.prerequisites(&check.command) {
                         let same =
                             |c: &Check| c.repository == check.repository && c.command == command;
@@ -93,8 +91,13 @@ impl Plan {
                         "Run prerequisites and verify the planned acceptance checks in one copy."
                             .into();
                 }
-                self.tasks[index].checks = vec![first.clone()];
-                self.setup.insert(owner.clone(), vec![first]);
+                // Keep every original criterion in the worker prompt. The
+                // single invocation still produces just one writer receipt.
+                for check in &mut self.tasks[index].checks {
+                    check.command.clone_from(&first.command);
+                }
+                self.setup
+                    .insert(owner.clone(), self.tasks[index].checks.clone());
                 for dependent in &mut self.tasks[..count] {
                     if dependent.dependencies.contains(&owner) {
                         dependent.dependencies.push(consumer.clone());

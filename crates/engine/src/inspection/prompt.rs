@@ -84,7 +84,18 @@ impl Job {
             })
             .collect::<Vec<_>>();
         let regressions = if !controls.is_empty() {
-            data["independentControls"] = json!(controls);
+            data["independentControls"] = if c.plan.tasks.iter().any(|t| c.plan.has_setup(&t.id)) {
+                json!(controls)
+            } else {
+                json!(
+                    c.plan
+                        .tasks
+                        .iter()
+                        .filter(|t| c.plan.supplemental(&t.id))
+                        .map(|t| &t.id)
+                        .collect::<Vec<_>>()
+                )
+            };
             "\nThe listed independentControls are additional gates. Never cite their numbered slots as evidence for an acceptance criterion."
         } else if let Some(criteria) = &c.plan.repair_criteria {
             data["repairCriteria"] = json!(criteria);
