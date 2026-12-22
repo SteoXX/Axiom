@@ -38,7 +38,8 @@ enum Axis {
 enum Key {
     Role(Role),
     Agent(Option<axiom_engine::ids::ProfileId>, Option<u32>),
-    Feature(Option<axiom_engine::ids::RequestId>, Option<RunId>),
+    Feature(axiom_engine::ids::RequestId),
+    Imported(RunId),
     Model(Option<axiom_engine::planning::Model>),
 }
 
@@ -54,7 +55,10 @@ impl Selection {
         let simulated = s.measurement.is_some_and(|m| m.simulated);
         let key = match axis {
             Axis::Agent => Key::Agent(s.agent_id, s.agent_revision),
-            Axis::Feature => Key::Feature(run.request, run.request.is_none().then_some(run.run)),
+            Axis::Feature => run
+                .request
+                .filter(|_| !run.request_alias)
+                .map_or(Key::Imported(run.run), Key::Feature),
             Axis::Role => Key::Role(s.role),
             Axis::Model => Key::Model(s.requested),
             Axis::Observed => Key::Model(s.measurement.and_then(|m| m.observed)),
@@ -88,12 +92,8 @@ fn group_label(l: Language, key: Key, run: &Run, s: &Start) -> (String, String) 
             model.map_or(l.unknown_metric(), |m| l.model(m)).to_owned(),
             String::new(),
         ),
-        Key::Feature(request, _) => (
-            l.workflow(run.workflow).to_owned(),
-            request
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| run.run.to_string()),
-        ),
+        Key::Feature(request) => (l.workflow(run.workflow).to_owned(), request.to_string()),
+        Key::Imported(id) => (l.workflow(run.workflow).to_owned(), id.to_string()),
         Key::Role(value) => (role(l, value).to_owned(), String::new()),
     }
 }

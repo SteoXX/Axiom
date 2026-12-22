@@ -85,6 +85,7 @@ impl SqliteJournal {
     pub async fn analytics(&self, project: ProjectId) -> Result<Report, Error> {
         type Row = (
             String,
+            bool,
             Option<String>,
             Option<String>,
             String,
@@ -97,7 +98,7 @@ impl SqliteJournal {
         );
         let mut tx = self.pool.begin().await.map_err(storage)?;
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT r.run_id,json_extract(q.intent,'$.id'),j.settings,r.workflow,r.status,
+            "SELECT r.run_id,q.request_id LIKE 'legacy/%',json_extract(q.intent,'$.id'),j.settings,r.workflow,r.status,
                     r.live_seconds,r.last_seconds,coalesce(t.revision,0),t.seconds,t.method
              FROM run_durations r JOIN runs j USING(run_id) JOIN requests q USING(request_id)
              LEFT JOIN active_time t ON t.run_id=r.run_id AND t.revision=(
@@ -113,7 +114,20 @@ impl SqliteJournal {
         let mut report = Report::default();
         let mut keys = Vec::with_capacity(rows_count);
         let mut settings = std::collections::BTreeMap::<String, EffectiveSettings>::new();
-        for (key, request, frozen, workflow, status, now, last, revision, seconds, method) in rows {
+        for (
+            key,
+            request_alias,
+            request,
+            frozen,
+            workflow,
+            status,
+            now,
+            last,
+            revision,
+            seconds,
+            method,
+        ) in rows
+        {
             let id = key
                 .get(key.len().saturating_sub(36)..)
                 .ok_or(Error::Storage)?;
@@ -136,6 +150,7 @@ impl SqliteJournal {
             let elapsed_secs = crate::timeline::elapsed_secs(status, now, last);
             let run = Run {
                 run: RunId::parse(id).map_err(storage)?,
+                request_alias,
                 request: request
                     .as_deref()
                     .map(RequestId::parse)

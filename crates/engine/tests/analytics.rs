@@ -9,6 +9,7 @@ fn row(active: Option<ActiveTime>, usage: Usage) -> Run {
     Run {
         run: RunId::new(),
         request: None,
+        request_alias: false,
         workflow: Workflow::Planning,
         status: Status::Finished,
         elapsed_secs: Some(3600),

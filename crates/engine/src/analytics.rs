@@ -87,6 +87,9 @@ impl Usage {
 pub struct Run {
     pub run: RunId,
     pub request: Option<RequestId>,
+    /// A legacy request UUID was reused for a different intent. Its public
+    /// value remains visible, but only this run owns the disambiguated key.
+    pub request_alias: bool,
     pub workflow: Workflow,
     pub status: Status,
     pub elapsed_secs: Option<u64>,
