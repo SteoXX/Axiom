@@ -318,7 +318,12 @@ esac
         };
         selection("high");
         let binding = PlanningThreads::launch(&cli, &g).await.unwrap();
+        assert!(binding.measurement.unwrap().simulated);
         g.binding = Some(binding.clone());
+        println!(
+            "CONTEXT planning bytes={}",
+            fs::read(dir.path().join("prompt")).unwrap().len()
+        );
         assert_eq!(
             fs::read_to_string(dir.path().join("prompt")).unwrap(),
             prompt(&g).unwrap()
