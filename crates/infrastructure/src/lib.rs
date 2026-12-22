@@ -5,6 +5,7 @@ mod backup;
 pub mod bootstrap;
 mod candidate;
 pub mod catalog;
+pub mod check_profiles;
 mod coordination;
 mod defects;
 mod delivery;

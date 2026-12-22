@@ -25,6 +25,9 @@ pub async fn pin(repo: &Repository) -> Result<Pin, Error> {
     let Target::Local(path) = &repo.registration.target else {
         return Err(Error::Destination);
     };
+    if let Some(profile) = &repo.registration.profile {
+        crate::check_profiles::current(path, profile).await?;
+    }
     checkout(path).await?;
     let branch = format!("refs/heads/{}", repo.registration.base);
     let base = commit(line(path, &["show-ref", "--verify", "--hash", &branch]).await?)?;
@@ -315,6 +318,7 @@ pub async fn check_next(
         &command,
         &suite.resources,
         Some((suite, id)),
+        pin.repository.registration.profile.as_ref().map(|p| (p, check.command.as_str())),
     )
     .await?;
     suite.evidence.push(evidence);

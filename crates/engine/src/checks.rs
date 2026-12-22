@@ -109,3 +109,11 @@ impl Profile {
             .find(|c| c.approved && c.command == command)
     }
 }
+
+impl Definition {
+    pub fn compatible(&self) -> bool {
+        let os = std::env::consts::OS;
+        let platform = format!("{os}/{}", std::env::consts::ARCH);
+        self.platforms.is_empty() || self.platforms.iter().any(|p| p == os || p == &platform)
+    }
+}

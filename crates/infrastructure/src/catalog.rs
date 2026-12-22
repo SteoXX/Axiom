@@ -234,6 +234,12 @@ impl SqliteJournal {
         }
         let state = tokio::task::spawn_blocking(move || {
             check_aliases(&snapshot.catalog, &change, editing)?;
+            if let Change::Attach(_, r) | Change::Update(_, _, r) = &mut change
+                && let (Target::Local(root), Some(profile)) = (&r.target, &mut r.profile)
+            {
+                crate::check_profiles::approve(root, profile, expected.checked_add(1).ok_or(Error::Storage)?)
+                    .map_err(|_| Error::Stale)?;
+            }
             let catalog = snapshot.catalog.apply(change)?;
             serde_json::to_string(&catalog).map_err(|_| Error::Storage)
         })
