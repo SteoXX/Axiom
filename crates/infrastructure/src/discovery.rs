@@ -679,6 +679,14 @@ pub(crate) fn scan_for(
     Ok(profile)
 }
 
+fn package_script(command: &TestCommand) -> Option<&str> {
+    match command.args.as_slice() {
+        [run, script, ..] if run == "run" => Some(script),
+        [test, ..] if test == "test" => Some("test"),
+        _ => None,
+    }
+}
+
 /// Re-evaluate the selected invocation itself, including operator-added scripts
 /// which need not have appeared among the original suggestions.
 fn recheck(inventory: &Inventory, fresh: &mut Profile, saved: &Profile) {
@@ -695,6 +703,7 @@ fn recheck(inventory: &Inventory, fresh: &mut Profile, saved: &Profile) {
             check.availability.clone_from(&proposal.availability);
         }
         if matches!(cmd.program.as_str(), "npm" | "pnpm" | "yarn" | "bun")
+            && package_script(&cmd).is_some()
             && let Some(manifest) = inventory
                 .configs
                 .get(&path_join(&check.cwd, "package.json"))
@@ -738,11 +747,7 @@ fn bind_definition(
         TestCommand::parse(&check.command).map_err(|_| Error::Input(check.command.clone()))?;
     let program = command.program.as_str();
     if matches!(program, "npm" | "yarn" | "pnpm" | "bun") {
-        let script = match command.args.as_slice() {
-            [run, script, ..] if run == "run" => Some(script.as_str()),
-            [test, ..] if test == "test" => Some("test"),
-            _ => None,
-        };
+        let script = package_script(&command);
         if let Some(script) = script {
             let path = path_join(&check.cwd, "package.json");
             let (bytes, digest) = files::file_at(root, &path)

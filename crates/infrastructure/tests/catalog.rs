@@ -678,4 +678,6 @@ async fn custom_package_commands_check_dependencies_even_without_discovered_scri
         check_profiles::current(&source, &profile).await,
         Err(feature::Error::TestUnavailable)
     );
+    profile.checks[0].command = "npm --version".into();
+    check_profiles::current(&source, &profile).await.unwrap();
 }
