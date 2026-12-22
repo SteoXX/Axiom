@@ -210,6 +210,10 @@ pub trait Journal {
 }
 
 pub trait LocalThreads {
+    fn simulated(&self) -> bool {
+        false
+    }
+
     fn check_project(&self, project: ProjectId) -> impl Future<Output = Result<(), Error>>;
     fn launch(
         &self,
@@ -271,7 +275,10 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
             second: None,
             phase: Phase::Launching,
         };
-        run.first_measurement = Some(crate::analytics::Measurement::prompt(&run.prompt(brief)));
+        run.first_measurement = Some(crate::analytics::Measurement::prompt(
+            &run.prompt(brief),
+            self.threads.simulated(),
+        ));
         self.journal.append(&run).await?;
         let (thread, turn) = match self.threads.launch(&run, brief).await {
             Err(Error::ModelUnavailable) => {
@@ -386,7 +393,10 @@ impl<J: Journal, P: LocalThreads> Clarification<J, P> {
             return Err(Error::Stale);
         }
         run.answer_key = Some(Uuid::new_v4());
-        run.second_measurement = Some(crate::analytics::Measurement::prompt(&run.prompt(answer)));
+        run.second_measurement = Some(crate::analytics::Measurement::prompt(
+            &run.prompt(answer),
+            self.threads.simulated(),
+        ));
         run.phase = Phase::Sending;
         run.revision += 1;
         self.journal.append(&run).await?;

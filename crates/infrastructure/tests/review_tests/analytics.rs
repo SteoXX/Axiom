@@ -204,7 +204,7 @@ async fn v20_upgrade_preserves_run_and_does_not_infer_human_time_from_wall_time(
     )
     .await
     .unwrap();
-    sqlx::raw_sql("DROP VIEW run_durations; DROP TABLE active_time; PRAGMA user_version=20;")
+    sqlx::raw_sql("DROP VIEW ai_reservations; DROP VIEW run_durations; DROP TABLE active_time; PRAGMA user_version=20;")
         .execute(&mut conn)
         .await
         .unwrap();
@@ -338,5 +338,401 @@ async fn upgrade_early_v26_preserves_inputs_without_inventing_retry_coverage() {
             .totals()
             .operator_actions,
         None
+    );
+}
+
+#[tokio::test]
+async fn racing_workers_cannot_spend_the_reserved_review_slot_after_restart() {
+    use axiom_engine::{
+        analytics::Role,
+        scheduler::{Blocked, TaskState},
+        settings::Limit,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, mut request) = setup(dir.path()).await;
+    request.impacts.insert(Impact::SharedContract);
+    let db = &p.journal;
+    scheduler::set(db, project.id, Layer::NextRun, &[(Limit::AiStarts, 3)]).await;
+    let g = scheduler::graph(&p, &project, &request, &["first", "second"]).await;
+    let g = edit(db, &g, Edit::Approve).await.unwrap();
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+
+    let other = SqliteJournal::open(dir.path()).await.unwrap();
+    let provider = scheduler::provider();
+    let (left, right) = tokio::join!(db.reserve(&provider), other.reserve(&provider));
+    let granted = [left.unwrap(), right.unwrap()];
+    assert_eq!(granted.iter().flatten().count(), 1);
+    let operation = granted.iter().flatten().next().unwrap().lease.operation;
+    assert_eq!(db.active().await.unwrap()[0].lease.operation, operation);
+
+    other.close().await;
+    db.clone().close().await;
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    assert!(db.reserve(&provider).await.unwrap().is_none());
+    assert!(!db.waiting_for_capacity(&provider).await.unwrap());
+    assert!(
+        scheduler::view(&db, &g)
+            .await
+            .tasks
+            .iter()
+            .any(|t| t.state == TaskState::Queued(Some(Blocked::Usage)))
+    );
+    let report = db.analytics(project.id).await.unwrap();
+    let run = &report.runs[0];
+    assert_eq!(run.request, Some(g.input.request));
+    assert_eq!(run.budget.remaining_starts, Some(1));
+    assert!(run.budget.independent_review_reserved);
+    assert_eq!(run.starts.len(), 2);
+    let worker = run.starts.iter().find(|s| s.role == Role::Worker).unwrap();
+    assert_eq!(worker.operation, Some(operation));
+    assert!(worker.reserved);
+    assert!(worker.binding.is_none());
+    assert!(worker.measurement.is_none());
+}
+
+#[tokio::test]
+async fn planner_limits_deny_without_a_start_or_consuming_upcoming_settings() {
+    use axiom_engine::{
+        planning::Error as PlanError,
+        settings::{Flag, Limit},
+    };
+    for key in [
+        Some(Limit::PlanningStarts),
+        Some(Limit::PromptKiB),
+        Some(Limit::AiMinutes),
+        None,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, project, request) = setup(dir.path()).await;
+        let db = &p.journal;
+        let current = db.settings(project.id).await.unwrap();
+        let mut prefs = current.next_run;
+        if let Some(key) = key {
+            prefs.limits.insert(key, u16::from(key == Limit::PromptKiB));
+        } else {
+            prefs.flags.insert(Flag::RequireTokenAccounting, true);
+            prefs.limits.insert(Limit::TokenWarningK, 100);
+        }
+        let configured = db
+            .save_settings(project.id, current.revision, Layer::NextRun, prefs.clone())
+            .await
+            .unwrap();
+        let frozen = configured.effective().unwrap();
+        let result = p.request(&project, request, Model::SolMedium, frozen).await;
+        assert!(
+            matches!(result, Err(PlanError::Limit)),
+            "{key:?}: {result:?}"
+        );
+        assert_eq!(p.threads.launches.get(), 0);
+        assert!(db.analytics(project.id).await.unwrap().runs.is_empty());
+        assert_eq!(db.settings(project.id).await.unwrap().next_run, prefs);
+    }
+}
+
+#[tokio::test]
+async fn late_planner_receipts_keep_a_single_original_start_and_report_partial_usage() {
+    use axiom_engine::{
+        analytics::{Measurement, Role},
+        planning::{Journal, State},
+        settings::Limit,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, project, request) = setup(dir.path()).await;
+    let run = request.run;
+    scheduler::set(
+        &p.journal,
+        project.id,
+        Layer::NextRun,
+        &[(Limit::TokenWarningK, 1)],
+    )
+    .await;
+    p.threads.lose_receipt = true;
+    let frozen = p
+        .journal
+        .settings(project.id)
+        .await
+        .unwrap()
+        .effective()
+        .unwrap();
+    assert!(
+        p.request(&project, request, Model::SolMedium, frozen)
+            .await
+            .is_err()
+    );
+    let crash = p.journal.analytics(project.id).await.unwrap();
+    let pending = &crash.runs[0].starts[0];
+    assert_eq!(pending.role, Role::Planning);
+    let prepared = p
+        .journal
+        .generation(run)
+        .await
+        .unwrap()
+        .unwrap()
+        .prompt()
+        .unwrap();
+    assert_eq!(pending.prepared_prompt_bytes, Some(prepared.len() as u64));
+    assert!(pending.binding.is_none());
+    assert!(pending.measurement.is_none());
+    p.journal.close().await;
+
+    let db = SqliteJournal::open(dir.path()).await.unwrap();
+    let mut snapshot = db.generation(run).await.unwrap().unwrap();
+    snapshot.state = State::Running;
+    snapshot.binding = Some(binding());
+    snapshot.sequence += 1;
+    snapshot.binding.as_mut().unwrap().measurement = Some(Measurement {
+        input: Some(1_200),
+        cached: Some(1_000),
+        observed: Some(Model::SolMedium),
+        ..Default::default()
+    });
+    db.append(&snapshot).await.unwrap();
+    let report = db.analytics(project.id).await.unwrap();
+    assert_eq!(report.runs[0].starts.len(), 1);
+    assert_eq!(report.runs[0].budget.observed_tokens, None);
+    assert!(report.runs[0].budget.token_warning_reached);
+
+    let terminal = Measurement {
+        input: Some(1_500),
+        output: Some(100),
+        reasoning: Some(20),
+        ..Default::default()
+    };
+    for receipt in [terminal, terminal] {
+        snapshot.sequence += 1;
+        Measurement::enrich(
+            &mut snapshot.binding.as_mut().unwrap().measurement,
+            Some(receipt),
+        );
+        db.append(&snapshot).await.unwrap();
+    }
+    let report = db.analytics(project.id).await.unwrap();
+    let run = &report.runs[0];
+    assert_eq!(run.starts.len(), 1);
+    assert_eq!(
+        run.starts[0].prepared_prompt_bytes,
+        Some(prepared.len() as u64)
+    );
+    assert_eq!(run.budget.observed_tokens, Some(1_600));
+    assert_eq!(run.providers[0].tokens, Some(1_600));
+    let measure = run.starts[0].measurement.unwrap();
+    assert_eq!(measure.uncached(), Some(500));
+    assert_eq!(run.starts[0].binding.as_ref().unwrap().turn, binding().turn);
+    let export = report.export_json().unwrap();
+    assert!(!export.contains(&binding().thread.to_string()));
+    assert!(!export.contains(&binding().turn.0));
+    let view: serde_json::Value = serde_json::from_str(&export).unwrap();
+    assert_eq!(
+        view["runs"][0]["ai_starts"][0]["observations"]["reasoning_tokens"],
+        20
+    );
+}
+
+#[tokio::test]
+async fn token_policy_observes_next_run_precedence_and_later_tightening() {
+    use axiom_engine::settings::Flag;
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let current = db.settings(project.id).await.unwrap();
+    let mut prefs = current.user;
+    prefs.flags.insert(Flag::RequireTokenAccounting, true);
+    let global = db
+        .save_settings(project.id, current.revision, Layer::User, prefs)
+        .await
+        .unwrap();
+    let mut next = global.next_run;
+    next.flags.insert(Flag::RequireTokenAccounting, false);
+    let configured = db
+        .save_settings(project.id, global.revision, Layer::NextRun, next)
+        .await
+        .unwrap();
+    p.request(
+        &project,
+        request,
+        Model::SolMedium,
+        configured.effective().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p.threads.launches.get(), 1);
+    assert!(
+        !db.analytics(project.id).await.unwrap().runs[0]
+            .budget
+            .requires_tokens
+    );
+
+    let project = scheduler::project(dir.path(), db, "Other with local override").await;
+    let current = db.settings(project.id).await.unwrap();
+    let mut initial = current.project;
+    initial.flags.insert(Flag::RequireTokenAccounting, false);
+    db.save_settings(project.id, current.revision, Layer::Project, initial)
+        .await
+        .unwrap();
+    // Start with accounting disabled on this project and tighten later.
+    let request = axiom_engine::planning::review::Request {
+        request: RequestId::new(),
+        run: RunId::new(),
+        brief: "Add diagnostics".into(),
+        criteria: vec!["Report failures".into()],
+        conventions: "Rust".into(),
+        repositories: vec![Scope {
+            repository: project.repositories[0].id,
+            read: vec![".".into()],
+            write: vec![".".into()],
+        }],
+        impacts: Default::default(),
+    };
+    let g = scheduler::graph(&p, &project, &request, &["src"]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+
+    let current = db.settings(project.id).await.unwrap();
+    let mut tighter = current.project;
+    tighter.flags.insert(Flag::RequireTokenAccounting, true);
+    db.save_settings(project.id, current.revision, Layer::Project, tighter)
+        .await
+        .unwrap();
+    assert!(
+        db.analytics(project.id).await.unwrap().runs[0]
+            .budget
+            .requires_tokens
+    );
+    assert!(db.reserve(&scheduler::provider()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn oversized_worker_prompt_denies_before_reserving_a_start() {
+    use axiom_engine::{
+        analytics::Role,
+        scheduler::{Blocked, TaskState},
+        settings::Limit,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    scheduler::set(db, project.id, Layer::NextRun, &[(Limit::AiStarts, 3)]).await;
+    let frozen = db.settings(project.id).await.unwrap().effective().unwrap();
+    let g = p
+        .request(&project, request, Model::SolMedium, frozen)
+        .await
+        .unwrap();
+    let mut worker = task(&g, "worker", &[]);
+    worker.objective =
+        "Keep the approved interface and verify the date filter preserves existing entries. "
+            .repeat(18);
+    let g = propose(&p, &g, vec![worker], &[]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    scheduler::set(db, project.id, Layer::Ceilings, &[(Limit::PromptKiB, 1)]).await;
+
+    let provider = scheduler::provider();
+    assert!(db.reserve(&provider).await.unwrap().is_none());
+    assert!(db.active().await.unwrap().is_empty());
+    let schedule = scheduler::view(db, &g).await;
+    assert_eq!(
+        schedule.tasks[0].state,
+        TaskState::Queued(Some(Blocked::Usage))
+    );
+    assert_eq!(schedule.tasks[0].attempts, 0);
+    let report = db.analytics(project.id).await.unwrap();
+    let run = &report.runs[0];
+    assert_eq!(run.budget.remaining_starts, Some(2));
+    assert!(run.starts.iter().all(|s| s.role != Role::Worker));
+
+    scheduler::set(db, project.id, Layer::Ceilings, &[(Limit::PromptKiB, 3)]).await;
+    assert!(db.reserve(&provider).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn relaxing_a_temporary_usage_ceiling_cannot_restart_a_frozen_queue() {
+    use axiom_engine::settings::Limit;
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let db = &p.journal;
+    let g = scheduler::graph(&p, &project, &request, &["src"]).await;
+    db.enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+
+    scheduler::set(db, project.id, Layer::Ceilings, &[(Limit::AiStarts, 1)]).await;
+    let provider = scheduler::provider();
+    assert!(db.reserve(&provider).await.unwrap().is_none());
+    let current = db.settings(project.id).await.unwrap();
+    let mut relaxed = current.ceilings;
+    relaxed.limits.remove(&Limit::AiStarts);
+    db.save_settings(project.id, current.revision, Layer::Ceilings, relaxed)
+        .await
+        .unwrap();
+    db.clone().close().await;
+    let reopened = SqliteJournal::open(dir.path()).await.unwrap();
+    let report = reopened.analytics(project.id).await.unwrap();
+    assert_eq!(report.runs[0].budget.remaining_starts, Some(0));
+    assert!(reopened.reserve(&provider).await.unwrap().is_none());
+    let p = Planner {
+        journal: reopened,
+        threads: Fixture::default(),
+    };
+    let next = scheduler::graph(&p, &project, &request, &["src"]).await;
+    p.journal
+        .enqueue(RequestId::new(), &next, Default::default(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        p.journal
+            .reserve(&provider)
+            .await
+            .unwrap()
+            .unwrap()
+            .generation
+            .input
+            .run,
+        next.input.run
+    );
+}
+
+#[tokio::test]
+async fn early_v30_projection_is_replaced_without_losing_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let g = scheduler::graph(&p, &project, &request, &["src"]).await;
+    p.journal
+        .enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let granted = p
+        .journal
+        .reserve(&scheduler::provider())
+        .await
+        .unwrap()
+        .unwrap();
+    let before = p.journal.analytics(project.id).await.unwrap();
+    assert_eq!(before.runs[0].starts.len(), 2);
+    p.journal.close().await;
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "DROP VIEW ai_reservations;
+        CREATE VIEW ai_reservations AS SELECT run_id FROM runs;
+        PRAGMA user_version=30;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let reopened = SqliteJournal::open(dir.path()).await.unwrap();
+    let after = reopened.analytics(project.id).await.unwrap();
+    assert_eq!(after.runs[0].starts, before.runs[0].starts);
+    assert_eq!(
+        reopened.active().await.unwrap()[0].lease.operation,
+        granted.lease.operation
     );
 }

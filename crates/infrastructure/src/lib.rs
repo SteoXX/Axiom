@@ -1,4 +1,5 @@
 //! SQLite journal for one desktop profile. Each transition is a full snapshot.
+mod ai_usage;
 mod analytics;
 pub mod automation;
 mod backup;
@@ -119,7 +120,7 @@ pub struct SqliteJournal {
     input: Option<analytics::Receipt>,
 }
 
-const SCHEMA_VERSION: i64 = 29;
+const SCHEMA_VERSION: i64 = 31;
 
 impl SqliteJournal {
     /// The profile lock holder and all its journal clones share this identity.
@@ -387,6 +388,12 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
+        if version < 31 {
+            sqlx::raw_sql(include_str!("../migrations/0031_ai_reservations.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
         tx.commit().await.map_err(|_| Error::Storage)?;
         Ok(Self {
             automation: None,
@@ -461,9 +468,27 @@ impl Journal for SqliteJournal {
             return Err(Error::Stale);
         }
         let run = event.run;
-        history::record(&mut tx, event, None)
+        let key = history::record(&mut tx, event, None)
             .await
             .map_err(|_| Error::Storage)?;
+        let preparation = match next.phase {
+            Phase::Launching => Some(next.first_measurement),
+            Phase::Sending => Some(next.second_measurement),
+            _ => None,
+        };
+        if let Some(measurement) = preparation {
+            let limits = history::run_limits_for_key(&mut tx, &key)
+                .await
+                .map_err(|_| Error::Storage)?;
+            let admission = ai_usage::read_key(&mut tx, &key, limits.ai)
+                .await
+                .map_err(|_| Error::Storage)?;
+            if !admission.allows(axiom_engine::analytics::Role::Clarification, 0)
+                || !admission.allows_prompt(measurement.and_then(|m| m.prompt_bytes))
+            {
+                return Err(Error::Limit);
+            }
+        }
         if let Some(profile) = profile
             && !history::within_capacity(&mut tx, run, &profile)
                 .await
@@ -563,6 +588,18 @@ impl feature::Journal for SqliteJournal {
         history::record(&mut tx, event, None)
             .await
             .map_err(|_| feature::Error::Storage)?;
+        if starts && !next.cancelled {
+            let preparing = next.phase == feature::Phase::Preparing;
+            let a = ai_usage::current(&mut tx, run)
+                .await
+                .map_err(|_| feature::Error::Storage)?;
+            if !a.allows(axiom_engine::analytics::Role::Worker, u64::from(preparing))
+                || ((!preparing || next.prompt_bytes.is_some())
+                    && !a.allows_prompt(next.prompt_bytes))
+            {
+                return Err(feature::Error::Provider(Error::Limit));
+            }
+        }
         if let Some(profile) = profile
             && !history::within_capacity(&mut tx, run, &profile)
                 .await

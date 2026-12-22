@@ -61,13 +61,22 @@ pub struct Run {
 }
 
 impl Run {
+    fn worker_title(id: Uuid) -> String {
+        format!("Axiom feature {id}")
+    }
+
+    pub fn title(&self) -> String {
+        Self::worker_title(self.id)
+    }
+
     pub fn prompt(&self, brief: &str) -> String {
+        Self::render_prompt(self.id, &self.branch, &self.base, brief)
+    }
+
+    pub(crate) fn render_prompt(id: Uuid, branch: &str, base: &str, brief: &str) -> String {
         format!(
-            "{}\nBefore editing, verify the current Git branch is {} and HEAD is {}. Stop on mismatch. Work only in this checkout. Do not commit, create another worktree, push, publish, delegate or change branches.\n{}",
-            format_args!("Axiom feature {}", self.id),
-            self.branch,
-            self.base,
-            brief
+            "{}\nBefore editing, verify the current Git branch is {branch} and HEAD is {base}. Stop on mismatch. Work only in this checkout. Do not commit, create another worktree, push, publish, delegate or change branches.\n{brief}",
+            Self::worker_title(id),
         )
     }
 

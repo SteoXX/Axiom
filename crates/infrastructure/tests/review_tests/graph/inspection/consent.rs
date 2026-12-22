@@ -215,8 +215,16 @@ async fn only_proven_unsent_review_can_be_explicitly_requested_again_on_the_same
     assert!(!second.can_start(second.candidate().sequence));
     assert!(db.inspect_review(run, &reviewer).await.unwrap().clear());
     assert!(db.start_review(run, &reviewer).await.is_err());
-    let after = db.analytics(owner).await.unwrap().totals();
+    let report = db.analytics(owner).await.unwrap();
+    let after = report.totals();
     assert_eq!((after.retries, after.interventions), (1, 1));
+    let retries = report.runs[0]
+        .starts
+        .iter()
+        .filter(|s| s.role == axiom_engine::analytics::Role::Review)
+        .map(|s| s.retry)
+        .collect::<Vec<_>>();
+    assert_eq!(retries, [Some(false), Some(true)]);
     assert_eq!(reviewer.starts.get(), 1);
     assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
 }
@@ -274,4 +282,28 @@ async fn reviewer_budget_counts_a_lost_receipt_across_repair_and_catalog_reset()
         Err(feature::Error::Provider(ProviderError::Limit))
     );
     assert_eq!(exhausted.0.starts.get(), 1);
+}
+
+#[tokio::test]
+async fn voluntary_review_and_prompt_ceiling_stop_before_a_correction_charge() {
+    use super::super::super::scheduler::set;
+    use axiom_engine::settings::Flag;
+    for (limit, value) in [(Limit::AiStarts, 4), (Limit::PromptKiB, 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Overrides::default();
+        settings.flags.insert(Flag::IndependentReview, false);
+        let (db, run, _) = ready_with(dir.path(), VERSION, settings, None).await;
+        let reviewer = Reviewer::reporting(VERSION);
+        db.start_review(run, &reviewer).await.unwrap().unwrap();
+        let r = db.inspect_review(run, &reviewer).await.unwrap();
+        assert!(r.repairable());
+        let project = r.candidate().input.project;
+        set(&db, project, Layer::Ceilings, &[(limit, value)]).await;
+        let report = db.analytics(project).await.unwrap();
+        assert_eq!(report.runs[0].starts.len(), 3);
+        assert!(report.runs[0].budget.independent_review_reserved);
+        assert!(db.repair_review(run, r.revision).await.is_err());
+        assert_eq!(db.repair_budget(run).await.unwrap().cycles, 0);
+        assert_eq!(db.review(run).await.unwrap().unwrap(), r);
+    }
 }

@@ -10,22 +10,66 @@ pub enum Limit {
     RepairCycles,
     Attempts,
     Depth,
+    AiStarts,
+    PlanningStarts,
+    WorkerStarts,
+    RepairStarts,
+    ReviewStarts,
+    ClarificationStarts,
+    AiMinutes,
+    PromptKiB,
+    TokenWarningK,
 }
 
 impl Limit {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 14] = [
         Self::GlobalAgents,
         Self::ProjectAgents,
         Self::RepairCycles,
         Self::Attempts,
         Self::Depth,
+        Self::AiStarts,
+        Self::PlanningStarts,
+        Self::WorkerStarts,
+        Self::RepairStarts,
+        Self::ReviewStarts,
+        Self::ClarificationStarts,
+        Self::AiMinutes,
+        Self::PromptKiB,
+        Self::TokenWarningK,
     ];
 
-    fn builtin(self) -> u16 {
+    /// Absent and the maximum represent an unconfigured AI limit.
+    pub const AI: [Self; 9] = [
+        Self::AiStarts,
+        Self::PlanningStarts,
+        Self::WorkerStarts,
+        Self::RepairStarts,
+        Self::ReviewStarts,
+        Self::ClarificationStarts,
+        Self::AiMinutes,
+        Self::PromptKiB,
+        Self::TokenWarningK,
+    ];
+
+    pub fn ai_value(self, value: u16) -> Option<u64> {
+        (value != u16::MAX).then_some(u64::from(value))
+    }
+
+    pub(crate) fn builtin(self) -> u16 {
         match self {
             Self::GlobalAgents => 5,
             Self::ProjectAgents | Self::RepairCycles => 3,
             Self::Attempts | Self::Depth => 2,
+            Self::AiStarts
+            | Self::PlanningStarts
+            | Self::WorkerStarts
+            | Self::RepairStarts
+            | Self::ReviewStarts
+            | Self::ClarificationStarts
+            | Self::AiMinutes
+            | Self::PromptKiB
+            | Self::TokenWarningK => u16::MAX,
         }
     }
 }
@@ -38,21 +82,26 @@ pub enum Flag {
     ConfirmEveryPlan,
     RetainFailed,
     WaitForQuota,
+    RequireTokenAccounting,
 }
 
 impl Flag {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::IndependentReview,
         Self::CosmeticFixes,
         Self::AutomaticMerge,
         Self::ConfirmEveryPlan,
         Self::RetainFailed,
         Self::WaitForQuota,
+        Self::RequireTokenAccounting,
     ];
     fn builtin(self) -> bool {
         !matches!(
             self,
-            Self::CosmeticFixes | Self::AutomaticMerge | Self::ConfirmEveryPlan
+            Self::CosmeticFixes
+                | Self::AutomaticMerge
+                | Self::ConfirmEveryPlan
+                | Self::RequireTokenAccounting
         )
     }
 }
@@ -116,6 +165,20 @@ pub struct EffectiveSettings {
     pub autonomy: Resolved<Autonomy>,
     pub limits: BTreeMap<Limit, Resolved<u16>>,
     pub flags: BTreeMap<Flag, Resolved<bool>>,
+}
+
+/// Publication retains the stronger of frozen and current review requirements.
+/// A run override cannot waive the current delivery requirement by itself.
+pub fn independent_review_required(
+    frozen: &EffectiveSettings,
+    current: &EffectiveSettings,
+) -> bool {
+    [frozen, current].into_iter().any(|settings| {
+        settings
+            .flags
+            .get(&Flag::IndependentReview)
+            .is_none_or(|flag| flag.value)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -270,6 +333,29 @@ impl Settings {
 mod tests {
     use super::*;
     use Limit::*;
+
+    #[test]
+    fn run_override_cannot_waive_the_current_publication_review_requirement() {
+        let mut settings = Settings::default();
+        settings
+            .next_run
+            .flags
+            .insert(Flag::IndependentReview, false);
+        let frozen = settings.effective().unwrap();
+        settings.next_run = Overrides::default();
+        assert!(independent_review_required(
+            &frozen,
+            &settings.effective().unwrap()
+        ));
+        settings
+            .project
+            .flags
+            .insert(Flag::IndependentReview, false);
+        assert!(!independent_review_required(
+            &frozen,
+            &settings.effective().unwrap()
+        ));
+    }
 
     #[test]
     fn preferences_can_be_raised_but_ceilings_always_win() {

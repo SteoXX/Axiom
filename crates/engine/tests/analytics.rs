@@ -8,6 +8,8 @@ use axiom_engine::{
 fn row(active: Option<ActiveTime>, usage: Usage) -> Run {
     Run {
         run: RunId::new(),
+        request: None,
+        request_alias: false,
         workflow: Workflow::Planning,
         status: Status::Finished,
         elapsed_secs: Some(3600),
@@ -24,6 +26,8 @@ fn row(active: Option<ActiveTime>, usage: Usage) -> Run {
         checks_failed: 0,
         accepted: None,
         providers: vec![usage],
+        starts: Vec::new(),
+        budget: Default::default(),
     }
 }
 
@@ -83,7 +87,7 @@ fn incomplete_provider_totals_stay_unknown_and_time_reports_have_separate_units(
     }
     let export = report.export_json().unwrap();
     let value: serde_json::Value = serde_json::from_str(&export).unwrap();
-    assert_eq!(value["schema_version"], 2);
+    assert_eq!(value["schema_version"], 3);
     assert!(value["runs"][0]["inputs"].is_null());
     assert_eq!(value["runs"][0]["active"]["method"], "Measured");
     assert_eq!(value["runs"][1]["active"]["method"], "Estimated");

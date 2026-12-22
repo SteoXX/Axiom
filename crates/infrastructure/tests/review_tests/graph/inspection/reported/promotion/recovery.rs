@@ -205,10 +205,19 @@ async fn three_defects_retain_history_through_regression_and_independent_review(
     let budget = t.db.repair_budget(run).await.unwrap();
     assert_eq!(budget.cycles, 2);
     assert_eq!(budget.attempts.len(), 2);
-    let stats = t.db.analytics(t.g.input.project).await.unwrap().totals();
-    let inputs = t.db.analytics(t.g.input.project).await.unwrap().runs[0]
-        .inputs
-        .unwrap();
+    let report = t.db.analytics(t.g.input.project).await.unwrap();
+    let stats = report.totals();
+    let inputs = report.runs[0].inputs.unwrap();
+    use axiom_engine::analytics::Role;
+    let starts = &report.runs[0].starts;
+    assert_eq!(starts.len(), 4);
+    assert_eq!(starts.iter().filter(|s| s.role == Role::Repair).count(), 3);
+    assert_eq!(starts.iter().filter(|s| s.role == Role::Review).count(), 1);
+    assert!(
+        starts
+            .iter()
+            .all(|s| s.prepared_prompt_bytes.is_some() && s.binding.is_some())
+    );
     assert_eq!(
         (
             inputs.operator_actions,

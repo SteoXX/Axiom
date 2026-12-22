@@ -10,7 +10,7 @@ async fn setup(dir: &std::path::Path, settings: Settings) -> (SqliteJournal, Pro
     let run = RunId::new();
     let owner = ProjectId::parse(&RunId::new().to_string()).unwrap();
     let request = RequestId::new();
-    sqlx::query("INSERT INTO requests VALUES(?,?,'{}')")
+    sqlx::query(r#"INSERT INTO requests VALUES(?,?,'{"workflow":"Planning"}')"#)
         .bind(request.to_string())
         .bind(owner.to_string())
         .execute(&db.pool)

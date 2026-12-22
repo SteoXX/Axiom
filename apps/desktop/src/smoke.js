@@ -278,7 +278,7 @@ const agents = () => shell.querySelector("#settings-ProjectAgents");
 const defaults = {
     GlobalAgents: 5, ProjectAgents: 3, RepairCycles: 3, Attempts: 2, Depth: 2,
     IndependentReview: true, CosmeticFixes: false, AutomaticMerge: false,
-    ConfirmEveryPlan: false, RetainFailed: true, WaitForQuota: true,
+    ConfirmEveryPlan: false, RetainFailed: true, WaitForQuota: true, RequireTokenAccounting: false,
 };
 async function effectiveSetting(name, expected) {
     const field = typeof expected === "boolean" ? "flag" : "limit";
@@ -303,6 +303,15 @@ async function chooseFlag(name, value) {
     input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 await checkDefaults();
+const startCap = await waitFor("#settings-AiStarts:enabled");
+startCap.focus();
+if (document.activeElement !== startCap) throw new Error("Cannot focus AI limits");
+await enter("#settings-AiStarts", "65535");
+await waitFor("#settings-AiStarts[aria-invalid=true]");
+await enter("#settings-AiStarts", "4");
+await effectiveSetting("AiStarts", 4);
+await chooseFlag("RequireTokenAccounting", true);
+await waitFor("#ai-accounting-stop");
 for (const value of ["65536", "0"]) {
     await enter("#settings-ProjectAgents", value);
     await waitFor(".settings-preview [role=alert]");
@@ -329,6 +338,10 @@ for (const scope of ["Project", "User", "NextRun", "Ceilings"]) {
     (await waitFor(`#scope-${scope}:enabled`)).click();
     await waitFor(`#scope-${scope}[aria-pressed=true]`);
     if (scope !== "Project") {
+        await enter("#settings-AiStarts", "3");
+        await effectiveSetting("AiStarts", 3);
+        await enter("#settings-RepairStarts", "1");
+        await effectiveSetting("RepairStarts", 1);
         await enter("#settings-Attempts", "0");
         await enter("#settings-RepairCycles", "0");
         await waitFor("#zero-attempts");
@@ -861,6 +874,47 @@ await waitFor('[data-slot="Planner"][data-model="Inherit"]');
 dioxus.send("analytics");
 (await waitFor("#analytics:enabled")).click();
 await waitFor(".analytics-detail .route-history");
+for (const language of [initialLanguage, nextLanguage]) {
+    if (language !== shell.lang) languageButton.click();
+    await verifyMetadata(language);
+    const group = await waitFor("#analytics-group");
+    group.focus();
+    if (document.activeElement !== group) throw new Error("Cannot focus usage grouping");
+    for (const axis of ["agent", "model", "observed", "executed", "feature", "role"]) {
+        group.value = axis;
+        group.dispatchEvent(new Event("change", { bubbles: true }));
+        const table = await waitFor(`[data-axis="${axis}"] table`);
+        if (table.getAttribute("aria-label") !== (language === "it" ? "Simulazione" : "Simulation") ||
+            !table.querySelector(".ai-total").textContent.includes("1720")) {
+            throw new Error("Incorrect start grouping or simulation label");
+        }
+        const groups = table.querySelectorAll(".group-runs");
+        if (groups.length !== (["observed", "feature"].includes(axis) ? 2 : 1)) throw new Error("Wrong usage group count");
+        if (axis === "model" && !groups[0].textContent.includes("sol")) throw new Error("Lost requested model");
+        if (axis === "feature") {
+            if (!groups[1].textContent.includes(language === "it" ? "Esecuzione" : "Run") ||
+                groups[1].querySelector("code").textContent === groups[0].querySelector("code").textContent) {
+                throw new Error("Ambiguous imported request");
+            }
+            groups[0].focus();
+            if (document.activeElement !== groups[0]) throw new Error("Cannot focus usage group");
+            groups[0].click();
+            const clear = await waitFor("#analytics-all-runs");
+            if (shell.querySelectorAll(".analytics-list button[aria-pressed]").length !== 1 ||
+                !shell.querySelector(".ai-budget").textContent.includes(groups[0].querySelector("code").textContent)) {
+                throw new Error("Feature did not select its own run");
+            }
+            clear.click();
+            await until(() => !shell.querySelector("#analytics-all-runs"), () => "Stale feature filter");
+        }
+    }
+    const start = await waitFor(".ai-start summary");
+    start.focus();
+    if (document.activeElement !== start) throw new Error("Cannot focus AI receipt");
+    start.click();
+    await waitFor(".ai-start[open] .analytics-facts");
+    start.click();
+}
 if (shell.querySelectorAll(".analytics-list button").length !== 2 ||
     shell.querySelector("#analytics-measured").textContent === "0 s") {
     throw new Error("Missing project data or fabricated hands-on time");

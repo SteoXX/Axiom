@@ -24,8 +24,9 @@ pub struct Measurement {
 }
 
 impl Measurement {
-    pub fn prompt(text: &str) -> Self {
+    pub fn prompt(text: &str, simulated: bool) -> Self {
         Self {
+            simulated,
             prompt_bytes: Some(text.len() as u64),
             ..Self::default()
         }
@@ -48,16 +49,6 @@ impl Measurement {
             *current = Some(next);
             return;
         };
-        // A locally prepared prompt has no provider provenance yet.
-        if !old.echoed
-            && *old
-                == (Self {
-                    prompt_bytes: old.prompt_bytes,
-                    ..Self::default()
-                })
-        {
-            old.simulated = next.simulated;
-        }
         if old.simulated != next.simulated {
             return;
         }
@@ -79,11 +70,28 @@ impl Measurement {
 mod tests {
     use super::*;
     #[test]
+    fn simulated_preparations_cannot_change_source_on_restart() {
+        for simulated in [true, false] {
+            let prepared = Some(Measurement::prompt("ok", simulated));
+            let mut observed = prepared;
+            Measurement::enrich(
+                &mut observed,
+                Some(Measurement {
+                    echoed: true,
+                    simulated: !simulated,
+                    ..Default::default()
+                }),
+            );
+            assert_eq!(observed, prepared);
+        }
+    }
+
+    #[test]
     fn partial_cumulative_and_duplicate_receipts_never_add_subsets() {
         let first = Measurement {
             input: Some(23),
             cached: Some(20),
-            ..Measurement::prompt("è")
+            ..Measurement::prompt("è", false)
         };
         let mut current = Some(first);
         assert_eq!(first.tokens(), None);

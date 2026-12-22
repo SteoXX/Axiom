@@ -105,9 +105,35 @@ pub(super) async fn extend(
         .await
         .map_err(|_| Error::Stale)?;
     let extension = build(&schedule, &generation).map_err(failure)?;
+    let prior_tasks = schedule.tasks.len();
     extension
         .enqueue(&mut schedule, &mut generation, root)
         .map_err(failure)?;
+    let writers = generation
+        .plan()
+        .ok_or(Error::Storage)?
+        .tasks
+        .iter()
+        .skip(prior_tasks)
+        .filter(|task| axiom_engine::execution::writer(task).is_some())
+        .collect::<Vec<_>>();
+    if !writers.is_empty() {
+        let root = root.ok_or(Error::InvalidInput)?;
+        let a = crate::ai_usage::current(db, run)
+            .await
+            .map_err(|_| Error::Storage)?;
+        if !a.allows(axiom_engine::analytics::Role::Repair, writers.len() as u64)
+            || (a.caps_prompt()
+                && writers.iter().any(|task| {
+                    !a.allows_prompt(
+                        axiom_engine::execution::correction_prompt_bound(&generation, task, root)
+                            .ok(),
+                    )
+                }))
+        {
+            return Err(failure(ScheduleError::Limit));
+        }
+    }
     scheduler::extend(db, &schedule, request)
         .await
         .map_err(failure)?;

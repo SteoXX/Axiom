@@ -30,6 +30,10 @@ pub(crate) fn label(l: Language, state: TaskState) -> &'static str {
             Blocked::Resource => tr("Resource in use", "Risorsa occupata"),
             Blocked::Project => tr("Project limit", "Limite del progetto"),
             Blocked::Global => tr("Global limit", "Limite globale"),
+            Blocked::Usage => tr(
+                "AI usage limit. Check Analytics and settings.",
+                "Limite di consumo IA. Controlla Analisi e impostazioni.",
+            ),
             Blocked::Provider => tr("Provider limit", "Limite del provider"),
         },
         TaskState::Active(a) if a.invalid_scope => tr(

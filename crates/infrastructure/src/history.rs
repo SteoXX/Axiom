@@ -64,7 +64,7 @@ pub(super) async fn record(
     db: &mut SqliteConnection,
     event: Event,
     legacy_date: Option<&str>,
-) -> Result<(), Error> {
+) -> Result<String, Error> {
     let mut run = event.run.to_string();
     let mut request = event.request.id.to_string();
     let intent = encode(&event.request)?;
@@ -153,7 +153,7 @@ pub(super) async fn record(
             .await
             .map_err(storage)?;
     }
-    Ok(())
+    Ok(run)
 }
 
 /// A failed read changes confidence in a future release, never capacity
@@ -235,14 +235,23 @@ pub(super) struct RunLimits {
     depth: u16,
     pub attempts: u16,
     pub cycles: u16,
+    pub ai: axiom_engine::analytics::UsagePolicy,
 }
 
 pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<RunLimits, Error> {
+    run_limits_for_key(db, &run.to_string()).await
+}
+
+pub(super) async fn run_limits_for_key(
+    db: &mut SqliteConnection,
+    key: &str,
+) -> Result<RunLimits, Error> {
     use axiom_engine::settings::{EffectiveSettings, Limit, Settings};
-    let (owner, snapshot): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT project_id,settings FROM runs JOIN requests USING(request_id) WHERE run_id=?",
+    let (owner, snapshot, workflow): (Option<String>, Option<String>, String) = sqlx::query_as(
+        "SELECT project_id,settings,json_quote(json_extract(intent,'$.workflow'))
+         FROM runs JOIN requests USING(request_id) WHERE run_id=?",
     )
-    .bind(run.to_string())
+    .bind(key)
     .fetch_one(&mut *db)
     .await
     .map_err(storage)?;
@@ -259,7 +268,7 @@ pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<
         Some(text) => decode(&text)?,
         // A pre-v7 clarification can still have an unsent answer. Do not
         // retroactively give it the next run's overrides or store a policy.
-        None => live,
+        None => live.clone(),
     };
     // Compare the inherited layers at freeze time with those in force now.
     // Consuming NextRun itself advances the preferences revision. Neither
@@ -267,7 +276,7 @@ pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<
     let mut inherited = Settings::default();
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT scope, overrides FROM preferences p
-         WHERE ((scope='user' AND owner='') OR (scope='project' AND owner=?1))
+         WHERE (((scope='user' OR scope='ceilings') AND owner='') OR (scope='project' AND owner=?1))
          AND revision=(SELECT max(revision) FROM preferences
                        WHERE scope=p.scope AND owner=p.owner AND revision<=?2)",
     )
@@ -280,11 +289,16 @@ pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<
         match scope.as_str() {
             "user" => inherited.user = decode(&data)?,
             "project" => inherited.project = decode(&data)?,
+            "ceilings" => inherited.ceilings = decode(&data)?,
             _ => return Err(Error::Storage),
         }
     }
     let limit = |key| -> Result<u16, Error> {
-        let saved = frozen.limits.get(&key).ok_or(Error::Storage)?.value;
+        let saved = match frozen.limits.get(&key) {
+            Some(entry) => entry.value,
+            None if Limit::AI.contains(&key) => u16::MAX,
+            None => return Err(Error::Storage),
+        };
         let mut cap = current.hard_ceiling(key);
         if key == Limit::GlobalAgents
             && let Some(&global) = current.user.limits.get(&key)
@@ -299,6 +313,53 @@ pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<
         }
         Ok(saved.min(cap))
     };
+    let mut ai = axiom_engine::analytics::UsagePolicy::from_settings(&frozen, &live);
+    let mut later = inherited.clone();
+    let changes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT scope,overrides FROM preferences
+         WHERE revision>?2
+           AND (((scope='user' OR scope='ceilings') AND owner='') OR (scope='project' AND owner=?1))
+         ORDER BY revision",
+    )
+    .bind(&owner)
+    .bind(frozen.revision)
+    .fetch_all(&mut *db)
+    .await
+    .map_err(storage)?;
+    for (scope, data) in changes {
+        let before = later.clone();
+        let value = decode(&data)?;
+        match scope.as_str() {
+            "user" => later.user = value,
+            "project" => later.project = value,
+            "ceilings" => later.ceilings = value,
+            _ => return Err(Error::Storage),
+        }
+        ai.tighten(&before, &later);
+    }
+    // A warning is advisory, so resolving its latest tighter threshold
+    // needs no persistent fence. No other AI control can be relaxed this way.
+    ai.limits
+        .insert(Limit::TokenWarningK, limit(Limit::TokenWarningK)?);
+    let workflow: Workflow = decode(&workflow)?;
+    let (automation, fixed, product, reviewed) =
+        if workflow == Workflow::Planning && !ai.reserve_review {
+            sqlx::query_as::<_, (bool, bool, bool, bool)>(
+                "SELECT EXISTS(SELECT 1 FROM feature_automation WHERE run_id=?1),
+                    EXISTS(SELECT 1 FROM planning p WHERE p.run_id=?1
+                        AND json_type(p.state,'$.workspace.plan.repair')='text'),
+                    EXISTS(SELECT 1 FROM planning p, json_each(p.state,'$.workspace.plan.impacts') i
+                        WHERE p.run_id=?1 AND i.value='NewProduct'),
+                    EXISTS(SELECT 1 FROM review_events WHERE run_id=?1)",
+            )
+            .bind(key)
+            .fetch_one(&mut *db)
+            .await
+            .map_err(storage)?
+        } else {
+            Default::default()
+        };
+    ai.apply_workflow(workflow, automation, fixed, product, reviewed);
     Ok(RunLimits {
         owner,
         global: limit(Limit::GlobalAgents)?,
@@ -306,12 +367,20 @@ pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<
         depth: limit(Limit::Depth)?,
         attempts: limit(Limit::Attempts)?,
         cycles: limit(Limit::RepairCycles)?,
+        ai,
     })
 }
 
 pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Budget, Error> {
     let limits = run_limits(db, run).await?;
-    let owner = limits.owner;
+    capacity_with_limits(db, &limits).await
+}
+
+pub(super) async fn capacity_with_limits(
+    db: &mut SqliteConnection,
+    limits: &RunLimits,
+) -> Result<Budget, Error> {
+    let owner = &limits.owner;
     // T3 may continue background work while asking a native question or
     // resume it outside this process. Keep that reservation until observed.
     // Local plan questions follow a completed turn and need no active slot.
@@ -349,7 +418,7 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
                 count(*) FILTER(WHERE confirmed AND project_id=?1)
          FROM occupied",
     )
-    .bind(&owner)
+    .bind(owner)
     .fetch_one(&mut *db)
     .await
     .map_err(storage)?;

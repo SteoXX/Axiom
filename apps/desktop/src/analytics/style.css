@@ -54,3 +54,15 @@
 .run-usage .usage-table th,.run-usage .usage-table td {padding:.6rem;font-size:.8rem;}
 .run-usage .usage-table th:first-child {min-width:11rem;}
 .analytics .workspace-title {flex-wrap:wrap;}
+.ai-usage .usage-table th,.ai-usage .usage-table td {padding:.72rem .8rem;min-width:6.25rem;}
+.ai-usage .usage-table th:first-child {min-width:10rem;max-width:16rem;overflow-wrap:anywhere;position:sticky;left:0;background:#191b1f;}
+.ai-usage .ai-total {background:#202936;color:var(--accent);}
+.ai-usage .usage-table .ai-total th {background:#202936;}
+.ai-budget {margin-bottom:1rem;}
+.ai-budget strong,.ai-start {display:block;margin-top:.65rem;}
+.ai-start {border-top:1px solid var(--line);padding:.6rem 0 0;overflow-wrap:anywhere;}
+.ai-usage .usage-table:focus-visible,.ai-start summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
+.ai-usage .usage-table td {white-space:nowrap;}
+.ai-usage .group-runs {text-align:left;overflow-wrap:anywhere;white-space:normal;}
+.ai-usage .group-runs[aria-pressed=true] {text-decoration:underline;}
+.ai-usage .group-runs:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}

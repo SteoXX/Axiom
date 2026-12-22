@@ -33,6 +33,7 @@ def fixtures(checkout, target, replay, baseline=False):
             "three_defects_retain_history_through_regression_and_independent_review",
         ),
         ("axiom-providers", ["--lib"], "compare_context_on_adapter_stdin"),
+        ("axiom-providers", ["--lib"], "sol_high_dispatch_and_recovery_check_the_original_selection"),
     ]:
         result = subprocess.run(
             ["cargo", "test", "--locked", "-p", package, *target_flag, test, "--", "--nocapture"],
@@ -58,6 +59,13 @@ def add_fixtures(checkout):
         source = checkout / parent
         with source.open("a", encoding="utf-8") as file:
             file.write(f"\nmod {module};\n")
+    planner = checkout / "crates/providers/src/threads/planning.rs"
+    text = planner.read_text(encoding="utf-8")
+    binding = "        g.binding = Some(binding.clone());"
+    capture = 'println!("CONTEXT planning bytes={}", fs::read(dir.path().join("prompt")).unwrap().len());'
+    if text.count(binding) != 1:
+        raise SystemExit("Planning fixture has changed at the pinned baseline")
+    planner.write_text(text.replace(binding, binding + "\n        " + capture), encoding="utf-8")
     source = checkout / RECOVERY
     text = source.read_text(encoding="utf-8")
     marker = "    assert_eq!(reviewer.0.starts.get(), 1);"

@@ -255,7 +255,19 @@ async fn one_turn_preflight_requires_all_launch_and_observation_flags() {
 
 #[test]
 fn usage_only_counts_this_turn_and_does_not_trust_unknown_fields() {
-    let (run, mut body) = fixture();
+    let (mut run, mut body) = fixture();
+    body["thread"]["status"] = json!("running");
+    let legacy: Report = serde_json::from_value(body.clone()).unwrap();
+    assert!(
+        legacy
+            .observe(&run, run.thread.unwrap())
+            .unwrap()
+            .measurement
+            .is_none()
+    );
+    run.first_measurement = Some(super::prepared(
+        body["messages"][0]["text"].as_str().unwrap(),
+    ));
     body["usage"] = json!({"inputTokens": 999});
     body["messages"][1]["text"] = json!("{\"question\":\"Città?\"}");
     body["messages"].as_array_mut().unwrap().push(json!({

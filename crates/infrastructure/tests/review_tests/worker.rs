@@ -1234,3 +1234,41 @@ async fn check_only_without_worker_budget(worker: axiom_providers::WorkerCli) {
     );
     assert!(db.active().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn tightened_prompt_limit_stops_worker_before_preparing_its_checkout() {
+    use axiom_engine::settings::Limit;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (db, launch, root) = admitted(dir.path()).await;
+    scheduler::set(
+        &db,
+        launch.task.project,
+        Layer::Project,
+        &[(Limit::PromptKiB, 0)],
+    )
+    .await;
+    let threads = Threads::default();
+    let Target::Local(source) = &launch.generation.workspace.as_ref().unwrap().registrations[0]
+        .registration
+        .target
+    else {
+        unreachable!()
+    };
+    let worktrees_before = git(source, &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        drive(&db, &launch, &threads, Step::Start(&root)).await,
+        Err(feature::Error::Provider(ProviderError::Limit))
+    );
+    assert_eq!(threads.launches.get(), 0);
+    assert!(
+        db.worker_run(launch.lease.operation)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        git(source, &["worktree", "list", "--porcelain"]),
+        worktrees_before
+    );
+}
