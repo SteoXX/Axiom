@@ -18,4 +18,6 @@ Apply limits to the existing durable admissions under the same lock as reservati
 
 ## Consequences and verification
 
+[Schema 30](../../crates/infrastructure/migrations/0030_ai_reservations.sql) projects existing planning, scheduler, worker, standalone, clarification and review journals through one view. IPC 13 requires peers that understand the new policy and blocked state. The [version 3 export](../BENCHMARKS.md#project-analytics) retains nullable historical fields and excludes local correlation keys. Snapshot an older closed profile before migration. Never restore an old snapshot to retry an unresolved launch.
+
 Analytics remains an offline reader. The [provider contract](../PROVIDERS.md#usage-observations) limits what it can establish. No T3 database reads or second spending ledger. Exercise repeated and partial observations, Unicode, lost acknowledgments, missing effort, uncertain starts, hard denials, settings precedence, older profiles and private export canaries. Preserve the [complete review contract](026-review-context.md), [repair criteria](030-repair-criteria.md), [recovery rules](031-verification-recovery.md) and [final verification profile](033-verification-profiles.md).

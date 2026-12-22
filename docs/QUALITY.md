@@ -20,6 +20,22 @@ Default delegation depth is two. Confirm complex plans in Autonomous mode. Allow
 
 Validate positive concurrency values. A zero retry or repair budget means no automatic retry or repair. Never interpret zero as unlimited. The lower applicable limit wins. Persist counters across process restarts and agent changes.
 
+## AI usage per run
+
+Use the User, Project or Next run layer for [AI limits](adr/034-turn-usage.md). Empty fields inherit. A hard ceiling applies across projects. Optional numeric controls default to unset and accept 0 through 65,534. Storage reserves 65,535 for an unconfigured AI control. A lower start, size or time cap can prevent a new dispatch on a frozen run. Removing the cap later does not silently reopen that run. Existing attempts, cycles, per-agent budgets, grants and concurrency still apply.
+
+| Control | Effect |
+| --- | --- |
+| AI starts | Count the original reservations, including ambiguous launches. Inspection and deterministic checks spend no additional slot. A confirmed turn is a separate observation. |
+| Planning, implementation, correction, review, clarification | Each has its own cap. The second clarification on a thread spends another start. Corrections also obey the existing consecutive attempts and cycle stops. |
+| Independent review | Leave at least one total slot and one review slot before admitting other work when review is required. Publication requires review if either frozen or current policy demands it. A Next run override alone cannot waive that gate. An extra correction can require a new review. |
+| Start window | Whole minutes since run creation, including waiting and restart. Expiry prevents new dispatches. Running turns may continue. |
+| Prompt size | KiB per complete Axiom message, including the envelope. Zero prevents dispatch. The exact check before sending remains necessary when checkout paths become known. Never shorten a mandatory criterion, diagnostic record or review diff to pass a limit. |
+| Token alert | Thousands of input plus output tokens, checked after observation. A measured subtotal can trip the alert, even at zero. Missing coverage leaves the total unknown. The alert never authorizes or blocks work. |
+| Require token accounting | Off by default. When enabled the qualified T3 CLI cannot satisfy the requirement and new AI starts are blocked. No strict token ceiling, counter-based cancellation or subscription balance is available. |
+
+The [project report](BENCHMARKS.md#project-analytics) shows remaining reservations under each configured limit. A positive role balance alone does not grant another turn.
+
 ## Finding and repair semantics
 
 | Severity | Default handling |
