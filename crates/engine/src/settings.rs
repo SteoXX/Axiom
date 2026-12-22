@@ -10,22 +10,66 @@ pub enum Limit {
     RepairCycles,
     Attempts,
     Depth,
+    AiStarts,
+    PlanningStarts,
+    WorkerStarts,
+    RepairStarts,
+    ReviewStarts,
+    ClarificationStarts,
+    AiMinutes,
+    PromptKiB,
+    TokenWarningK,
 }
 
 impl Limit {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 14] = [
         Self::GlobalAgents,
         Self::ProjectAgents,
         Self::RepairCycles,
         Self::Attempts,
         Self::Depth,
+        Self::AiStarts,
+        Self::PlanningStarts,
+        Self::WorkerStarts,
+        Self::RepairStarts,
+        Self::ReviewStarts,
+        Self::ClarificationStarts,
+        Self::AiMinutes,
+        Self::PromptKiB,
+        Self::TokenWarningK,
     ];
 
-    fn builtin(self) -> u16 {
+    /// Absent and the maximum represent an unconfigured AI limit.
+    pub const AI: [Self; 9] = [
+        Self::AiStarts,
+        Self::PlanningStarts,
+        Self::WorkerStarts,
+        Self::RepairStarts,
+        Self::ReviewStarts,
+        Self::ClarificationStarts,
+        Self::AiMinutes,
+        Self::PromptKiB,
+        Self::TokenWarningK,
+    ];
+
+    pub fn ai_value(self, value: u16) -> Option<u64> {
+        (value != u16::MAX).then_some(u64::from(value))
+    }
+
+    pub(crate) fn builtin(self) -> u16 {
         match self {
             Self::GlobalAgents => 5,
             Self::ProjectAgents | Self::RepairCycles => 3,
             Self::Attempts | Self::Depth => 2,
+            Self::AiStarts
+            | Self::PlanningStarts
+            | Self::WorkerStarts
+            | Self::RepairStarts
+            | Self::ReviewStarts
+            | Self::ClarificationStarts
+            | Self::AiMinutes
+            | Self::PromptKiB
+            | Self::TokenWarningK => u16::MAX,
         }
     }
 }
@@ -38,21 +82,26 @@ pub enum Flag {
     ConfirmEveryPlan,
     RetainFailed,
     WaitForQuota,
+    RequireTokenAccounting,
 }
 
 impl Flag {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::IndependentReview,
         Self::CosmeticFixes,
         Self::AutomaticMerge,
         Self::ConfirmEveryPlan,
         Self::RetainFailed,
         Self::WaitForQuota,
+        Self::RequireTokenAccounting,
     ];
     fn builtin(self) -> bool {
         !matches!(
             self,
-            Self::CosmeticFixes | Self::AutomaticMerge | Self::ConfirmEveryPlan
+            Self::CosmeticFixes
+                | Self::AutomaticMerge
+                | Self::ConfirmEveryPlan
+                | Self::RequireTokenAccounting
         )
     }
 }

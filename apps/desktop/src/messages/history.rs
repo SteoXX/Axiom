@@ -60,7 +60,7 @@ impl Language {
             unset: self.translated("No ceiling", "Nessun limite"),
             reset: self.translated("Clear overrides", "Rimuovi eccezioni"),
             saved: self.translated("Saved", "Salvato"),
-            invalid: self.translated("Enter whole numbers from 0 to 65535.", "Inserisci numeri interi da 0 a 65535."),
+            invalid: self.translated("Use whole numbers from 0 to 65535 (65534 for AI limits).", "Usa numeri interi da 0 a 65535 (65534 per i limiti IA)."),
             capped: self.translated("Limited to", "Limite applicato"),
             zero_repairs: self.translated("Automatic repair cycles are disabled. The initial review is still available.", "I cicli automatici di correzione sono disattivati. La revisione iniziale resta disponibile."),
             zero_attempts: self.translated("No automatic retries or fixes. The first task attempt is still available.", "Nessun nuovo tentativo o correzione automatica. Il primo tentativo dell’attività resta disponibile."),
@@ -154,6 +154,14 @@ impl Language {
         }
     }
 
+    pub(crate) fn limit_value(self, key: Limit, value: u16) -> String {
+        if Limit::AI.contains(&key) && key.ai_value(value).is_none() {
+            self.translated("Unset", "Non impostato").to_owned()
+        } else {
+            value.to_string()
+        }
+    }
+
     pub(crate) fn limit(self, limit: Limit) -> &'static str {
         match limit {
             Limit::GlobalAgents => {
@@ -170,6 +178,27 @@ impl Language {
                 "Consecutive attempts per problem",
                 "Tentativi consecutivi per problema",
             ),
+            Limit::AiStarts => self.translated("AI starts per run", "Avvii IA per esecuzione"),
+            Limit::PlanningStarts => self.translated("Planning starts", "Avvii di pianificazione"),
+            Limit::WorkerStarts => {
+                self.translated("Implementation starts", "Avvii di implementazione")
+            }
+            Limit::RepairStarts => self.translated("Correction starts", "Avvii di correzione"),
+            Limit::ReviewStarts => self.translated("Review starts", "Avvii di revisione"),
+            Limit::ClarificationStarts => {
+                self.translated("Clarification turns", "Turni di chiarimento")
+            }
+            Limit::AiMinutes => self.translated(
+                "Start window (minutes from run creation)",
+                "Finestra di avvio (minuti dalla creazione)",
+            ),
+            Limit::PromptKiB => self.translated(
+                "Axiom prompt per turn (KiB)",
+                "Prompt Axiom per turno (KiB)",
+            ),
+            Limit::TokenWarningK => {
+                self.translated("Token alert (thousands)", "Avviso token (migliaia)")
+            }
             Limit::Depth => self.translated("Delegation depth", "Profondità di delega"),
         }
     }
@@ -190,6 +219,9 @@ impl Language {
             }
             Flag::RetainFailed => {
                 self.translated("Retain failed worktrees", "Conserva worktree non riusciti")
+            }
+            Flag::RequireTokenAccounting => {
+                self.translated("Require token accounting", "Richiedi conteggio token")
             }
             Flag::WaitForQuota => {
                 self.translated("Wait for quota reset", "Attendi il rinnovo della quota")

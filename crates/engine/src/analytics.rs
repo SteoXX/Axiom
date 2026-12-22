@@ -2,14 +2,16 @@
 //! establishes a token count, a charge, or independent acceptance.
 mod inputs;
 mod measurement;
+mod start;
 use crate::{
     history::{Status, Workflow},
-    ids::RunId,
+    ids::{RequestId, RunId},
     planning::Model,
 };
 pub use inputs::{Input, Inputs, Origin};
 pub use measurement::Measurement;
 use serde::{Deserialize, Serialize};
+pub use start::{Budget, Role, Start, TurnBinding};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Error {
@@ -41,6 +43,7 @@ pub struct Work {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum Provider {
+    Simulation,
     T3Codex,
     Unknown,
 }
@@ -81,6 +84,7 @@ impl Usage {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Run {
     pub run: RunId,
+    pub request: Option<RequestId>,
     pub workflow: Workflow,
     pub status: Status,
     pub elapsed_secs: Option<u64>,
@@ -96,6 +100,8 @@ pub struct Run {
     /// A check, model review, or published branch is not such a verdict.
     pub accepted: Option<bool>,
     pub providers: Vec<Usage>,
+    pub starts: Vec<Start>,
+    pub budget: Budget,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -179,6 +185,8 @@ impl Report {
             money: &'static str,
             tokens: &'static str,
             counts: &'static str,
+            bytes: &'static str,
+            provider_duration: &'static str,
         }
         #[derive(Serialize)]
         struct Time {
@@ -198,15 +206,7 @@ impl Report {
         }
         impl From<&Usage> for ProviderRow {
             fn from(usage: &Usage) -> Self {
-                let (model, reasoning_effort) = usage
-                    .model
-                    .map(|model| match model {
-                        Model::SolMedium => ("gpt-6.2-sol", "medium"),
-                        Model::SolHigh => ("gpt-6.2-sol", "high"),
-                        Model::TerraHigh => ("gpt-6.1-terra", "high"),
-                        Model::AstraHigh => ("gpt-6.3-astra", "high"),
-                    })
-                    .unzip();
+                let (model, reasoning_effort) = usage.model.map(model_pair).unzip();
                 Self {
                     provider: usage.provider,
                     model,
@@ -216,6 +216,90 @@ impl Report {
                     tokens: usage.tokens,
                     charged_micros: usage.charged_micros,
                     estimated_micros: usage.estimated_micros,
+                }
+            }
+        }
+        fn model_pair(model: Model) -> (&'static str, &'static str) {
+            match model {
+                Model::SolMedium => ("gpt-6.2-sol", "medium"),
+                Model::SolHigh => ("gpt-6.2-sol", "high"),
+                Model::TerraHigh => ("gpt-6.1-terra", "high"),
+                Model::AstraHigh => ("gpt-6.3-astra", "high"),
+            }
+        }
+        #[derive(Serialize)]
+        struct Pair {
+            model: &'static str,
+            reasoning_effort: &'static str,
+        }
+        impl From<Model> for Pair {
+            fn from(model: Model) -> Self {
+                let (model, reasoning_effort) = model_pair(model);
+                Self {
+                    model,
+                    reasoning_effort,
+                }
+            }
+        }
+        #[derive(Serialize)]
+        struct MeasurementRow {
+            echoed: bool,
+            prompt_bytes: Option<u64>,
+            response_bytes: Option<u64>,
+            provider_duration_ms: Option<u64>,
+            input_tokens: Option<u64>,
+            cached_input_tokens: Option<u64>,
+            uncached_input_tokens: Option<u64>,
+            output_tokens: Option<u64>,
+            reasoning_tokens: Option<u64>,
+            tool_calls: Option<u64>,
+            observed_configuration: Option<Pair>,
+            observed_execution: Option<Pair>,
+            simulated: bool,
+        }
+        impl From<Measurement> for MeasurementRow {
+            fn from(m: Measurement) -> Self {
+                Self {
+                    echoed: m.echoed,
+                    prompt_bytes: m.prompt_bytes,
+                    response_bytes: m.response_bytes,
+                    provider_duration_ms: m.duration_ms,
+                    input_tokens: m.input,
+                    cached_input_tokens: m.cached,
+                    uncached_input_tokens: m.uncached(),
+                    output_tokens: m.output,
+                    reasoning_tokens: m.reasoning,
+                    tool_calls: m.tool_calls,
+                    observed_configuration: m.observed.map(Pair::from),
+                    observed_execution: m.executed.map(Pair::from),
+                    simulated: m.simulated,
+                }
+            }
+        }
+        #[derive(Serialize)]
+        struct StartRow {
+            role: Role,
+            requested: Option<Pair>,
+            reserved: bool,
+            bound: bool,
+            retry: Option<bool>,
+            continuation: bool,
+            journal_elapsed_seconds: Option<u64>,
+            prepared_prompt_bytes: Option<u64>,
+            observations: Option<MeasurementRow>,
+        }
+        impl From<&Start> for StartRow {
+            fn from(start: &Start) -> Self {
+                Self {
+                    role: start.role,
+                    requested: start.requested.map(Pair::from),
+                    reserved: start.reserved,
+                    bound: start.binding.is_some(),
+                    retry: start.retry,
+                    continuation: start.continuation,
+                    journal_elapsed_seconds: start.elapsed_secs,
+                    prepared_prompt_bytes: start.prepared_prompt_bytes,
+                    observations: start.measurement.map(MeasurementRow::from),
                 }
             }
         }
@@ -234,6 +318,7 @@ impl Report {
             checks_failed: u64,
             independent_acceptance: Option<bool>,
             providers: Vec<ProviderRow>,
+            ai_starts: Vec<StartRow>,
         }
         let runs = self
             .runs
@@ -255,15 +340,18 @@ impl Report {
                 checks_failed: r.checks_failed,
                 independent_acceptance: r.accepted,
                 providers: r.providers.iter().map(ProviderRow::from).collect(),
+                ai_starts: r.starts.iter().map(StartRow::from).collect(),
             })
             .collect();
         serde_json::to_string_pretty(&Export {
-            schema_version: 2,
+            schema_version: 3,
             units: Units {
                 time: "seconds",
                 money: "millionths of USD",
                 tokens: "tokens",
                 counts: "events",
+                bytes: "UTF-8 bytes",
+                provider_duration: "milliseconds",
             },
             runs,
         })

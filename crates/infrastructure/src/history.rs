@@ -235,14 +235,23 @@ pub(super) struct RunLimits {
     depth: u16,
     pub attempts: u16,
     pub cycles: u16,
+    pub ai: crate::ai_usage::Policy,
 }
 
 pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<RunLimits, Error> {
+    run_limits_for_key(db, &run.to_string()).await
+}
+
+pub(super) async fn run_limits_for_key(
+    db: &mut SqliteConnection,
+    key: &str,
+) -> Result<RunLimits, Error> {
     use axiom_engine::settings::{EffectiveSettings, Limit, Settings};
-    let (owner, snapshot): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT project_id,settings FROM runs JOIN requests USING(request_id) WHERE run_id=?",
+    let (owner, snapshot, workflow): (Option<String>, Option<String>, String) = sqlx::query_as(
+        "SELECT project_id,settings,json_extract(intent,'$.workflow')
+         FROM runs JOIN requests USING(request_id) WHERE run_id=?",
     )
-    .bind(run.to_string())
+    .bind(key)
     .fetch_one(&mut *db)
     .await
     .map_err(storage)?;
@@ -259,7 +268,7 @@ pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<
         Some(text) => decode(&text)?,
         // A pre-v7 clarification can still have an unsent answer. Do not
         // retroactively give it the next run's overrides or store a policy.
-        None => live,
+        None => live.clone(),
     };
     // Compare the inherited layers at freeze time with those in force now.
     // Consuming NextRun itself advances the preferences revision. Neither
@@ -284,7 +293,11 @@ pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<
         }
     }
     let limit = |key| -> Result<u16, Error> {
-        let saved = frozen.limits.get(&key).ok_or(Error::Storage)?.value;
+        let saved = match frozen.limits.get(&key) {
+            Some(entry) => entry.value,
+            None if Limit::AI.contains(&key) => u16::MAX,
+            None => return Err(Error::Storage),
+        };
         let mut cap = current.hard_ceiling(key);
         if key == Limit::GlobalAgents
             && let Some(&global) = current.user.limits.get(&key)
@@ -299,6 +312,10 @@ pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<
         }
         Ok(saved.min(cap))
     };
+    let token_flag = axiom_engine::settings::Flag::RequireTokenAccounting;
+    let requires_tokens = frozen.flags.get(&token_flag).is_some_and(|f| f.value)
+        || (live.flags.get(&token_flag).is_some_and(|f| f.value)
+            && !inherited.requested_flag(token_flag).value);
     Ok(RunLimits {
         owner,
         global: limit(Limit::GlobalAgents)?,
@@ -306,12 +323,32 @@ pub(super) async fn run_limits(db: &mut SqliteConnection, run: RunId) -> Result<
         depth: limit(Limit::Depth)?,
         attempts: limit(Limit::Attempts)?,
         cycles: limit(Limit::RepairCycles)?,
+        ai: crate::ai_usage::Policy {
+            limits: Limit::AI
+                .into_iter()
+                .map(|key| Ok((key, limit(key)?)))
+                .collect::<Result<_, Error>>()?,
+            reserve_review: workflow == "Planning"
+                && [&frozen, &live].iter().any(|s| {
+                    s.flags
+                        .get(&axiom_engine::settings::Flag::IndependentReview)
+                        .is_none_or(|f| f.value)
+                }),
+            requires_tokens,
+        },
     })
 }
 
 pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Budget, Error> {
     let limits = run_limits(db, run).await?;
-    let owner = limits.owner;
+    capacity_with_limits(db, &limits).await
+}
+
+pub(super) async fn capacity_with_limits(
+    db: &mut SqliteConnection,
+    limits: &RunLimits,
+) -> Result<Budget, Error> {
+    let owner = &limits.owner;
     // T3 may continue background work while asking a native question or
     // resume it outside this process. Keep that reservation until observed.
     // Local plan questions follow a completed turn and need no active slot.
@@ -349,7 +386,7 @@ pub(super) async fn capacity(db: &mut SqliteConnection, run: RunId) -> Result<Bu
                 count(*) FILTER(WHERE confirmed AND project_id=?1)
          FROM occupied",
     )
-    .bind(&owner)
+    .bind(owner)
     .fetch_one(&mut *db)
     .await
     .map_err(storage)?;

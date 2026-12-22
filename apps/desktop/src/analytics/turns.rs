@@ -1,0 +1,265 @@
+//! Group original operations locally. No report identifiers enter the export.
+use super::*;
+use axiom_engine::analytics::{Measurement, Role, Start};
+use std::collections::BTreeMap;
+
+fn role(l: Language, value: Role) -> &'static str {
+    match value {
+        Role::Planning => l.translated("Planning", "Pianificazione"),
+        Role::Worker => l.translated("Implementation", "Implementazione"),
+        Role::Repair => l.translated("Correction", "Correzione"),
+        Role::Review => l.translated("Review", "Revisione"),
+        Role::Clarification => l.translated("Clarification", "Chiarimento"),
+    }
+}
+
+fn prompt(s: &Start) -> Option<u64> {
+    s.prepared_prompt_bytes
+        .or_else(|| s.measurement?.prompt_bytes)
+}
+
+fn sum(starts: &[&Start], value: impl Fn(&Start) -> Option<u64>) -> Option<u64> {
+    starts
+        .iter()
+        .try_fold(0_u64, |total, s| total.checked_add(value(s)?))
+}
+
+#[derive(Copy, Clone, PartialEq)]
+enum Axis {
+    Role,
+    Agent,
+    Feature,
+    Model,
+}
+
+fn group(l: Language, axis: Axis, run: &Run, s: &Start) -> (String, String) {
+    match axis {
+        Axis::Agent => {
+            let name = s.agent.as_deref().unwrap_or(l.unknown_metric());
+            let revision = s
+                .agent_revision
+                .map(|r| format!(" · v{r}"))
+                .unwrap_or_default();
+            (
+                format!("{name}{revision}"),
+                s.agent_id.map(|id| id.to_string()).unwrap_or_default(),
+            )
+        }
+        Axis::Model => (
+            s.requested
+                .map_or(l.unknown_metric(), |m| l.model(m))
+                .to_owned(),
+            String::new(),
+        ),
+        Axis::Feature => (
+            l.workflow(run.workflow).to_owned(),
+            run.request
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| run.run.to_string()),
+        ),
+        Axis::Role => (role(l, s.role).to_owned(), String::new()),
+    }
+}
+
+fn cells(l: Language, starts: &[&Start]) -> Element {
+    let count = starts.iter().filter(|s| s.reserved).count();
+    let bound = starts.iter().filter(|s| s.binding.is_some()).count();
+    let corrections = starts.iter().filter(|s| s.role == Role::Repair).count();
+    let retries = sum(starts, |s| s.retry.map(u64::from));
+    let coverage = starts
+        .iter()
+        .filter(|s| s.measurement.and_then(Measurement::tokens).is_some())
+        .count();
+    rsx! {
+        td { "{count} / {bound}" }
+        td { "{corrections} / " {l.amount(retries,"")} }
+        td { {l.amount(sum(starts,prompt),"")} }
+        td { {l.amount(sum(starts,|s|s.measurement?.response_bytes),"")} }
+        td { {l.amount(sum(starts,|s|s.elapsed_secs),"s")} }
+        td { {l.amount(sum(starts,|s|s.measurement?.input),"")} }
+        td { {l.amount(sum(starts,|s|s.measurement?.cached),"")} }
+        td { {l.amount(sum(starts,|s|s.measurement?.uncached()),"")} }
+        td { {l.amount(sum(starts,|s|s.measurement?.output),"")} }
+        td { {l.amount(sum(starts,|s|s.measurement?.reasoning),"")} }
+        td { "{coverage} / {starts.len()}" }
+    }
+}
+
+#[component]
+pub(super) fn Breakdown(
+    language: Language,
+    report: Report,
+    mut matching: Signal<Vec<RunId>>,
+) -> Element {
+    let l = language;
+    let mut axis = use_signal(|| Axis::Role);
+    let labels = [
+        (Axis::Role, "role", l.translated("Phase", "Fase")),
+        (Axis::Agent, "agent", l.translated("Agent", "Agente")),
+        (
+            Axis::Feature,
+            "feature",
+            l.translated("Feature request", "Richiesta di funzionalità"),
+        ),
+        (
+            Axis::Model,
+            "model",
+            l.translated("Requested model", "Modello richiesto"),
+        ),
+    ];
+    let by = labels
+        .iter()
+        .find(|(kind, _, _)| *kind == axis())
+        .unwrap()
+        .1;
+    let title = l.translated("AI usage", "Consumi IA");
+    let mut groups = BTreeMap::new();
+    for run in &report.runs {
+        for s in &run.starts {
+            let simulated = s.measurement.is_some_and(|m| m.simulated);
+            let section = groups.entry(simulated).or_insert_with(BTreeMap::new);
+            section
+                .entry(group(l, axis(), run, s))
+                .or_insert_with(Vec::new)
+                .push((run.run, s));
+        }
+    }
+    rsx! {
+        section {class:"usage-group ai-usage","data-axis":"{by}",aria_label:title,
+            div {class:"analytics-row",
+                h2 {"{title}"}
+                label {class:"analytics-filter",
+                    {l.translated("Group by","Raggruppa per")}
+                    select {id:"analytics-group", value:by,onchange:move|e|{
+                            if let Some((kind,_,_))=labels.iter().find(|(_,key,_)|*key==e.value()) {
+                                axis.set(*kind);
+                                matching.set(vec![]);
+                            }
+                        },
+                        for (_,value,label) in labels { option {value,"{label}"} }
+                    }
+                }
+            }
+            if groups.is_empty() {
+                small {{l.translated("No start receipts in this selection.","Nessuna ricevuta di avvio in questa selezione.")}}
+            }
+            for (simulated,rows) in &groups {
+                {{
+                    let source=if *simulated {l.translated("Simulation","Simulazione")}else{l.translated("Journal","Registro")};
+                    let all=rows.values().flatten().map(|(_,s)|*s).collect::<Vec<_>>();
+                    rsx! {
+                        div {class:"usage-table",tabindex:"0",role:"region",aria_label:source,
+                            table {aria_label:source,
+                                thead {tr {
+                                    th {scope:"col","{source}"}
+                                    for label in [
+                                        l.translated("Reserved / bound","Prenotati / confermati"),
+                                        l.translated("Fixes / retries","Correzioni / nuovi tentativi"),
+                                        l.translated("Prompt (B)","Prompt (B)"),
+                                        l.translated("Reply (B)","Risposta (B)"),
+                                        l.translated("Elapsed","Durata"),
+                                        "Input",l.translated("Cached","In cache"),l.translated("Uncached","Fuori cache"),
+                                        "Output",l.translated("Reasoning","Ragionamento"),l.translated("Token coverage","Copertura token")
+                                    ] {th {scope:"col","{label}"}}
+                                }}
+                                tbody {
+                                    tr {class:"ai-total",th {scope:"row",{l.translated("Selection","Selezione")}} {cells(l,&all)}}
+                                    for ((name,id),starts) in rows {
+                                        {{
+                                            let ids=starts.iter().map(|(id,_)|*id).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+                                            let active=*matching.read()==ids;
+                                            let entries=starts.iter().map(|(_,s)|*s).collect::<Vec<_>>();
+                                            rsx! {
+                                                tr {th {scope:"row",
+                                                    button {class:"text-link group-runs",aria_pressed:active,
+                                                        onclick:move |_|matching.set(if active {vec![]} else {ids.clone()}),
+                                                        "{name}" if !id.is_empty() {small {code {"{id}"}}}
+                                                    }
+                                                } {cells(l,&entries)}}
+                                            }
+                                        }}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }}
+            }
+            small {{l.translated("Select a row to inspect matching runs below. Totals and export keep the full selection. Time spans launch intent to terminal receipt. Token coverage counts starts with both input and output. Cached input and reasoning are included in their totals. Missing values stay unknown.",
+                "Seleziona una riga per esaminare le esecuzioni corrispondenti. Totali ed esportazione mantengono la selezione completa. Il tempo va dalla richiesta di avvio alla ricevuta finale. La copertura conta gli avvii con input e output misurati. Cache e ragionamento sono inclusi nei rispettivi totali. I dati mancanti restano sconosciuti.")}}
+        }
+    }
+}
+
+fn receipt(l: Language, s: &Start) -> Element {
+    let m = s.measurement.unwrap_or_default();
+    let model = |v: Option<_>| v.map_or(l.unknown_metric(), |v| l.model(v));
+    let source = if m.simulated {
+        l.translated("Simulation", "Simulazione")
+    } else if m.echoed {
+        l.translated("T3 message", "Messaggio T3")
+    } else {
+        l.translated("Journal", "Registro")
+    };
+    rsx! {
+        details {class:"run-usage ai-start",
+            summary {
+                "{role(l,s.role)} · {source} · {l.amount(prompt(s),\"B\")}"
+                if let Some(task)=&s.task { " · {task}" }
+                if s.retry==Some(true) {" · " {l.translated("Retry","Nuovo tentativo")}}
+                if s.continuation {" · " {l.translated("Continuation","Continuazione")}}
+            }
+            div {class:"analytics-facts",
+                span {small {{l.translated("Agent","Agente")}} {s.agent.as_deref().unwrap_or(l.unknown_metric())} if let Some(r)=s.agent_revision {" · v{r}"}}
+                span {small {{l.translated("Requested","Richiesto")}} {model(s.requested)}}
+                span {small {{l.translated("Configuration read back","Configurazione rilevata")}} {model(m.observed)}}
+                span {small {{l.translated("Executed","Eseguito")}} {model(m.executed)}}
+                for (label,value,unit) in [
+                    (l.translated("Prepared prompt","Prompt preparato"),s.prepared_prompt_bytes,"B"),
+                    (l.translated("Echoed prompt","Prompt rilevato"),m.prompt_bytes.filter(|_|m.echoed),"B"),
+                    (l.translated("Final reply","Risposta finale"),m.response_bytes,"B"),
+                    (l.translated("Journal time","Tempo da registro"),s.elapsed_secs,"s"),
+                    (l.translated("Provider time","Tempo del fornitore"),m.duration_ms,"ms"),
+                    (l.translated("Tool calls","Chiamate agli strumenti"),m.tool_calls,""),
+                    ("Input",m.input,""),(l.translated("Cached","In cache"),m.cached,""),
+                    (l.translated("Uncached","Fuori cache"),m.uncached(),""),
+                    ("Output",m.output,""),(l.translated("Reasoning","Ragionamento"),m.reasoning,"")
+                ] {span {small {"{label}"} {l.amount(value,unit)}}}
+            }
+            if let Some(op)=s.operation {small {{l.translated("Operation","Operazione")}" · " code {"{op}"}}}
+            if let Some(binding)=&s.binding {
+                small {"Thread · " code {"{binding.thread}"}}
+                small {{l.translated("Turn","Turno")}" · " code {"{binding.turn.0}"}}
+            } else {
+                small {{l.translated("No confirmed turn","Turno non confermato")}}
+            }
+        }
+    }
+}
+
+pub(super) fn detail(l: Language, run: &Run) -> Element {
+    let b = &run.budget;
+    rsx! {
+        section {class:"ai-budget",
+            h3 {{l.translated("AI starts and limits","Avvii e limiti IA")}}
+            if let Some(request)=run.request {small {{l.translated("Request","Richiesta")}" · " code {"{request}"}}}
+            if b.requires_tokens {small {class:"notice",{l.translated("Mandatory accounting blocks starts on T3 CLI 0.1.16.","Conteggio obbligatorio. Avvii bloccati con la CLI T3 0.1.16.")}}}
+            if let Some(n)=b.remaining_starts {
+                strong {{l.translated("Remaining starts","Avvii residui")}" · {n}"}
+                if b.independent_review_reserved { small {{l.translated("One start is required for independent review before further work.","Prima di altro lavoro occorre riservare un avvio per la revisione indipendente.")}} }
+            }
+            if let Some(n)=b.remaining_minutes {small {{l.translated("Remaining start window","Finestra di avvio residua")}" · {n} min"}}
+            if let Some(n)=b.max_prompt_bytes {small {{l.translated("Maximum prompt","Prompt massimo")}" · {n} B"}}
+            if !b.remaining_by_role.is_empty() {
+                small {{l.translated("Role balances also depend on the time window, total cap and review reserve.","I saldi per ruolo dipendono anche da finestra temporale, limite complessivo e riserva per la revisione.")}}
+            }
+            for (phase,n) in &b.remaining_by_role {small {"{role(l,*phase)} · {n} " {l.translated("remaining","residui")}}}
+            if let Some(n)=b.token_warning {
+                small {{l.translated("Observed tokens / alert","Token rilevati / avviso")}" · " {l.amount(b.observed_tokens,"")} " / {n}"}
+                if b.token_warning_reached {small {role:"status",class:"notice",{l.translated("Token threshold reached","Soglia di token raggiunta")}}}
+            }
+            if run.starts.is_empty() { small {{l.translated("No recorded AI starts.","Nessun avvio IA registrato.")}} }
+            for start in &run.starts { {receipt(l,start)} }
+        }
+    }
+}

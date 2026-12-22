@@ -87,10 +87,17 @@ def seed_inbox(directory):
                     "model": "local/t3@0.1.16/codex/gpt-6.2-sol/medium",
                     "state": "Running" if active else {"NonExecutable": {"rationale": "Fixture", "tasks": tasks}},
                 }
-                db.execute(
-                    "INSERT INTO planning(project_id, run_id, sequence, plan_id, state) VALUES(?,?,1,?,?)",
-                    (project_id, request["run"], plan["id"], json.dumps(plan)),
-                )
+                observation = {"simulated": True, "echoed": True, "prompt_bytes": 860}
+                if not active:
+                    observation.update(input=2430, cached=1920, output=408, reasoning=75,
+                                       response_bytes=1235, observed=plan["model"])
+                binding = {"thread": f"46000000-0000-4000-8000-{number:012d}",
+                           "turn": f"fixture-turn-{number}", "measurement": observation}
+                for snapshot in (dict(plan, state="Launching"), dict(plan, sequence=2, binding=binding)):
+                    db.execute(
+                        "INSERT INTO planning(project_id, run_id, sequence, plan_id, state) VALUES(?,?,?,?,?)",
+                        (project_id, request["run"], snapshot["sequence"], plan["id"], json.dumps(snapshot)),
+                    )
         # Keep the v5 migration fixture intact. The first planning answer is
         # written after upgrade, when the run index and budget tables exist.
         # At that point inject a synthetic stop for the Project 4 proposal.
@@ -211,7 +218,13 @@ def main():
             raise SystemExit("Expected one local analytics export")
         data = exports[0].read_text(encoding="utf-8")
         report = json.loads(data)
-        if (report.get("schema_version") != 2
+        receipts = [row["observations"] for run in report["runs"] for row in run["ai_starts"]]
+        if (any(row["provider"] != "Simulation" for run in report["runs"] for row in run["providers"])
+                or len(receipts) != 2 or not all(row["simulated"] for row in receipts)
+                or {row["uncached_input_tokens"] for row in receipts} != {None, 510}
+                or "fixture-turn-" in data or "46000000-" in data):
+            raise SystemExit("Synthetic receipts lost provenance, unknown counters or privacy")
+        if (report.get("schema_version") != 3
                 or any(row["inputs"] is not None for row in report["runs"])
                 or report.get("units", {}).get("time") != "seconds"
                 or report["units"].get("money") != "millionths of USD"

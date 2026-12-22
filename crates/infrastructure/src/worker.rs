@@ -213,6 +213,24 @@ impl Journal for Attempt<'_> {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| Error::Storage)?;
+        if next.phase == Phase::Launching {
+            let run = self.launch.generation.input.run;
+            let a = crate::ai_usage::Admission::current(&mut tx, run)
+                .await
+                .map_err(|_| Error::Storage)?;
+            let role: String = sqlx::query_scalar(
+                "SELECT json_quote(role) FROM ai_reservations WHERE run_id=? AND operation=?",
+            )
+            .bind(run.to_string())
+            .bind(self.launch.lease.operation.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| Error::Storage)?;
+            let role = serde_json::from_str(&role).map_err(|_| Error::Storage)?;
+            if !a.allows(role, 0) || !a.allows_prompt(next.prompt_bytes) {
+                return Err(Error::Provider(ProviderError::Limit));
+            }
+        }
         let result=sqlx::query(
             "INSERT INTO worker_steps(operation,revision,state)
              SELECT ?1,?2,?3 FROM active_leases

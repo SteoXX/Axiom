@@ -181,6 +181,16 @@ impl Journal for SqliteJournal {
             return Err(Error::Stale);
         }
         persist(&mut tx, next).await?;
+        if next.state == State::Launching {
+            let a = crate::ai_usage::Admission::current(&mut tx, next.input.run)
+                .await
+                .map_err(|_| Error::Storage)?;
+            if !a.allows(axiom_engine::analytics::Role::Planning, 0)
+                || (a.caps_prompt() && !a.allows_prompt(Some(next.prompt()?.len() as u64)))
+            {
+                return Err(Error::Limit);
+            }
+        }
         self.record_input(&mut tx, next.input.run)
             .await
             .map_err(|_| Error::Storage)?;

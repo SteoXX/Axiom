@@ -54,10 +54,7 @@ fn title(run: &Run) -> String {
 }
 
 fn prepared(text: &str) -> Measurement {
-    Measurement {
-        simulated: simulated(),
-        ..Measurement::prompt(text)
-    }
+    Measurement::prompt(text, simulated())
 }
 
 fn simulated() -> bool {
@@ -502,6 +499,10 @@ async fn exclude_path(cli: &impl super::Probe, project: ProjectId) -> Result<(),
 }
 
 impl LocalThreads for LocalCli {
+    fn simulated(&self) -> bool {
+        simulated()
+    }
+
     async fn check_project(&self, project: ProjectId) -> Result<(), Error> {
         exclude_path(&self.0, project).await?;
         self.list(project).await.map(|_| ())

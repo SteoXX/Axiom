@@ -1,6 +1,7 @@
 //! Offline project metrics. Projections carry observations only.
 mod export;
 mod time;
+mod turns;
 
 use crate::{
     canvas::WorkspaceView,
@@ -81,7 +82,7 @@ fn Providers(language: Language, rows: Vec<Usage>, single: bool) -> Element {
                 div {class:"usage-table",tabindex:"0",role:"region",aria_label:heading,
                     table {aria_label:heading,
                         thead {tr {
-                            th {scope:"col",{l.translated("Provider · model","Fornitore · modello")}}
+                            th {scope:"col",{l.translated("Provider · requested model","Fornitore · modello richiesto")}}
                             th {scope:"col",{l.translated("Reserved","Prenotati")}}
                             th {scope:"col",{l.translated("Confirmed turns","Turni confermati")}}
                             th {scope:"col",{l.translated("Tokens","Token")}}
@@ -92,7 +93,7 @@ fn Providers(language: Language, rows: Vec<Usage>, single: bool) -> Element {
                             for (i,u) in rows.iter().enumerate(){
                                 tr {key:"{i}",
                                     th {scope:"row",
-                                        if u.provider==Provider::T3Codex {"T3 Code · Codex"}else{"{l.unknown_metric()}"}
+                                        if u.provider==Provider::T3Codex {"T3 Code · Codex"}else if u.provider==Provider::Simulation {{l.translated("Simulation","Simulazione")}}else{"{l.unknown_metric()}"}
                                         small {if let Some(model)=u.model {"{l.model(model)}"} else {"{l.unknown_metric()}"}}
                                     }
                                     td {"{u.reservations}"} td {"{u.confirmed_turns}"}
@@ -147,6 +148,7 @@ fn Detail(
                     span {small {{l.translated("Automatic repair batches","Cicli di correzione automatici")}} "{inputs.automatic_correction_batches}"}
                 }
             }
+            {turns::detail(l,&run)}
             details {class:"run-usage",
                 summary {{l.translated("Decisions and permissions","Decisioni e autorizzazioni")}}
                 if let Some(i)=run.inputs {
@@ -205,6 +207,7 @@ pub(crate) fn Analytics(
         }
     });
     let mut cohort = use_signal(|| None::<Provider>);
+    let mut matching = use_signal(Vec::<RunId>::new);
     let selection = use_memo(move || {
         source.read().as_ref().map(|result| {
             let filter = cohort();
@@ -255,12 +258,13 @@ pub(crate) fn Analytics(
                 div {class:"analytics-row",
                     label {class:"analytics-filter",
                         {l.translated("Runs by provider","Esecuzioni per fornitore")}
-                        select {id:"analytics-provider",value:match cohort(){None=>"all",Some(Provider::T3Codex)=>"t3",_=>"unknown"},
+                        select {id:"analytics-provider",value:match cohort(){None=>"all",Some(Provider::T3Codex)=>"t3",Some(Provider::Simulation)=>"simulation",_=>"unknown"},
                             onchange:move|e|{
-                                cohort.set(match e.value().as_str(){"t3"=>Some(Provider::T3Codex),"unknown"=>Some(Provider::Unknown),_=>None});receipt.set(None);
+                                matching.set(vec![]);cohort.set(match e.value().as_str(){"simulation"=>Some(Provider::Simulation),"t3"=>Some(Provider::T3Codex),"unknown"=>Some(Provider::Unknown),_=>None});receipt.set(None);
                             },
                             option {value:"all",{l.translated("All","Tutti")}}
                             option {value:"t3","T3 Code · Codex"}
+                            option {value:"simulation",{l.translated("Simulation","Simulazione")}}
                             option {value:"unknown",{l.translated("Unattributed","Non attribuite")}}
                         }
                     }
@@ -282,27 +286,38 @@ pub(crate) fn Analytics(
                 Some(Ok(report)) if report.runs.is_empty()=>rsx!{p {role:"status",{l.translated("No runs in this selection.","Nessuna esecuzione in questa selezione.")}}},
                 Some(Ok(report))=>{
                     let totals=report.totals();
-                    let selected=report.runs.iter().find(|r|Some(r.run)==active).unwrap_or(&report.runs[0]);
+                    let ids=matching.read();
+                    let runs=report.runs.iter().filter(|r|ids.is_empty() || ids.contains(&r.run)).collect::<Vec<_>>();
+                    let selected=runs.iter().copied().find(|r|Some(r.run)==active).or_else(||runs.first().copied());
                     rsx!{
                         Summary {language,totals:totals.clone()}
-                        Providers {language,rows:totals.providers,single:false}
+                        turns::Breakdown {language,report:report.clone(),matching}
+                        details {class:"run-usage",
+                            summary {{l.translated("Provider usage and billing","Consumi per fornitore e fatturazione")}}
+                            Providers {language,rows:totals.providers,single:false}
+                        }
                         div {class:"analytics-split",
                             div {class:"analytics-list",
                                 h2 {{l.translated("Inspect a run","Esamina un’esecuzione")}}
-                                for item in &report.runs {
+                                if !ids.is_empty() {
+                                    button {id:"analytics-all-runs",class:"text-link",onclick:move |_|matching.set(vec![]),
+                                        {l.translated("Show all runs","Mostra tutte le esecuzioni")}
+                                    }
+                                }
+                                for item in runs {
                                     {{
                                         let id=item.run;
-                                        let label=&id.to_string()[..8];
+                                        let label=id.to_string();
                                         rsx!{
-                                            button {key:"{id}",aria_pressed:selected.run==id,onclick:move |_|focus.write().run=Some(id),
+                                            button {key:"{id}",aria_pressed:selected.is_some_and(|r|r.run==id),onclick:move |_|focus.write().run=Some(id),
                                                 span {"{l.workflow(item.workflow)}" small {"{l.run_status(item.status)}"}}
-                                                code {"{label}"}
+                                                code {title:"{label}","{&label[..5]}…{&label[30..]}"}
                                             }
                                         }
                                     }}
                                 }
                             }
-                            for current in [selected] {
+                            if let Some(current)=selected {
                                 Detail {key:"{current.run}",project,run:current.clone(),language,archived,saved:move |_|source.restart(),navigate,focus}
                             }
                         }

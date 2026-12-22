@@ -159,6 +159,17 @@ impl Review {
 }
 
 async fn check_review_budget(db: &mut sqlx::SqliteConnection, job: &Job) -> Result<(), Error> {
+    let context = job.context.as_ref().ok_or(Error::InvalidInput)?;
+    let a = crate::ai_usage::Admission::current(db, job.packet.candidate.run)
+        .await
+        .map_err(storage)?;
+    if !a.allows(
+        axiom_engine::analytics::Role::Review,
+        u64::from(context.turns),
+    ) || !a.allows_prompt(Some(context.input_bytes as u64))
+    {
+        return Err(Error::Provider(axiom_engine::clarification::Error::Limit));
+    }
     let Some(pin) = &job.agent else {
         return Ok(());
     };
@@ -168,7 +179,7 @@ async fn check_review_budget(db: &mut sqlx::SqliteConnection, job: &Job) -> Resu
             .fetch_one(db)
             .await
             .map_err(storage)?;
-    let needed = job.context.as_ref().ok_or(Error::InvalidInput)?.turns;
+    let needed = context.turns;
     if spent + i64::from(needed) > i64::from(pin.profile.definition.budget) {
         return Err(Error::Provider(axiom_engine::clarification::Error::Limit));
     }

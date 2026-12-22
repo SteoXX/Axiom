@@ -1,7 +1,8 @@
 //! The write lock covers selection, admission and the durable grant only.
 //! No checkout inspection, provider call or subprocess runs in a transaction.
-use crate::{SqliteJournal, history, integration, parallel, planning, quality};
+use crate::{SqliteJournal, ai_usage, history, integration, parallel, planning, quality};
 use axiom_engine::{
+    analytics::Role as AiRole,
     clarification::ProjectId,
     ids::{RequestId, RunId},
     linked::Target,
@@ -244,19 +245,52 @@ async fn admission<'a>(
     g: &Generation,
     provider: &'a Provider,
     held: &'a [Launch],
-) -> Result<Admission<'a>, Error> {
+) -> Result<(Admission<'a>, ai_usage::Policy), Error> {
     let current_grants = match planning::guard(db, g).await {
         Ok(()) => true,
         Err(plan::Error::Stale) => false,
         Err(_) => return Err(Error::Storage),
     };
-    let budget = history::capacity(db, g.input.run).await.map_err(storage)?;
-    Ok(Admission {
-        provider,
-        held,
-        current_grants,
-        budget,
-    })
+    let limits = history::run_limits(db, g.input.run)
+        .await
+        .map_err(storage)?;
+    let budget = history::capacity_with_limits(db, &limits)
+        .await
+        .map_err(storage)?;
+    Ok((
+        Admission {
+            provider,
+            held,
+            current_grants,
+            budget,
+        },
+        limits.ai,
+    ))
+}
+
+async fn usage_denials(
+    db: &mut SqliteConnection,
+    schedule: &Schedule,
+    generation: &Generation,
+    policy: ai_usage::Policy,
+) -> Result<BTreeSet<TaskId>, Error> {
+    let a = ai_usage::Admission::read(db, schedule.run, policy)
+        .await
+        .map_err(storage)?;
+    let mut denied = BTreeSet::new();
+    for task in &generation.plan().ok_or(Error::Storage)?.tasks {
+        if axiom_engine::execution::writer(task).is_some() {
+            let role = if schedule.derived.contains_key(&task.id) {
+                AiRole::Repair
+            } else {
+                AiRole::Worker
+            };
+            if !a.allows(role, 1) {
+                denied.insert(task.id.clone());
+            }
+        }
+    }
+    Ok(denied)
 }
 
 async fn queued(db: &mut SqliteConnection) -> Result<Vec<(RunId, (i64, i64))>, Error> {
@@ -324,7 +358,7 @@ async fn project_queue(
     let mut queue = Vec::new();
     for (run, rank) in queued(db).await? {
         let (schedule, g) = load(db, run).await?.ok_or(Error::Storage)?;
-        let mut a = admission(db, &g, provider, &held).await?;
+        let (mut a, policy) = admission(db, &g, provider, &held).await?;
         if g.plan().is_some_and(|p| p.repair.is_some())
             && crate::verification::needs_grant(&schedule, &g)
             && crate::verification::fenced(db, run)
@@ -346,7 +380,10 @@ async fn project_queue(
             a.budget.global -= 1;
             a.budget.project -= i64::from(owner == Some(schedule.project));
         }
-        queue.push(Pending::new(schedule, g, rank, &a)?);
+        let denied = usage_denials(db, &schedule, &g, policy).await?;
+        let mut pending = Pending::new(schedule, g, rank, &a)?;
+        pending.block_usage(&denied);
+        queue.push(pending);
     }
     Pending::prioritize(&mut queue)?;
     Ok(queue)
@@ -610,8 +647,11 @@ impl SqliteJournal {
             schedule = row.schedule;
         } else {
             let held = held(&mut tx).await?;
-            let a = admission(&mut tx, &g, provider, &held).await?;
-            schedule.project_queue(&g, &a)?;
+            let (a, policy) = admission(&mut tx, &g, provider, &held).await?;
+            let denied = usage_denials(&mut tx, &schedule, &g, policy).await?;
+            let mut pending = Pending::new(schedule, g, (0, 0), &a)?;
+            pending.block_usage(&denied);
+            schedule = pending.schedule;
         }
         tx.commit().await.map_err(storage)?;
         Ok(Some(schedule))
@@ -632,10 +672,12 @@ impl SqliteJournal {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         let held = held(&mut tx).await?;
         for (run, _) in queued(&mut tx).await? {
-            let (mut schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
-            let a = admission(&mut tx, &g, provider, &held).await?;
-            schedule.project_queue(&g, &a)?;
-            if schedule.waiting_for_capacity(&a) {
+            let (schedule, g) = load(&mut tx, run).await?.ok_or(Error::Storage)?;
+            let (a, policy) = admission(&mut tx, &g, provider, &held).await?;
+            let denied = usage_denials(&mut tx, &schedule, &g, policy).await?;
+            let mut pending = Pending::new(schedule, g, (0, 0), &a)?;
+            pending.block_usage(&denied);
+            if pending.schedule.waiting_for_capacity(&a) {
                 tx.commit().await.map_err(storage)?;
                 return Ok(true);
             }

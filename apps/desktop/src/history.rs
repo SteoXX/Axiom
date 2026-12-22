@@ -239,7 +239,7 @@ fn Effective(language: Language, settings: EffectiveSettings) -> Element {
             dd { "{language.autonomy(settings.autonomy.value)}" small { "{language.source(settings.autonomy.source)}" } }
             for (limit, setting) in settings.limits {
                 dt { "{language.limit(limit)}" }
-                dd { "data-limit": "{limit:?}", "data-effective": "{setting.value}", "{setting.value}" small { "{language.source(setting.source)}" } }
+                dd { "data-limit": "{limit:?}", "data-effective": "{setting.value}", "{language.limit_value(limit,setting.value)}" small { "{language.source(setting.source)}" } }
             }
             for (flag, setting) in settings.flags {
                 dt { "{language.flag(flag)}" }
@@ -283,6 +283,7 @@ impl Draft {
             !s.is_empty()
                 && match s.parse::<u16>() {
                     Ok(0) => matches!(key, Limit::GlobalAgents | Limit::ProjectAgents),
+                    Ok(u16::MAX) => Limit::AI.contains(&key),
                     Ok(_) => false,
                     Err(_) => true,
                 }
@@ -290,6 +291,9 @@ impl Draft {
     }
 
     fn parse(&self) -> Option<Overrides> {
+        if self.limits.keys().any(|&key| self.invalid_limit(key)) {
+            return None;
+        }
         Some(Overrides {
             limits: self
                 .limits
@@ -402,19 +406,32 @@ fn SettingsPanel(
                 }
             }
             for limit in Limit::ALL {
+                if limit == Limit::AiStarts {
+                    h3 { {language.translated("AI usage per run", "Consumi IA per esecuzione")} }
+                    small { {language.translated(
+                        "Empty fields inherit. Zero blocks starts for count, time and size limits. Keep one slot for required review. Time and size limits apply before dispatch. They cannot stop a running turn.",
+                        "I campi vuoti ereditano il valore. Lo zero blocca gli avvii per numero, durata e dimensione. Riserva un avvio per la revisione obbligatoria. Tempo e dimensione si controllano prima dell’invio. I turni in corso proseguono."
+                    )} }
+                }
+                if limit == Limit::TokenWarningK {
+                    small { {language.translated(
+                        "Alerts never block starts. They require measured usage after a response. T3 CLI 0.1.16 supplies no token counts. Requiring them blocks all AI starts.",
+                        "Gli avvisi non bloccano gli avvii. Richiedono consumi misurati dopo la risposta. La CLI T3 0.1.16 non fornisce i conteggi. Renderli obbligatori blocca tutti gli avvii IA."
+                    )} }
+                }
                 label {
                     span {
                         "{language.limit(limit)}"
                         if current != Scope::Ceilings && layer.limits.get(&limit).is_some_and(|text| !text.is_empty()) {
                             small { "data-inherited-limit": "{limit:?}",
-                                "{copy.inherited} · {inherited.requested_limit(limit).value} ({language.source(inherited.requested_limit(limit).source)})"
+                                "{copy.inherited} · {language.limit_value(limit,inherited.requested_limit(limit).value)} ({language.source(inherited.requested_limit(limit).source)})"
                             }
                         }
                     }
                     input { id: "settings-{limit:?}", disabled, inputmode: "numeric",
                         value: layer.limits.get(&limit).cloned().unwrap_or_default(),
                         placeholder: if current != Scope::Ceilings {
-                            format!("{} · {}", copy.inherit, inherited.requested_limit(limit).value)
+                            format!("{} · {}", copy.inherit, language.limit_value(limit,inherited.requested_limit(limit).value))
                         } else if limit == Limit::GlobalAgents { inherited.hard_ceiling(limit).to_string() } else { copy.unset.to_owned() },
                         aria_invalid: layer.invalid_limit(limit),
                         oninput: move |e| { draft.write().limits.insert(limit, e.value()); }
@@ -498,7 +515,7 @@ fn SettingsPanel(
                                     if scoped.requested_limit(limit).value > value.value &&
                                         (preview.requested_limit(limit) != scoped.requested_limit(limit) || settings.limits[&limit] != *value) {
                                         small { class: "notice", "data-scope-cap": "{limit:?}",
-                                            "{language.scope(current)} · {language.limit(limit)} · {scoped.requested_limit(limit).value} → {copy.capped} {value.value} ({language.source(value.source)})"
+                                            "{language.scope(current)} · {language.limit(limit)} · {language.limit_value(limit,scoped.requested_limit(limit).value)} → {copy.capped} {value.value} ({language.source(value.source)})"
                                         }
                                     }
                                 }
@@ -506,9 +523,13 @@ fn SettingsPanel(
                             for (&limit, value) in &settings.limits {
                                 if preview.requested_limit(limit).value > value.value {
                                     small { class: "notice", "data-cap": "{limit:?}",
-                                        "{language.limit(limit)} · {preview.requested_limit(limit).value} → {copy.capped} {value.value} ({language.source(value.source)})"
+                                        "{language.limit(limit)} · {language.limit_value(limit,preview.requested_limit(limit).value)} → {copy.capped} {value.value} ({language.source(value.source)})"
                                     }
                                 }
+                            }
+                            if settings.flags[&Flag::RequireTokenAccounting].value {
+                                small { id:"ai-accounting-stop",class:"notice",
+                                    {language.translated("AI starts blocked. T3 CLI cannot report token usage.", "Avvii IA bloccati. La CLI T3 non comunica il consumo di token.")} }
                             }
                             if settings.limits[&Limit::RepairCycles].value == 0 {
                                 small { id: "zero-repairs", "{copy.zero_repairs}" }

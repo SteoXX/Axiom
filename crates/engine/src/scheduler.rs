@@ -137,6 +137,7 @@ pub enum Blocked {
     Opaque,
     Depth,
     Attempts,
+    Usage,
     Files,
     Resource,
     Project,
@@ -448,6 +449,27 @@ impl Pending {
                 ..a.budget
             },
         })
+    }
+
+    pub fn block_usage(&mut self, denied: &BTreeSet<TaskId>) {
+        for (t, drains) in self.schedule.tasks.iter_mut().zip(&mut self.drain) {
+            if matches!(
+                t.state,
+                TaskState::Queued(
+                    None | Some(
+                        Blocked::Global
+                            | Blocked::Project
+                            | Blocked::Provider
+                            | Blocked::Resource
+                            | Blocked::Files
+                    )
+                )
+            ) && denied.contains(&t.id)
+            {
+                t.state = TaskState::Queued(Some(Blocked::Usage));
+                *drains = false;
+            }
+        }
     }
 
     /// Enforce aging for contended files and named resources independently
