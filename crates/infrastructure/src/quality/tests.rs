@@ -50,7 +50,7 @@ impl SqliteJournal {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(storage)?;
-        let result = reserve_repair(&mut tx, run, operation, problems).await?;
+        let (result, _) = reserve_repair(&mut tx, run, operation, problems).await?;
         tx.commit().await.map_err(storage)?;
         Ok(result)
     }

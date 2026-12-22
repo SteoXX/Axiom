@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the same offline context fixtures on M12F.2 and this checkout."""
+"""Replay the same offline context fixtures on M12F.2 and this checkout (Unix)."""
 import os
 from pathlib import Path
 import subprocess
@@ -14,7 +14,7 @@ RECOVERY = Path(
 )
 
 
-def fixtures(checkout, target, baseline=False):
+def fixtures(checkout, target, replay, baseline=False):
     env = os.environ | {
         "CARGO_TARGET_DIR": str(target),
         "CARGO_NET_OFFLINE": "true",
@@ -25,13 +25,14 @@ def fixtures(checkout, target, baseline=False):
     env.pop("AXIOM_M12F3_BASELINE", None)
     if baseline:
         env["AXIOM_M12F3_BASELINE"] = "1"
+    env["AXIOM_M12F3_CONTEXT_FIXTURE"] = str(replay)
     for package, target_flag, test in [
-        ("axiom-providers", ["--lib"], "compare_context_on_adapter_stdin"),
         (
             "axiom-infrastructure",
             ["--test", "planning"],
             "three_defects_retain_history_through_regression_and_independent_review",
         ),
+        ("axiom-providers", ["--lib"], "compare_context_on_adapter_stdin"),
     ]:
         result = subprocess.run(
             ["cargo", "test", "--locked", "-p", package, *target_flag, test, "--", "--nocapture"],
@@ -69,6 +70,8 @@ def add_fixtures(checkout):
 
 
 def main():
+    if os.name != "posix":
+        raise SystemExit("The capture fixture needs a Unix host and /bin/sh.")
     with tempfile.TemporaryDirectory(prefix="axiom-m12f3-") as directory:
         root = Path(directory)
         baseline = root / "baseline"
@@ -78,8 +81,12 @@ def main():
         with tarfile.open(archive) as tar:
             tar.extractall(baseline, filter="data")
         add_fixtures(baseline)
-        fixtures(baseline, root / "target-base", baseline=True)
-        fixtures(ROOT, Path(os.environ.get("CARGO_TARGET_DIR", root / "target-candidate")).resolve())
+        fixtures(baseline, root / "target-base", root / "baseline-recovery.json", baseline=True)
+        fixtures(
+            ROOT,
+            Path(os.environ.get("CARGO_TARGET_DIR", root / "target-candidate")).resolve(),
+            root / "candidate-recovery.json",
+        )
 
 
 if __name__ == "__main__":

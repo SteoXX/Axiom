@@ -519,9 +519,10 @@ impl SqliteJournal {
         if !grant.owns_verification(&mut tx, run).await? {
             return Err(Error::Stale);
         }
-        let outcome = quality::reserve_repair(&mut tx, run, OperationId::new(), evidence.problems)
-            .await
-            .map_err(storage)?;
+        let (outcome, _) =
+            quality::reserve_repair(&mut tx, run, OperationId::new(), evidence.problems)
+                .await
+                .map_err(storage)?;
         match outcome {
             RepairOutcome::Granted { .. } => {
                 let command = RequestId::new();

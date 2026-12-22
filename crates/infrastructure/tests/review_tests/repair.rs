@@ -76,7 +76,20 @@ fn repair(
         checks: vec![],
         operations: Default::default(),
     };
-    Extension::repair(schedule, g, findings, &candidate, &report, 0)
+    let charged = axiom_engine::quality::RepairBudget {
+        cycles: 1,
+        attempts: findings.iter().map(|f| (f.key.clone(), 1)).collect(),
+    };
+    Extension::repair(
+        schedule,
+        g,
+        findings,
+        axiom_engine::scheduler::RepairEvidence {
+            candidate: &candidate,
+            report: &report,
+            charged: &charged,
+        },
+    )
 }
 
 fn admission(provider: &Provider) -> Admission<'_> {

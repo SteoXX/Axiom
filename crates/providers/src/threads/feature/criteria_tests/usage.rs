@@ -10,16 +10,31 @@ async fn send(
     task: usize,
 ) -> String {
     let request = execution::request(g, &g.plan().unwrap().tasks[task]).unwrap();
-    let text = request.prompt();
     run.implementation = Some(Implementation {
         request,
         stage: Stage::Worker,
         candidate: None,
         evidence: None,
     });
-    cli.launch_feature(&run, &text, 5).await.unwrap();
+    send_saved(cli, &run).await
+}
+
+async fn send_saved(cli: &LocalCli, run: &axiom_engine::feature::Run) -> String {
+    let (_, data) = launch_fixture();
+    fs::write(
+        run.path.join("receipt"),
+        json!({
+            "projectId": run.project,
+            "threadId": data["thread"]["threadId"],
+            "runId": data["thread"]["latestRunId"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let text = run.implementation.as_ref().unwrap().request.prompt();
+    cli.launch_feature(run, &text, 5).await.unwrap();
     let sent = fs::read_to_string(run.path.join("prompt")).unwrap();
-    assert_eq!(sent, super::super::prompt(&run, &text));
+    assert_eq!(sent, super::super::prompt(run, &text));
     sent
 }
 
@@ -47,18 +62,29 @@ async fn compare_context_on_adapter_stdin() {
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
     let cli = LocalCli(script);
-    let (mut run, data) = launch_fixture();
+    let (mut run, _) = launch_fixture();
     run.path = dir.path().to_owned();
-    fs::write(
-        dir.path().join("receipt"),
-        json!({
-            "projectId": data["thread"]["projectId"],
-            "threadId": data["thread"]["threadId"],
-            "runId": data["thread"]["latestRunId"]
-        })
-        .to_string(),
-    )
-    .unwrap();
+
+    if let Some(path) = std::env::var_os("AXIOM_M12F3_CONTEXT_FIXTURE") {
+        let saved: Vec<axiom_engine::feature::Run> =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.len(), 3);
+        for (index, mut saved) in saved.into_iter().enumerate() {
+            // The owned simulator's working directory is disposable. Keep
+            // the actual saved request, run identity, branch and base.
+            saved.path.clone_from(&run.path);
+            let sent = send_saved(&cli, &saved).await;
+            let ids = &saved
+                .implementation
+                .as_ref()
+                .unwrap()
+                .request
+                .repair_defects;
+            assert_eq!(ids.len(), 3);
+            assert!(ids.iter().all(|id| sent.contains(&id.to_string())));
+            report(&format!("recovery-{index}"), &sent, ids.len());
+        }
+    }
 
     let (project, observations) = selected(dir.path(), run.project.unwrap(), 3);
     let grouped = plan(&project, &observations).unwrap();

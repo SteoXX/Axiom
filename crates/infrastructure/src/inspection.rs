@@ -596,18 +596,21 @@ impl SqliteJournal {
         journal::check_limits(&mut tx, run, limits).await?;
         self.review_authority(&mut tx, run).await?;
         let problems = fixes.iter().map(|f| f.key.clone()).collect();
-        match quality::reserve_repair(&mut tx, run, OperationId::new(), problems)
-            .await
-            .map_err(storage)?
-        {
+        let (outcome, charged) =
+            quality::reserve_repair(&mut tx, run, OperationId::new(), problems)
+                .await
+                .map_err(storage)?;
+        match outcome {
             RepairOutcome::Granted { cycle } => {
                 repair::append(
                     &mut tx,
                     request,
                     &fixes,
-                    review.candidate(),
-                    review.report.as_ref().ok_or(Error::Stale)?,
-                    cycle.saturating_sub(1),
+                    axiom_engine::scheduler::RepairEvidence {
+                        candidate: review.candidate(),
+                        report: review.report.as_ref().ok_or(Error::Stale)?,
+                        charged: &charged,
+                    },
                     &root,
                 )
                 .await?;

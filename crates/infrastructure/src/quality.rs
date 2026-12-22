@@ -112,7 +112,7 @@ pub(super) async fn reserve_repair(
     run: RunId,
     operation: OperationId,
     problems: BTreeSet<ProblemId>,
-) -> Result<RepairOutcome, Error> {
+) -> Result<(RepairOutcome, RepairBudget), Error> {
     let db = &mut **tx;
     if problems.is_empty() {
         return Err(Error::Stale);
@@ -129,12 +129,14 @@ pub(super) async fn reserve_repair(
         if owner != run.to_string() || keys != encoded || kind == "resolved" {
             return Err(Error::Stale);
         }
-        return Ok(match stop {
+        let saved: RepairBudget = decode(&state)?;
+        let outcome = match stop {
             Some(row) => RepairOutcome::Decision(decode(&row)?),
             None => RepairOutcome::AlreadyGranted {
-                cycle: decode::<RepairBudget>(&state)?.cycles,
+                cycle: saved.cycles,
             },
-        });
+        };
+        return Ok((outcome, saved));
     }
 
     let mut current = budget(db, run).await?;
@@ -167,7 +169,7 @@ pub(super) async fn reserve_repair(
     .execute(db)
     .await
     .map_err(storage)?;
-    Ok(result)
+    Ok((result, current))
 }
 
 /// The review boundary has verified these exact keys on this vector. Never

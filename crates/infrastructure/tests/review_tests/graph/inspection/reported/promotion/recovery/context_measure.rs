@@ -17,17 +17,16 @@ pub(super) fn compare(revisions: [&Run; 3], review: &axiom_infrastructure::inspe
                 "Regression Defect "
             }));
         }
-        let mut seen = std::collections::BTreeSet::new();
-        let duplicate_line_bytes: usize = prompt
-            .split_inclusive('\n')
-            .filter(|s| !s.trim().is_empty() && !seen.insert(*s))
-            .map(str::len)
-            .sum();
-        println!(
-            "CONTEXT recovery-{index} request_bytes={} duplicate_line_bytes={duplicate_line_bytes} criteria={} starts=1",
-            prompt.len(),
-            unique.len(),
-        );
+    }
+    if let Some(path) = std::env::var_os("AXIOM_M12F3_CONTEXT_FIXTURE") {
+        // The comparison driver owns this disposable path. Use the same
+        // engine-journal requests for the separate synthetic adapter.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        serde_json::to_writer(file, &revisions).unwrap();
     }
     assert_eq!(review.candidate().plan.tasks[1].checks.len(), 5);
     println!("CONTEXT recovery-suite runs=3 checks_per_run=5 review_starts=1");

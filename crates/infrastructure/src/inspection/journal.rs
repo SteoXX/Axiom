@@ -310,7 +310,7 @@ pub(super) async fn deny(
             .insert(key);
     }
     for keys in groups.into_values() {
-        let outcome = quality::reserve_repair(tx, run, OperationId::new(), keys)
+        let (outcome, _) = quality::reserve_repair(tx, run, OperationId::new(), keys)
             .await
             .map_err(storage)?;
         if !matches!(outcome, RepairOutcome::Decision(_)) {
