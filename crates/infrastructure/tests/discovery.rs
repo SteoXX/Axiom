@@ -215,6 +215,142 @@ jobs:
 }
 
 #[test]
+fn uses_matrix_literals_only_for_the_referenced_platform_field() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let host = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
+    let runner = match std::env::consts::OS {
+        "linux" => "ubuntu-latest",
+        "windows" => "windows-latest",
+        "macos" => "macos-latest",
+        _ => return,
+    };
+    put(root, "smoke.py", "pass");
+    put(root, "Cargo.toml", "[package]\nname = 'my-app'");
+    put(root, "src/main.rs", "fn main() {}");
+    let variable = if cfg!(windows) {
+        "$env:SMOKE_PLATFORM"
+    } else {
+        "$SMOKE_PLATFORM"
+    };
+    let workflow = |field| {
+        format!(
+            "jobs:\n  desktop:\n    runs-on: {runner}\n    strategy:\n      matrix:\n        include:\n          - {field}: {host}\n    env:\n      SMOKE_PLATFORM: ${{{{ matrix.platform }}}}\n    steps:\n      - run: python3 smoke.py target/debug/my-app \"{variable}\"\n"
+        )
+    };
+    let path = ".github/workflows/test.yml";
+    let cancel = AtomicBool::new(false);
+    put(root, path, &workflow("unrelated"));
+    let incomplete = scan(root, &cancel).unwrap();
+    assert!(
+        incomplete
+            .checks
+            .iter()
+            .all(|check| check.kind != Kind::NativeSmoke)
+    );
+    assert!(!incomplete.partial.is_empty());
+    put(root, path, &workflow("platform"));
+    let supported = scan(root, &cancel).unwrap();
+    let smoke = supported
+        .checks
+        .iter()
+        .find(|check| check.kind == Kind::NativeSmoke)
+        .unwrap();
+    assert!(smoke.command.contains(&host));
+    assert_eq!(smoke.dependencies.len(), 1);
+    fs::remove_file(root.join("src/main.rs")).unwrap();
+    let workflow = workflow("platform").replace(
+        "    steps:\n",
+        "    steps:\n      - run: cargo build --bin another-app\n",
+    );
+    put(root, path, &workflow);
+    let mismatched = scan(root, &cancel).unwrap();
+    assert!(
+        mismatched
+            .checks
+            .iter()
+            .all(|check| check.kind != Kind::NativeSmoke)
+    );
+}
+
+#[test]
+fn workflow_proposals_cannot_erase_missing_dependencies_or_claim_dynamic_environment() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    put(
+        root,
+        "package.json",
+        r#"{"packageManager":"npm@11","dependencies":{"react":"^19"},"scripts":{"test":"vitest run"}}"#,
+    );
+    put(
+        root,
+        ".github/workflows/test.yml",
+        r#"
+env:
+  CI_SETTING: ${{ vars.CI_SETTING }}
+jobs:
+  checks:
+    env:
+      TEST_MODE: hosted
+    steps:
+      - run: npm run test
+      - run: pytest -q
+"#,
+    );
+    let profile = scan(root, &AtomicBool::new(false)).unwrap();
+    let check = |command| {
+        profile
+            .checks
+            .iter()
+            .find(|check| check.command == command)
+            .unwrap()
+    };
+    assert!(matches!(&check("npm run test").availability,
+        Availability::Missing(missing) if missing.iter().any(|value| value == "package dependencies")));
+    assert_ne!(check("pytest -q").availability, Availability::Available);
+    assert!(!profile.partial.is_empty());
+}
+
+#[test]
+fn binds_scripts_within_the_same_budget_as_manifests_and_workflows() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut workflow = String::from("jobs:\n  docs:\n    steps:\n");
+    for index in 0..24 {
+        let path = format!("scripts/check_docs_{index:02}.py");
+        put(root, &path, &"#".repeat(380 * 1024));
+        workflow.push_str(&format!("      - run: python3 {path}\n"));
+    }
+    put(root, ".github/workflows/docs.yml", &workflow);
+    let profile = scan(root, &AtomicBool::new(false)).unwrap();
+    assert_eq!(profile.checks.len(), 24);
+    assert!(profile.incomplete);
+    assert!(profile.inputs.len() < 24);
+}
+
+#[test]
+fn package_script_input_changes_are_visible_even_when_manifest_is_equal() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    put(
+        root,
+        "package.json",
+        r#"{"packageManager":"npm@11","scripts":{"test":"node tests.js"}}"#,
+    );
+    put(root, "tests.js", "process.exit(0)");
+    let cancel = AtomicBool::new(false);
+    let original = scan(root, &cancel).unwrap();
+    put(root, "tests.js", "process.exit(1)");
+    let changed = scan(root, &cancel).unwrap();
+    assert_eq!(
+        original.inputs["package.json"],
+        changed.inputs["package.json"]
+    );
+    assert_ne!(original.inputs["tests.js"], changed.inputs["tests.js"]);
+    assert_eq!(original.checks, changed.checks);
+}
+
+#[test]
 fn unknown_oversized_and_uninterpretable_repositories_are_explicit() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

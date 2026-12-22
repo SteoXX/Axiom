@@ -50,6 +50,9 @@ pub struct Profile {
     /// Assigned by the catalog, so revoking and restoring never revives a grant.
     #[serde(default)]
     pub revision: i64,
+    /// Traversal or an input read could not finish within safe limits.
+    #[serde(default)]
+    pub incomplete: bool,
     pub technologies: Vec<String>,
     /// Repository-relative component root to its direct local dependencies.
     pub components: BTreeMap<String, Vec<String>>,

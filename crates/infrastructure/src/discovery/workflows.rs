@@ -13,27 +13,6 @@ pub(super) fn inspect(builder: &mut Builder<'_>) -> Result<(), Error> {
         }
     }
 
-    let builds: BTreeMap<_, _> = builder
-        .profile
-        .checks
-        .iter()
-        .filter(|check| check.kind == Kind::Compilation)
-        .filter_map(|check| {
-            let cmd = TestCommand::parse(&check.command).ok()?;
-            (cmd.program == "cargo"
-                && cmd.args.first().is_some_and(|arg| arg == "build")
-                && !cmd.args.iter().any(|arg| arg == "--release"))
-            .then_some((check.cwd.clone(), check.id.clone()))
-        })
-        .collect();
-    for check in &mut builder.profile.checks {
-        if check.kind == Kind::NativeSmoke
-            && check.command.contains("${CARGO_TARGET_DIR}")
-            && let Some(id) = builds.get(&check.cwd)
-        {
-            check.dependencies.push(id.clone());
-        }
-    }
     Ok(())
 }
 
@@ -42,9 +21,10 @@ struct Job<'a> {
     steps: Vec<Step<'a>>,
     runner: &'a str,
     cwd: &'a str,
-    matrix: BTreeSet<&'a str>,
+    matrix: BTreeMap<&'a str, BTreeSet<String>>,
     variables: BTreeMap<&'a str, &'a str>,
     dynamic: bool,
+    opaque_environment: bool,
 }
 
 #[derive(Default)]
@@ -107,6 +87,7 @@ fn inspect_workflow(builder: &mut Builder<'_>, path: &str, text: &str) {
     let mut field = "";
     let mut step_indent = 0;
     let mut defaults = "";
+    let mut global_environment = false;
     let mut partial = false;
     let mut may_be_block = None;
 
@@ -137,6 +118,7 @@ fn inspect_workflow(builder: &mut Builder<'_>, path: &str, text: &str) {
         }
         if indent == 0 {
             top = key;
+            global_environment |= key == "env";
             if key == "jobs" && !value.is_empty() {
                 partial = true;
             }
@@ -168,7 +150,11 @@ fn inspect_workflow(builder: &mut Builder<'_>, path: &str, text: &str) {
         if indent == field_indent {
             field = key;
             match key {
-                "runs-on" => job.runner = value,
+                "runs-on" => {
+                    job.runner = value;
+                    job.dynamic |= value.starts_with(['[', '{', '$']);
+                }
+                "env" if !value.is_empty() => job.opaque_environment = true,
                 "strategy" | "uses" | "container" | "services" | "if" | "with" => {
                     job.dynamic = true
                 }
@@ -182,7 +168,9 @@ fn inspect_workflow(builder: &mut Builder<'_>, path: &str, text: &str) {
         }
         match field {
             "strategy" if key != "matrix" => {
-                job.matrix.insert(value);
+                if let Some(value) = scalar(value).filter(|value| !value.is_empty()) {
+                    job.matrix.entry(key).or_default().insert(value);
+                }
             }
             "env" if value.starts_with("${{ matrix.") && value.ends_with("}}") => {
                 job.variables.insert(
@@ -192,6 +180,15 @@ fn inspect_workflow(builder: &mut Builder<'_>, path: &str, text: &str) {
                         .trim_end_matches("}}")
                         .trim(),
                 );
+            }
+            "env"
+                if !matches!(
+                    (key, value),
+                    ("CARGO_INCREMENTAL", "0" | "1")
+                        | ("CARGO_TERM_COLOR", "auto" | "always" | "never")
+                ) =>
+            {
+                job.opaque_environment = true;
             }
             "defaults" if key == "working-directory" => job.cwd = value,
             "steps" => {
@@ -227,12 +224,15 @@ fn inspect_workflow(builder: &mut Builder<'_>, path: &str, text: &str) {
         }
     }
     for job in &jobs {
-        partial |= job.dynamic;
+        partial |= job.dynamic
+            || global_environment
+            || job.opaque_environment
+            || !job.variables.is_empty();
         if job.steps.is_empty() {
             partial = true;
         }
         for step in &job.steps {
-            partial |= !inspect_step(builder, path, defaults, job, step);
+            partial |= !inspect_step(builder, path, defaults, job, step, global_environment);
         }
     }
     if partial || jobs.is_empty() {
@@ -246,6 +246,7 @@ fn inspect_step(
     defaults: &str,
     job: &Job<'_>,
     step: &Step<'_>,
+    global_environment: bool,
 ) -> bool {
     if step.opaque {
         return false;
@@ -281,7 +282,9 @@ fn inspect_step(
     }
 
     let native = native_smoke(builder, &cwd, job, &mut args, &platforms);
-    if !native
+    let known_environment = !global_environment && !job.opaque_environment;
+    let native_detected = native.is_some();
+    if !native_detected
         && (run.contains(['$', '`', ';', '|', '>', '<', '&', '\n', '\r', '%'])
             || args
                 .iter()
@@ -291,7 +294,7 @@ fn inspect_step(
     }
     let word = |index: usize| args.get(index).map(String::as_str).unwrap_or_default();
     let fallback;
-    let kind = if native {
+    let kind = if native_detected {
         Kind::NativeSmoke
     } else {
         fallback = match (word(0), word(1)) {
@@ -334,8 +337,10 @@ fn inspect_step(
     let mut proposal = Proposal::new(&name, path, &cwd, kind, &args);
     // A literal command in a dynamic job is useful as a proposal. It does
     // not inherit the remote job's setup, variables or runtime.
-    proposal.configured = !job.dynamic && step.guard.is_empty() || native;
+    proposal.configured = known_environment
+        && (native_detected || !job.dynamic && job.variables.is_empty() && step.guard.is_empty());
     proposal.platforms = platforms;
+    proposal.dependencies.extend(native);
     builder.propose(proposal);
     true
 }
@@ -346,52 +351,144 @@ fn native_smoke(
     job: &Job<'_>,
     args: &mut [String],
     platforms: &[String],
-) -> bool {
+) -> Option<CheckId> {
     let host = std::env::consts::OS;
     if platforms.is_empty() || !platforms.iter().any(|platform| platform == host) {
-        return false;
+        return None;
     }
     let script = if args.first().is_some_and(|arg| arg == "xvfb-run") {
         if args.get(1).is_none_or(|arg| arg != "-a") {
-            return false;
+            return None;
         }
         3
     } else {
         1
     };
     if args.len() != script + 3 || !matches!(args[script - 1].as_str(), "python" | "python3") {
-        return false;
+        return None;
     }
     let script_path = &args[script];
     if !filename(script_path)
+        .trim_end_matches(".py")
         .split(['-', '_'])
         .any(|part| part == "smoke")
         || !script_path.ends_with(".py")
         || !resolve(cwd, script_path).is_some_and(|path| builder.inventory.files.contains(&path))
     {
-        return false;
+        return None;
     }
-    let Some(executable) = args[script + 1].strip_prefix("target/debug/") else {
-        return false;
-    };
+    let executable = args[script + 1].strip_prefix("target/debug/")?;
     if executable.is_empty()
         || !executable
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         || matches!(executable, "." | "..")
     {
-        return false;
+        return None;
     }
     let platform = format!("{host}/{}", std::env::consts::ARCH);
     let supplied = &args[script + 2];
     let direct = supplied == &platform;
-    let matrix_variable = supplied
-        .strip_prefix('$')
-        .and_then(|var| job.variables.get(var));
-    if !direct && !(matrix_variable.is_some() && job.matrix.contains(platform.as_str())) {
-        return false;
+    let matrix_platform = supplied
+        .strip_prefix("$env:")
+        .or_else(|| supplied.strip_prefix('$'))
+        .and_then(|var| job.variables.get(var))
+        .and_then(|field| job.matrix.get(field))
+        .is_some_and(|values| values.contains(&platform));
+    if !direct && !matrix_platform {
+        return None;
     }
+    let binary = executable.strip_suffix(".exe").unwrap_or(executable);
+    let build = builder.profile.checks.iter().find(|check| {
+        if check.cwd != cwd || check.kind != Kind::Compilation {
+            return false;
+        }
+        let Ok(cmd) = TestCommand::parse(&check.command) else {
+            return false;
+        };
+        if cmd.program != "cargo" || cmd.args.first().is_none_or(|arg| arg != "build") {
+            return false;
+        }
+        let mut flags = cmd.args[1..].iter();
+        let mut workspace = false;
+        let mut explicit_bin = false;
+        while let Some(flag) = flags.next() {
+            match flag.as_str() {
+                "--bin" if flags.next().is_some_and(|bin| bin == binary) => explicit_bin = true,
+                "--workspace" => workspace = true,
+                "--locked" | "--offline" | "--frozen" => {}
+                _ => return false,
+            }
+        }
+        explicit_bin || has_default_binary(builder.inventory, cwd, binary, workspace)
+    })?;
     args[script + 1] = format!("${{CARGO_TARGET_DIR}}/debug/{executable}");
     args[script + 2] = platform;
-    true
+    Some(build.id.clone())
+}
+
+fn has_default_binary(inventory: &Inventory, cwd: &str, binary: &str, workspace: bool) -> bool {
+    let workspace_manifest = workspace
+        .then(|| inventory.configs.get(&path_join(cwd, "Cargo.toml")))
+        .flatten()
+        .and_then(|text| text.parse::<toml::Value>().ok());
+    let workspace = workspace_manifest
+        .as_ref()
+        .and_then(|manifest| manifest.get("workspace"));
+    inventory.configs.iter().any(|(path, text)| {
+        let member = parent(path);
+        if filename(path) != "Cargo.toml"
+            || !(member == cwd
+                || workspace.is_some_and(|workspace| {
+                    let relative = if cwd == "." {
+                        Some(member)
+                    } else {
+                        member
+                            .strip_prefix(cwd)
+                            .and_then(|suffix| suffix.strip_prefix('/'))
+                    };
+                    relative.is_some_and(|path| {
+                        let matches = |key| {
+                            workspace
+                                .get(key)
+                                .and_then(toml::Value::as_array)
+                                .is_some_and(|patterns| {
+                                    patterns
+                                        .iter()
+                                        .filter_map(toml::Value::as_str)
+                                        .filter_map(|pattern| glob::Pattern::new(pattern).ok())
+                                        .any(|pattern| {
+                                            pattern.matches_with(
+                                                path,
+                                                glob::MatchOptions {
+                                                    require_literal_separator: true,
+                                                    ..Default::default()
+                                                },
+                                            )
+                                        })
+                                })
+                        };
+                        matches("members") && !matches("exclude")
+                    })
+                }))
+        {
+            return false;
+        }
+        let Ok(manifest) = text.parse::<toml::Value>() else {
+            return false;
+        };
+        let explicit = manifest
+            .get("bin")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|bins| {
+                bins.iter()
+                    .any(|target| target.get("name").and_then(toml::Value::as_str) == Some(binary))
+            });
+        explicit
+            || manifest.get("package").is_some_and(|package| {
+                package.get("name").and_then(toml::Value::as_str) == Some(binary)
+                    && package.get("autobins").and_then(toml::Value::as_bool) != Some(false)
+                    && inventory.has(member, "src/main.rs")
+            })
+    })
 }

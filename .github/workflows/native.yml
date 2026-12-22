@@ -21,9 +21,7 @@ jobs:
             platform: linux/x86_64
           - name: Windows x64
             runner: windows-2025
-            # Full worktree and recovery tests can exceed an hour on hosted
-            # Windows. Keep per-command and desktop smoke deadlines intact.
-            timeout_minutes: 90
+            timeout_minutes: 30
             platform: windows/x86_64
           - name: macOS arm64
             runner: macos-15
@@ -46,6 +44,20 @@ jobs:
             xvfb xauth
       - name: Report Rust toolchain and host target
         run: rustc -vV
+      - name: Cache Windows Cargo downloads
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Windows'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with: &windows-cache
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: windows-2025-${{ runner.arch }}-cargo-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/config*') }}
+      - name: Build Windows workspace
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Windows'
+        run: cargo build --workspace --locked
+      - name: Launch the desktop on Windows
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Windows'
+        run: python scripts/smoke_desktop.py target/debug/axiom-desktop.exe $env:AXIOM_EXPECTED_PLATFORM
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
@@ -114,11 +126,14 @@ jobs:
       - name: Verify the scheduled qualification profiles
         if: github.event_name != 'workflow_dispatch'
         run: cargo test --locked -p axiom-infrastructure --example schedule
+      - name: Test Windows workspace outside the infrastructure shards
+        if: github.event_name != 'workflow_dispatch' && runner.os == 'Windows'
+        run: cargo test --workspace --locked --exclude axiom-infrastructure
       - name: Test workspace
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' && runner.os != 'Windows'
         run: cargo test --workspace --locked
       - name: Build workspace
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' && runner.os != 'Windows'
         run: cargo build --workspace --locked
       - name: Launch the desktop on Linux
         if: github.event_name != 'workflow_dispatch' && runner.os == 'Linux'
@@ -126,6 +141,54 @@ jobs:
       - name: Launch the desktop on macOS
         if: github.event_name != 'workflow_dispatch' && runner.os == 'macOS'
         run: python3 scripts/smoke_desktop.py target/debug/axiom-desktop "$AXIOM_EXPECTED_PLATFORM"
-      - name: Launch the desktop on Windows
-        if: github.event_name != 'workflow_dispatch' && runner.os == 'Windows'
-        run: python scripts/smoke_desktop.py target/debug/axiom-desktop.exe $env:AXIOM_EXPECTED_PLATFORM
+
+  windows-infrastructure:
+    if: github.event_name != 'workflow_dispatch'
+    name: Windows x64 infrastructure (${{ matrix.shard }})
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [recovery, remaining]
+    env:
+      AXIOM_EXPECTED_PLATFORM: windows/x86_64
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Restore Windows Cargo downloads
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with: *windows-cache
+      - name: Verify the disjoint test inventory
+        if: matrix.shard == 'remaining'
+        run: python -B scripts/m12e/windows_tests.py verify
+      - name: Run infrastructure tests
+        run: python -B scripts/m12e/windows_tests.py ${{ matrix.shard }}
+
+  windows-timing:
+    name: Report Windows timings
+    needs: [native, windows-infrastructure]
+    if: always() && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    steps:
+      - name: Summarize actual Windows runner use for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
+            jq -r '
+              [.jobs[] | select(.name | startswith("Windows x64"))] as $jobs |
+              [$jobs[] | select(.started_at and .completed_at and .status == "completed") |
+                {name, conclusion, start: (.started_at | fromdate), end: (.completed_at | fromdate)}] |
+              "### Windows x64 · attempt " + env.GITHUB_RUN_ATTEMPT,
+              (.[] | "- \(.name) · \(.conclusion) · \(.end - .start) s"),
+              if length == 3 and ($jobs | length) == 3 then
+                "Elapsed \((map(.end) | max) - (map(.start) | min)) s · \((map(.end - .start) | add) / 60 * 100 | round / 100) Windows runner-minutes"
+              else "Partial attempt. Full Windows totals unavailable." end
+            ' >> "$GITHUB_STEP_SUMMARY"
