@@ -40,7 +40,12 @@ def prefer_native_git():
     native = libexec.parent.parent / "bin" / "git.exe"
     if native.is_absolute() and native.is_file():
         version = subprocess.check_output(["git", "--version"])
-        if subprocess.check_output([native, "--version"]) == version:
+        try:
+            candidate = subprocess.check_output([native, "--version"])
+        except (OSError, subprocess.CalledProcessError):
+            print("Native Git probe failed, keeping the default Git launcher", flush=True)
+            return
+        if candidate == version:
             os.environ["PATH"] = str(native.parent) + os.pathsep + os.environ["PATH"]
             print("Using the matching native Git for Windows binary", flush=True)
 
