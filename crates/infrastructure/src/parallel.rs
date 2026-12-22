@@ -318,7 +318,11 @@ pub async fn check_next(
         &command,
         &suite.resources,
         Some((suite, id)),
-        pin.repository.registration.profile.as_ref().map(|p| (p, check.command.as_str())),
+        pin.repository
+            .registration
+            .profile
+            .as_ref()
+            .map(|p| (p, check.command.as_str())),
     )
     .await?;
     suite.evidence.push(evidence);

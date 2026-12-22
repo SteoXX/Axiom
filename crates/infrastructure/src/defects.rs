@@ -104,12 +104,23 @@ async fn execute(
                 feature::Error::Uncertain => Error::Uncertain,
                 _ => Error::Stale,
             })?;
-        let evidence = check_command(run, &pin.base, command, resources, None, pin.repository.registration.profile.as_ref().map(|p| (p, key)))
-            .await
-            .map_err(|err| match err {
-                feature::Error::TestUnavailable => Error::Unavailable,
-                _ => Error::Uncertain,
-            })?;
+        let evidence = check_command(
+            run,
+            &pin.base,
+            command,
+            resources,
+            None,
+            pin.repository
+                .registration
+                .profile
+                .as_ref()
+                .map(|p| (p, key)),
+        )
+        .await
+        .map_err(|err| match err {
+            feature::Error::TestUnavailable => Error::Unavailable,
+            _ => Error::Uncertain,
+        })?;
         Ok(Receipt {
             exit: evidence.exit,
             output: evidence.output,

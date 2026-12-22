@@ -292,11 +292,19 @@ pub(super) async fn test_writer(
     let resources = Resources::for_run(run, context.and_then(|(suite, _)| suite.resources.port));
     prepare_output(&resources).await?;
     let approval = if let Some((suite, id)) = context
-        && let Some(profile) = &suite.pins.get(&id).ok_or(Error::Stale)?.repository.registration.profile
+        && let Some(profile) = &suite
+            .pins
+            .get(&id)
+            .ok_or(Error::Stale)?
+            .repository
+            .registration
+            .profile
     {
         let work = run.implementation.as_ref().ok_or(Error::Stale)?;
         Some((profile, work.request.command.as_str()))
-    } else { None };
+    } else {
+        None
+    };
     check_command(run, &current.sha, command, &resources, context, approval).await
 }
 
@@ -322,11 +330,19 @@ pub(super) async fn check_command(
     approval: Option<(&axiom_engine::checks::Profile, &str)>,
 ) -> Result<Evidence, Error> {
     let directory = run.check_path();
-    let definition = crate::check_profiles::invocation(&directory, command, approval, context.map(|(suite, _)| suite)).await?;
+    let definition = crate::check_profiles::invocation(
+        &directory,
+        command,
+        approval,
+        context.map(|(suite, _)| suite),
+    )
+    .await?;
     let cwd = match definition {
         Some(d) if d.cwd != "." => {
             let path = directory.join(&d.cwd);
-            if canonical(&path).await? != path || !fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
+            if canonical(&path).await? != path
+                || !fs::metadata(&path).await.is_ok_and(|m| m.is_dir())
+            {
                 return Err(Error::Unowned);
             }
             path
@@ -341,7 +357,10 @@ pub(super) async fn check_command(
         if definition.is_some_and(|d| d.kind == axiom_engine::checks::Kind::NativeSmoke)
             && let Some(relative) = arg.strip_prefix("${CARGO_TARGET_DIR}/")
         {
-            if !Path::new(relative).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            if !Path::new(relative)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
                 return Err(Error::InvalidInput);
             }
             process.arg(resources.output.join("target").join(relative));
@@ -382,13 +401,16 @@ pub(super) async fn check_command(
     let start = Instant::now();
     let mut child = OwnedChild::spawn(process).map_err(|_| Error::TestUnavailable)?;
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let result = timeout(Duration::from_secs(definition.map_or(300, |d| d.timeout_secs)), async {
-        let stdout = child.0.stdout().take().ok_or(Error::TestUnavailable)?;
-        let stderr = child.0.stderr().take().ok_or(Error::TestUnavailable)?;
-        tokio::try_join!(capture(stdout, &mut out), capture(stderr, &mut err))
-            .map_err(|_| Error::TestUnavailable)?;
-        child.wait_for_check().await
-    })
+    let result = timeout(
+        Duration::from_secs(definition.map_or(300, |d| d.timeout_secs)),
+        async {
+            let stdout = child.0.stdout().take().ok_or(Error::TestUnavailable)?;
+            let stderr = child.0.stderr().take().ok_or(Error::TestUnavailable)?;
+            tokio::try_join!(capture(stdout, &mut out), capture(stderr, &mut err))
+                .map_err(|_| Error::TestUnavailable)?;
+            child.wait_for_check().await
+        },
+    )
     .await;
     let exit = match result {
         Ok(Ok(status)) => status.code(),

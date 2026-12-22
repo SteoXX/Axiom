@@ -86,7 +86,6 @@ impl Draft {
             let project = self.project.ok_or(Error::Stale)?;
             let profile = self.verification.save(&self.location)?;
             let reg = Registration {
-                profile: None,
                 target: if self.linked {
                     Target::T3(self.location.clone())
                 } else {
