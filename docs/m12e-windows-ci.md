@@ -36,3 +36,18 @@ On pull requests and pushes to main the three Windows jobs have no dependency on
 Infrastructure jobs omit debug symbols and prefer the same installation's version-matched native Git binary on their process PATH to avoid a launcher per command. Debug assertions stay enabled. Only the main Windows job saves the registry index and compressed crate downloads, keyed by runner image, architecture, toolchain, lockfile, manifests and Cargo configuration. Both shards can restore this cache. No fallback key, target directory, executable, Git checkout, journal or profile is shared. Each job compiles its own revision. The extra cost is two package builds and runner setup. Neither shard needs to build the desktop. An additional short Ubuntu reporting job reads job metadata only.
 
 For each new run open **Summary → Windows x64** for observed per-job outcomes, seconds, elapsed span from first Windows start to last finish, and summed Windows runner-minutes for that attempt. The span includes any gaps between jobs. Runner-minutes use unrounded job seconds divided by 60, before billing rules. Compare successful complete runs separately from interrupted or partial attempts. No complete post-change timing was available at implementation time. The PR links the candidate run and records the observations available at integration. Do not infer a speedup or total cost from the build alone.
+
+## Follow-up measurement of Git ownership checks
+
+The [ownership check](../crates/infrastructure/src/git.rs) now asks Git for the checkout root and administrative directory in a single `rev-parse` per checkout. A path containing a line feed can make the output ambiguous. In that case the two queries remain separate. Each invocation still checks both canonical roots, the common directory, worktree registration, branch and receipt. There is no reuse across calls, checks, retries or restarts. See [ADR 005](adr/005-local-feature-worktree.md) and [ADR 006](adr/006-implementation-evidence.md).
+
+Compared with `4c387c4` on Linux x86_64, Git 2.53.0, Rust 1.99.1, unoptimized with debug symbols and incremental compilation off. Timing runs used warm binaries, alternating the order of the two versions. Git counts were measured separately.
+
+| Workload | Git invocations before → after | Median elapsed before → after |
+| --- | ---: | ---: |
+| `planning` integration test, filter `pinned::composed_checks` | 19,375 → 16,165 | 23.96 → 20.78 s |
+| One production `Git.inspect` on a completed local candidate | 20 → 16 | 68.65 → 63.96 ms |
+
+For the first row run the compiled integration binary three times per version without tracing, timing the whole process. Count direct Git launches separately with a PATH counter that immediately executes the original Git binary. For the second row use five fresh disposable local clones per version of the same Axiom revision. Leave a private README edit in the source, create an owned worktree with a completed synthetic binding, edit its README and call `Git.commit`. Warm up once, then time 30 consecutive `Git.inspect` calls, checking equality to the committed candidate each time. Verify that the private edit survives. Report the median of the five per-call averages. Count Git launches between consecutive commit-object reads in a separate execve trace.
+
+The second measurement exercises the production adapter with real Git and filesystem operations. It excludes desktop rendering, provider activity and initial checkout creation. Individual batches varied widely. These observations cannot establish an end-to-end Windows speedup.

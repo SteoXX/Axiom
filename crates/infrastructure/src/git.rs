@@ -336,7 +336,11 @@ pub(super) fn parse_line(mut data: Vec<u8>) -> Result<String, Error> {
 
 pub(super) async fn checkout(path: &Path) -> Result<(), Error> {
     let top = line(path, &["rev-parse", "--show-toplevel"]).await?;
-    if canonical(Path::new(&top)).await? != path || canonical(path).await? != path {
+    validate_top(path, &top).await
+}
+
+async fn validate_top(path: &Path, top: &str) -> Result<(), Error> {
+    if canonical(Path::new(top)).await? != path || canonical(path).await? != path {
         return Err(Error::Unowned);
     }
     Ok(())
@@ -371,19 +375,39 @@ async fn registered(run: &Run) -> Result<bool, Error> {
         .any(|path| Path::new(path) == run.path))
 }
 
+// Ask one Git process for both paths, without retaining facts across ownership checks.
+async fn checkout_directory(path: &Path, option: &str) -> Result<PathBuf, Error> {
+    let output = line(
+        path,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--path-format=absolute",
+            option,
+        ],
+    )
+    .await?;
+    if let Some((top, directory)) = output.split_once('\n')
+        && !directory.contains('\n')
+        && Path::new(directory).is_absolute()
+    {
+        validate_top(path, top).await?;
+        return Ok(directory.into());
+    }
+    // Git emits raw LF-separated paths. A valid Unix path can itself contain LF.
+    checkout(path).await?;
+    line(path, &["rev-parse", "--path-format=absolute", option])
+        .await
+        .map(PathBuf::from)
+}
+
 // Keep the receipt in Git's per-worktree administrative directory. Recreating
 // the same branch and path yields a new registration without this receipt.
 async fn receipt(run: &Run) -> Result<PathBuf, Error> {
-    checkout(&run.repository).await?;
-    checkout(&run.path).await?;
-    let common = line(
-        &run.repository,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .await?;
-    let admin = line(&run.path, &["rev-parse", "--absolute-git-dir"]).await?;
-    let admin = canonical(Path::new(&admin)).await?;
-    let worktrees = canonical(&Path::new(&common).join("worktrees")).await?;
+    let common = checkout_directory(&run.repository, "--git-common-dir").await?;
+    let admin = checkout_directory(&run.path, "--absolute-git-dir").await?;
+    let admin = canonical(&admin).await?;
+    let worktrees = canonical(&common.join("worktrees")).await?;
     if admin.parent() != Some(&worktrees)
         || !registered(run).await?
         || line(&run.path, &["symbolic-ref", "HEAD"]).await? != format!("refs/heads/{}", run.branch)
@@ -538,6 +562,32 @@ impl Worktrees for Git {
 mod tests {
     use super::*;
     use tokio::time::{advance, pause, resume, sleep};
+
+    #[tokio::test]
+    async fn paired_paths_require_the_checkout_root_even_with_unusual_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path()).await.unwrap();
+        let mut names = vec!["Città di prova"];
+        if cfg!(unix) {
+            names.push("two\nlines");
+        }
+        for name in names {
+            let repo = root.join(name);
+            fs::create_dir(&repo).await.unwrap();
+            let repo = canonical(&repo).await.unwrap();
+            let nested = repo.join("nested");
+            fs::create_dir(&nested).await.unwrap();
+            git(&repo, &["init", "-b", "main"]).await.unwrap();
+            for option in ["--git-common-dir", "--absolute-git-dir"] {
+                let directory = checkout_directory(&repo, option).await.unwrap();
+                assert_eq!(canonical(&directory).await.unwrap(), repo.join(".git"));
+                assert_eq!(
+                    checkout_directory(&nested, option).await,
+                    Err(Error::Unowned)
+                );
+            }
+        }
+    }
 
     #[test]
     fn version_excludes_untrusted_diagnostics() {
