@@ -1,6 +1,9 @@
 -- One row per original AI reservation. This view writes no ledger and can
 -- resolve an original binding even after the initial acknowledgement was lost.
-CREATE VIEW IF NOT EXISTS ai_reservations AS
+-- An earlier development build used a v30 view without preparation evidence.
+-- It owns no data. Recreate only this projection in the upgrade transaction.
+DROP VIEW IF EXISTS ai_reservations;
+CREATE VIEW ai_reservations AS
 WITH writers AS (
     SELECT s.run_id, s.operation, s.sequence, s.recorded_at,
            json_type(p.state,'$.workspace.plan.repair')='text' AS fixed_repair,
@@ -151,4 +154,4 @@ FROM clarifications_by_run c WHERE c.revision=(
     ORDER BY n.revision LIMIT 1
 );
 
-PRAGMA user_version=30;
+PRAGMA user_version=31;

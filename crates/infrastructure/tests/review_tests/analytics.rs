@@ -695,3 +695,44 @@ async fn relaxing_a_temporary_usage_ceiling_cannot_restart_a_frozen_queue() {
         next.input.run
     );
 }
+
+#[tokio::test]
+async fn early_v30_projection_is_replaced_without_losing_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, project, request) = setup(dir.path()).await;
+    let g = scheduler::graph(&p, &project, &request, &["src"]).await;
+    p.journal
+        .enqueue(RequestId::new(), &g, Default::default(), false)
+        .await
+        .unwrap();
+    let granted = p
+        .journal
+        .reserve(&scheduler::provider())
+        .await
+        .unwrap()
+        .unwrap();
+    let before = p.journal.analytics(project.id).await.unwrap();
+    assert_eq!(before.runs[0].starts.len(), 2);
+    p.journal.close().await;
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("clarifications.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "DROP VIEW ai_reservations;
+        CREATE VIEW ai_reservations AS SELECT run_id FROM runs;
+        PRAGMA user_version=30;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let reopened = SqliteJournal::open(dir.path()).await.unwrap();
+    let after = reopened.analytics(project.id).await.unwrap();
+    assert_eq!(after.runs[0].starts, before.runs[0].starts);
+    assert_eq!(
+        reopened.active().await.unwrap()[0].lease.operation,
+        granted.lease.operation
+    );
+}

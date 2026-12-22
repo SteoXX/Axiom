@@ -80,10 +80,20 @@ fn worker_guidance(g: &Generation) -> Result<String, Error> {
         .map_or_else(String::new, |p| p.guidance()))
 }
 
+#[derive(Clone, Copy)]
 enum PromptSizing<'a> {
     Launch(&'a Path),
     Correction(&'a Path),
     Minimum,
+}
+
+impl PromptSizing<'_> {
+    fn sha_width(self) -> usize {
+        match self {
+            Self::Minimum => 40,
+            Self::Launch(_) | Self::Correction(_) => 64,
+        }
+    }
 }
 
 /// Lower bound on T3 stdin before worktrees exist. Branch and operation IDs
@@ -91,27 +101,22 @@ enum PromptSizing<'a> {
 /// contains the fixed-width filename plus a root that is resolved later.
 /// Optional hints can disappear when the final path is longer.
 pub fn minimum_prompt_bytes(g: &Generation, task: &Task) -> Result<u64, Error> {
-    sized_prompt_bytes(g, task, PromptSizing::Minimum, 40)
+    sized_prompt_bytes(g, task, PromptSizing::Minimum)
 }
 
 /// Reserve against the canonical profile root and the largest supported Git
 /// identity before spending a corrective cycle. Dispatch rechecks actual bytes.
 pub fn correction_prompt_bound(g: &Generation, task: &Task, root: &Path) -> Result<u64, Error> {
-    sized_prompt_bytes(g, task, PromptSizing::Correction(root), 64)
+    sized_prompt_bytes(g, task, PromptSizing::Correction(root))
 }
 
-fn sized_prompt_bytes(
-    g: &Generation,
-    task: &Task,
-    sizing: PromptSizing<'_>,
-    width: usize,
-) -> Result<u64, Error> {
+fn sized_prompt_bytes(g: &Generation, task: &Task, sizing: PromptSizing<'_>) -> Result<u64, Error> {
     let request = compose(g, task, &worker_guidance(g)?, sizing)?;
     let id = uuid::Uuid::nil();
     let prompt = Run::render_prompt(
         id,
         &format!("axiom/{id}"),
-        &"0".repeat(width),
+        &"0".repeat(sizing.sha_width()),
         &request.prompt(),
     );
     Ok(prompt.len() as u64)
@@ -346,9 +351,10 @@ fn compose(
     // filename as the detached copy. Planning knows only the filename. A
     // repair must include the canonical profile root before charging a cycle.
     let mut scoped = request.clone();
-    let (root, sha_width) = match sizing {
-        PromptSizing::Launch(root) | PromptSizing::Correction(root) => (root, 64),
-        PromptSizing::Minimum => (Path::new(""), 40),
+    let sha_width = sizing.sha_width();
+    let root = match sizing {
+        PromptSizing::Launch(root) | PromptSizing::Correction(root) => root,
+        PromptSizing::Minimum => Path::new(""),
     };
     let mut has_prerequisites = false;
     for read in task

@@ -34,7 +34,7 @@ enum Axis {
     Executed,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Role(Role),
     Agent(Option<axiom_engine::ids::ProfileId>, Option<u32>),
@@ -74,36 +74,27 @@ impl Selection {
     }
 }
 
-fn group(l: Language, axis: Axis, run: &Run, s: &Start) -> (String, String) {
-    match axis {
-        Axis::Agent => {
+fn group_label(l: Language, key: Key, run: &Run, s: &Start) -> (String, String) {
+    match key {
+        Key::Agent(id, revision) => {
             let name = s.agent.as_deref().unwrap_or(l.unknown_metric());
-            let revision = s
-                .agent_revision
-                .map(|r| format!(" · v{r}"))
-                .unwrap_or_default();
+            let revision = revision.map(|r| format!(" · v{r}")).unwrap_or_default();
             (
                 format!("{name}{revision}"),
-                s.agent_id.map(|id| id.to_string()).unwrap_or_default(),
+                id.map(|id| id.to_string()).unwrap_or_default(),
             )
         }
-        Axis::Model | Axis::Observed | Axis::Executed => (
-            match axis {
-                Axis::Observed => s.measurement.and_then(|m| m.observed),
-                Axis::Executed => s.measurement.and_then(|m| m.executed),
-                _ => s.requested,
-            }
-            .map_or(l.unknown_metric(), |m| l.model(m))
-            .to_owned(),
+        Key::Model(model) => (
+            model.map_or(l.unknown_metric(), |m| l.model(m)).to_owned(),
             String::new(),
         ),
-        Axis::Feature => (
+        Key::Feature(request, _) => (
             l.workflow(run.workflow).to_owned(),
-            run.request
+            request
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| run.run.to_string()),
         ),
-        Axis::Role => (role(l, s.role).to_owned(), String::new()),
+        Key::Role(value) => (role(l, value).to_owned(), String::new()),
     }
 }
 
@@ -111,14 +102,21 @@ fn cells(l: Language, starts: &[&Start]) -> Element {
     let count = starts.iter().filter(|s| s.reserved).count();
     let bound = starts.iter().filter(|s| s.binding.is_some()).count();
     let corrections = starts.iter().filter(|s| s.role == Role::Repair).count();
-    let retries = sum(starts, |s| s.retry.map(u64::from));
+    let known = starts.iter().filter(|s| s.retry == Some(true)).count();
+    let retries = if starts.iter().all(|s| s.retry.is_some()) {
+        known.to_string()
+    } else if known > 0 {
+        format!("{} {known}", l.translated("At least", "Almeno"))
+    } else {
+        l.unknown_metric().to_owned()
+    };
     let coverage = starts
         .iter()
         .filter(|s| s.measurement.and_then(Measurement::tokens).is_some())
         .count();
     rsx! {
         td { "{count} / {bound}" }
-        td { "{corrections} / " {l.amount(retries,"")} }
+        td { "{corrections} / {retries}" }
         td { {l.amount(sum(starts,prompt),"")} }
         td { {l.amount(sum(starts,|s|s.measurement?.response_bytes),"")} }
         td { {l.amount(sum(starts,|s|s.elapsed_secs),"s")} }
@@ -172,10 +170,12 @@ pub(super) fn Breakdown(
     let mut groups = BTreeMap::new();
     for run in &report.runs {
         for s in &run.starts {
-            let simulated = s.measurement.is_some_and(|m| m.simulated);
-            let section = groups.entry(simulated).or_insert_with(BTreeMap::new);
+            let selection = Selection::new(axis(), run, s);
+            let section = groups
+                .entry(selection.simulated)
+                .or_insert_with(BTreeMap::new);
             section
-                .entry(group(l, axis(), run, s))
+                .entry(selection.key)
                 .or_insert_with(Vec::new)
                 .push((run, s));
         }
@@ -210,7 +210,7 @@ pub(super) fn Breakdown(
                                     th {scope:"col","{source}"}
                                     for label in [
                                         l.translated("Reserved / bound","Prenotati / confermati"),
-                                        l.translated("Fixes / retries","Correzioni / nuovi tentativi"),
+                                        l.translated("Correction starts / retries","Avvii di correzione / nuovi tentativi"),
                                         l.translated("Prompt (B)","Prompt (B)"),
                                         l.translated("Reply (B)","Risposta (B)"),
                                         l.translated("Elapsed","Durata"),
@@ -220,9 +220,10 @@ pub(super) fn Breakdown(
                                 }}
                                 tbody {
                                     tr {class:"ai-total",th {scope:"row",{l.translated("Selection","Selezione")}} {cells(l,&all)}}
-                                    for ((name,id),starts) in rows {
+                                    for (key,starts) in rows {
                                         {{
-                                            let selection=Selection::new(axis(),starts[0].0,starts[0].1);
+                                            let selection=Selection{axis:axis(),key:*key,simulated:*simulated};
+                                            let (name,id)=group_label(l,*key,starts[0].0,starts[0].1);
                                             let active=matching()==Some(selection);
                                             let entries=starts.iter().map(|(_,s)|*s).collect::<Vec<_>>();
                                             rsx! {

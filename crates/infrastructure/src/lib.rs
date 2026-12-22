@@ -120,7 +120,7 @@ pub struct SqliteJournal {
     input: Option<analytics::Receipt>,
 }
 
-const SCHEMA_VERSION: i64 = 30;
+const SCHEMA_VERSION: i64 = 31;
 
 impl SqliteJournal {
     /// The profile lock holder and all its journal clones share this identity.
@@ -388,8 +388,8 @@ impl SqliteJournal {
                 .await
                 .map_err(|_| Error::Storage)?;
         }
-        if version < 30 {
-            sqlx::raw_sql(include_str!("../migrations/0030_ai_reservations.sql"))
+        if version < 31 {
+            sqlx::raw_sql(include_str!("../migrations/0031_ai_reservations.sql"))
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;
