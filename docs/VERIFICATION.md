@@ -30,3 +30,11 @@ A saved profile admits 1–32 unique invocations, with timeouts of 1–300 secon
 - Final review requires the approved plan and every applicable approved check, including optional choices promoted into the plan. Required checks cannot be silently waived. Reuse an existing receipt only through the original exact-vector and input checks. Preserve independent review and the entire fixed repair verifier.
 
 Pipeline and Analytics show the profile revision, stage reasons and recorded evidence. Inbox links failed runs for inspection. Differentiate passed, failed, not run, not applicable, missing prerequisite, insufficient coverage, inconclusive and stale evidence. A UI gap is advisory unless a contract requires that check. No percentage is inferred. [ADR 033](adr/033-verification-profiles.md) describes the durable boundary.
+
+## Worker context and corrections
+
+The [worker composer](../crates/engine/src/execution.rs) uses stable, one-based criterion IDs from the approved input. Identical brief text can be represented once. A fixed repair retains its defect IDs and full acceptance records. Add relevant check directories and local dependency hints from the frozen profile only where they fit. These hints grant no permission or exemption. The original task, scopes and complete check set remain authoritative.
+
+For a failed integration include the current candidate, the preceding writer’s changed files, confirmed failures and controls to preserve. Read earlier superseded results in one query to identify regressions under matching pins and commands. An older pass cannot replace a current check. For a review correction carry the reviewed revision, base, owned files, criterion decisions, confirmed findings and prior cycle count. A shortened file list explicitly names the omitted count. Workers can still inspect the authorized checkout. Preserve the [complete independent packet](adr/026-review-context.md) on every candidate.
+
+Use `python3 -B scripts/m12f3/compare_context.py` with the M12F.2 commit available locally and cached Cargo dependencies to compare identical offline fixtures. Compare UTF-8 bytes separately for adapter input and internal requests. No provider token or quota estimates follow from these sizes.
