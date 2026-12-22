@@ -289,6 +289,29 @@ fn uses_matrix_literals_only_for_the_referenced_platform_field() {
         );
     }
 
+    put(root, path, &workflow("platform"));
+    put(
+        root,
+        "Cargo.toml",
+        "[package]\nname='my-app'\n[[bin]]\nname='my-app'\npath='missing.rs'",
+    );
+    assert!(
+        !scan(root, &cancel)
+            .unwrap()
+            .checks
+            .iter()
+            .any(|c| c.kind == Kind::NativeSmoke)
+    );
+    put(root, "Cargo.toml", "[package]\nname='another'");
+    put(root, "src/bin/my-app.rs", "fn main() {}");
+    assert!(
+        scan(root, &cancel)
+            .unwrap()
+            .checks
+            .iter()
+            .any(|c| c.kind == Kind::NativeSmoke)
+    );
+    fs::remove_file(root.join("src/bin/my-app.rs")).unwrap();
     fs::remove_file(root.join("src/main.rs")).unwrap();
     let workflow = workflow("platform").replace(
         "    steps:\n",
@@ -553,4 +576,42 @@ fn recognizes_this_repositories_checks_without_private_paths_or_fixture_executio
             .iter()
             .any(|check| check.id == *dep && check.kind == Kind::Compilation)
     }));
+}
+
+#[test]
+fn distinguishes_excluded_packages_and_nested_python_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "tools/checks/test_api.py", "def test_api(): pass");
+    put(
+        root,
+        "package.json",
+        r#"{"workspaces":["apps/*","!apps/standalone"]}"#,
+    );
+    put(root, "node_modules/placeholder", "");
+    for app in ["standalone", "member"] {
+        put(
+            root,
+            &format!("apps/{app}/package.json"),
+            r#"{"dependencies":{"dep":"1"},"scripts":{"test":"vitest"}}"#,
+        );
+    }
+    let report = scan(root, &false.into()).unwrap();
+    assert!(
+        report
+            .checks
+            .iter()
+            .any(|c| c.cwd == "tools/checks" && c.command == "pytest")
+    );
+    for app in ["standalone", "member"] {
+        let c = report
+            .checks
+            .iter()
+            .find(|c| c.cwd == format!("apps/{app}"))
+            .unwrap();
+        assert_eq!(
+            c.prerequisites.iter().any(|p| p == "package dependencies"),
+            app == "standalone"
+        );
+    }
 }

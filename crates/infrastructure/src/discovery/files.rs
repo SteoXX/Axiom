@@ -187,7 +187,7 @@ pub enum Kind {
 /// Resolve a known repository-relative script one component at a time.
 pub fn file_at(root: &Path, path: &str) -> io::Result<File> {
     let parts = Path::new(path).components();
-    if path.len() > 1024 || parts.clone().count() > super::MAX_DEPTH + 1 {
+    if path.len() > super::MAX_PATH || parts.clone().count() > super::MAX_DEPTH + 1 {
         return Err(io::Error::other("verification input path limit"));
     }
     let root = Directory::open(root)?;

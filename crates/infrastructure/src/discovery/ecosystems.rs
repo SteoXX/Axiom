@@ -74,11 +74,9 @@ pub(super) fn inspect(builder: &mut Builder<'_>) -> Result<(), Error> {
                     std::iter::successors(Some(cwd), |path| (*path != ".").then(|| parent(path)))
                         .find(|path| matches!(filename(path), "tests" | "test"))
                         .map(parent)
-                        .or_else(|| (cwd == ".").then_some(cwd));
-                if let Some(root) = root {
-                    builder.technology(root, "Python");
-                    python.insert(root);
-                }
+                        .unwrap_or(cwd);
+                builder.technology(root, "Python");
+                python.insert(root);
             }
             _ => {}
         }
@@ -480,21 +478,16 @@ fn package_checks(builder: &mut Builder<'_>, packages: &BTreeMap<&str, (&str, Js
         if value.get("workspaces").is_some() || inventory.has(cwd, "pnpm-workspace.yaml") {
             builder.signal(origin, "JavaScript workspace");
         }
-        let deps: Vec<_> = [
-            "dependencies",
-            "devDependencies",
-            "peerDependencies",
-            "optionalDependencies",
-        ]
-        .iter()
-        .flat_map(|key| {
-            value
-                .get(key)
-                .and_then(Json::as_object)
-                .into_iter()
-                .flat_map(|deps| deps.iter())
-        })
-        .collect();
+        let deps: Vec<_> = PACKAGE_DEPENDENCIES
+            .iter()
+            .flat_map(|key| {
+                value
+                    .get(key)
+                    .and_then(Json::as_object)
+                    .into_iter()
+                    .flat_map(|deps| deps.iter())
+            })
+            .collect();
         let mut local = BTreeSet::new();
         for (name, version) in &deps {
             match name.as_str() {
@@ -566,20 +559,59 @@ fn package_checks(builder: &mut Builder<'_>, packages: &BTreeMap<&str, (&str, Js
     }
 }
 
+const PACKAGE_DEPENDENCIES: [&str; 4] = [
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+];
+
+fn workspace_member(manifest: &Json, root: &str, cwd: &str) -> bool {
+    let Some(workspace) = manifest.get("workspaces") else {
+        return false;
+    };
+    let Some(patterns) = workspace.get("packages").unwrap_or(workspace).as_array() else {
+        return false;
+    };
+    let relative = if root == "." {
+        cwd
+    } else {
+        let Some(path) = cwd.strip_prefix(root).and_then(|p| p.strip_prefix('/')) else {
+            return false;
+        };
+        path
+    };
+    let mut matched = false;
+    for pattern in patterns {
+        let Some(text) = pattern.as_str() else {
+            return false;
+        };
+        let Ok(glob) = glob::Pattern::new(text.trim_start_matches('!')) else {
+            return false;
+        };
+        if glob.matches_with(
+            relative,
+            glob::MatchOptions {
+                require_literal_separator: true,
+                ..Default::default()
+            },
+        ) {
+            if text.starts_with('!') {
+                return false;
+            }
+            matched = true;
+        }
+    }
+    matched
+}
+
 pub(super) fn needs_package_dependencies(
     inventory: &Inventory,
     cwd: &str,
     manager: &str,
     manifest: &Json,
 ) -> bool {
-    let declared = [
-        "dependencies",
-        "devDependencies",
-        "peerDependencies",
-        "optionalDependencies",
-    ]
-    .iter()
-    .any(|key| {
+    let declared = PACKAGE_DEPENDENCIES.iter().any(|key| {
         manifest
             .get(key)
             .and_then(Json::as_object)
@@ -589,12 +621,12 @@ pub(super) fn needs_package_dependencies(
         && !std::iter::successors(Some(cwd), |path| (*path != ".").then(|| parent(path))).any(
             |path| {
                 let workspace = path == cwd
-                    || manager == "pnpm" && inventory.has(path, "pnpm-workspace.yaml")
-                    || inventory
-                        .configs
-                        .get(&path_join(path, "package.json"))
-                        .and_then(|text| serde_json::from_str::<Json>(text).ok())
-                        .is_some_and(|manifest| manifest.get("workspaces").is_some());
+                    || manager != "pnpm"
+                        && inventory
+                            .configs
+                            .get(&path_join(path, "package.json"))
+                            .and_then(|text| serde_json::from_str::<Json>(text).ok())
+                            .is_some_and(|manifest| workspace_member(&manifest, path, cwd));
                 workspace
                     && (inventory.has(path, "node_modules")
                         || manager == "yarn" && inventory.has(path, ".pnp.cjs"))

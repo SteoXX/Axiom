@@ -442,14 +442,19 @@ fn native_smoke(
                 _ => return false,
             }
         }
-        has_default_binary(builder.inventory, cwd, binary, workspace)
+        has_cargo_binary_source(builder.inventory, cwd, binary, workspace)
     })?;
     args[script + 1] = format!("${{CARGO_TARGET_DIR}}/debug/{executable}");
     args[script + 2] = platform;
     Some(build.id.clone())
 }
 
-fn has_default_binary(inventory: &Inventory, cwd: &str, binary: &str, workspace: bool) -> bool {
+fn has_cargo_binary_source(
+    inventory: &Inventory,
+    cwd: &str,
+    binary: &str,
+    workspace: bool,
+) -> bool {
     let workspace_manifest = workspace
         .then(|| inventory.configs.get(&path_join(cwd, "Cargo.toml")))
         .flatten()
@@ -499,26 +504,30 @@ fn has_default_binary(inventory: &Inventory, cwd: &str, binary: &str, workspace:
         let Ok(manifest) = text.parse::<toml::Value>() else {
             return false;
         };
+        let Some(package) = manifest.get("package") else {
+            return false;
+        };
         let explicit = manifest
             .get("bin")
             .and_then(toml::Value::as_array)
-            .is_some_and(|bins| {
-                bins.iter().any(|target| {
-                    target.get("name").and_then(toml::Value::as_str) == Some(binary)
-                        && target
-                            .get("path")
-                            .and_then(toml::Value::as_str)
-                            .is_some_and(|path| {
-                                resolve(member, path)
-                                    .is_some_and(|path| inventory.files.contains(&path))
-                            })
-                })
+            .and_then(|bins| {
+                bins.iter()
+                    .find(|target| target.get("name").and_then(toml::Value::as_str) == Some(binary))
             });
-        explicit
-            || manifest.get("package").is_some_and(|package| {
-                package.get("name").and_then(toml::Value::as_str) == Some(binary)
-                    && package.get("autobins").and_then(toml::Value::as_bool) != Some(false)
-                    && inventory.has(member, "src/main.rs")
-            })
+        if let Some(path) = explicit.and_then(|target| target.get("path")) {
+            return path
+                .as_str()
+                .and_then(|path| resolve(member, path))
+                .is_some_and(|path| inventory.files.contains(&path));
+        }
+        if explicit.is_none()
+            && package.get("autobins").and_then(toml::Value::as_bool) == Some(false)
+        {
+            return false;
+        }
+        (package.get("name").and_then(toml::Value::as_str) == Some(binary)
+            && inventory.has(member, "src/main.rs"))
+            || inventory.has(member, &format!("src/bin/{binary}.rs"))
+            || inventory.has(member, &format!("src/bin/{binary}/main.rs"))
     })
 }
