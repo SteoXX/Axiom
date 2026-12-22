@@ -2,6 +2,7 @@
 //! policy. Nothing in this module issues a worker or verification command.
 mod increment;
 mod reported;
+mod verification;
 use super::*;
 use crate::{
     catalog,
@@ -86,6 +87,8 @@ pub struct Plan {
     // Older runs have no structured selection. Preserve their original prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair_criteria: Option<Vec<RepairCriterion>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    controls: BTreeSet<TaskId>,
     pub rationale: String,
     pub tasks: Vec<Task>,
     pub impacts: BTreeSet<Impact>,
@@ -290,6 +293,7 @@ impl Generation {
             );
         }
         let mut plan = Plan {
+            controls: BTreeSet::new(),
             repair: None,
             assertions: BTreeMap::new(),
             repair_criteria: None,
@@ -301,6 +305,13 @@ impl Generation {
             disposition: Disposition::Awaiting,
             endorsements: BTreeMap::new(),
         };
+        // Fixed repairs and approved product increments have their own
+        // immutable graphs. Only augment a validated planning response.
+        if self.binding.is_some()
+            && let Err(error) = plan.include_profiles(workspace, &self.input)
+        {
+            return State::Invalid(error);
+        }
         plan.assess_repositories();
         let outcome = Policy {
             settings: &workspace.settings,
@@ -350,6 +361,9 @@ impl Generation {
         }
         match edit {
             Edit::Replace(task) => {
+                if plan.supplemental(&task.id) {
+                    return Err(Error::Stale);
+                }
                 let current = plan
                     .tasks
                     .iter_mut()

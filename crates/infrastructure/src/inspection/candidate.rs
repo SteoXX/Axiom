@@ -59,7 +59,10 @@ async fn collect(
         .await
         .map_err(storage)?
         .ok_or(Error::Stale)?;
-    if approved.sequence != schedule.plan_sequence || approved.input != generation.input {
+    if !approved.complete_profile()
+        || approved.sequence != schedule.plan_sequence
+        || approved.input != generation.input
+    {
         return Err(Error::Stale);
     }
     let plan = approved.plan().ok_or(Error::Stale)?.clone();

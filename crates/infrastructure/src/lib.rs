@@ -7,6 +7,7 @@ mod candidate;
 pub mod catalog;
 pub mod check_profiles;
 mod coordination;
+pub mod coverage;
 mod defects;
 mod delivery;
 pub mod discovery;

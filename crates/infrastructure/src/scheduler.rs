@@ -468,6 +468,13 @@ impl SqliteJournal {
         stage_confirmed: bool,
     ) -> Result<Schedule, Error> {
         let schedule = Schedule::new(expected, requirements, stage_confirmed)?;
+        if expected.workspace.as_ref().is_some_and(|w| {
+            w.registrations
+                .iter()
+                .any(|r| r.registration.profile.is_some())
+        }) {
+            return Err(Error::Unapproved);
+        }
         self.enqueue_schedule(request, expected, schedule, None)
             .await
     }
@@ -485,7 +492,8 @@ impl SqliteJournal {
         let schedule = Schedule::new(expected, requirements, stage_confirmed)?;
         let workspace = expected.workspace.as_ref().ok_or(Error::Unapproved)?;
         let tasks = &expected.plan().ok_or(Error::Unapproved)?.tasks;
-        if !axiom_engine::execution::supported(expected)
+        if !expected.complete_profile()
+            || !axiom_engine::execution::supported(expected)
             || tasks.iter().any(|t| t.target != Target::Local)
         {
             return Err(Error::Invalid);

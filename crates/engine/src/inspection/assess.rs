@@ -117,7 +117,8 @@ impl Candidate {
         for d in &report.criteria {
             if !seen.insert(d.criterion)
                 || !self.checks.iter().any(|c| {
-                    c.check.criterion.get() == d.criterion
+                    !self.plan.supplemental(&c.owner)
+                        && c.check.criterion.get() == d.criterion
                         && c.check.command == d.evidence
                         && self
                             .plan

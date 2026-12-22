@@ -117,3 +117,6 @@ impl Definition {
         self.platforms.is_empty() || self.platforms.iter().any(|p| p == os || p == &platform)
     }
 }
+
+mod selection;
+pub use selection::{Coverage, Reason, Selection, Stage};

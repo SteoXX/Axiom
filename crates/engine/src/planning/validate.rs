@@ -107,7 +107,7 @@ impl Input {
         Ok(())
     }
 
-    fn repository(&self, id: RepositoryId) -> Result<&Repository, Invalid> {
+    pub(super) fn repository(&self, id: RepositoryId) -> Result<&Repository, Invalid> {
         self.repositories
             .iter()
             .find(|r| r.id == id)
