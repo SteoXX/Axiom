@@ -50,6 +50,7 @@ pub(super) struct Editor {
     consent: Consent,
     scan: Scan,
     scan_revision: u64,
+    review_revision: u64,
     undiscovered: BTreeSet<CheckId>,
 }
 
@@ -67,6 +68,7 @@ impl Editor {
     }
 
     pub(super) fn invalidate_scan(&mut self) {
+        self.review_revision += 1;
         self.scan = Scan::Idle;
     }
 
@@ -140,6 +142,7 @@ impl Editor {
         }
         self.undiscovered = undiscovered;
         self.scan_revision += 1;
+        self.review_revision += 1;
         self.profile = Some(profile);
         self.source = path;
         self.consent = Consent::Needed;
@@ -149,7 +152,23 @@ impl Editor {
     fn edit(&mut self, change: impl FnOnce(&mut Profile)) {
         if let Some(profile) = &mut self.profile {
             change(profile);
+            self.review_revision += 1;
             self.consent = Consent::Needed;
+        }
+    }
+
+    fn consent(&mut self, expected: u64, path: &str, checked: bool) {
+        if self.review_revision == expected
+            && !self.wrong_source(path)
+            && !self.scanning()
+            && self.consent != Consent::Retained
+            && self.profile.as_ref().is_some_and(Profile::valid)
+        {
+            self.consent = if checked {
+                Consent::Granted
+            } else {
+                Consent::Needed
+            };
         }
     }
 }
@@ -294,6 +313,7 @@ pub(super) fn VerificationEditor(
     let draft = &view.draft;
     let editor = &draft.verification;
     let messages = language.verification_profile();
+    let review_revision = editor.review_revision;
     let wrong_source = editor.wrong_source(&draft.location);
     let editing_disabled = disabled || wrong_source || editor.scanning();
     let can_scan = !disabled && !editor.scanning() && Path::new(&draft.location).is_absolute();
@@ -352,10 +372,12 @@ pub(super) fn VerificationEditor(
                         input { id: "verification-consent", r#type: "checkbox",
                             disabled: editing_disabled || !profile.valid(),
                             checked: editor.consent == Consent::Granted,
-                            onchange: move |event| state.write().draft.verification.consent = if event.checked() {
-                                Consent::Granted
-                            } else {
-                                Consent::Needed
+                            onchange: move |event| {
+                                let mut view = state.write();
+                                if !view.busy && !view.needs_refresh() && view.generation == generation {
+                                    let draft = &mut view.draft;
+                                    draft.verification.consent(review_revision, &draft.location, event.checked());
+                                }
                             }
                         }
                         {messages.approve}
@@ -609,7 +631,8 @@ mod tests {
         let mut editor = Editor::default();
         editor.replace(ROOT.into(), proposed(), "");
         assert_eq!(editor.save(ROOT), Err(Error::Checks));
-        editor.consent = Consent::Granted;
+        let displayed = editor.review_revision;
+        editor.consent(displayed, ROOT, true);
         assert_eq!(
             editor.save(ROOT).unwrap().unwrap().commands(),
             ["cargo build", "cargo test"]
@@ -618,7 +641,9 @@ mod tests {
 
         editor.edit(|profile| profile.checks[0].command = "cargo build --locked".into());
         assert_eq!(editor.save(ROOT), Err(Error::Checks));
-        editor.consent = Consent::Granted;
+        editor.consent(displayed, ROOT, true);
+        assert_eq!(editor.save(ROOT), Err(Error::Checks));
+        editor.consent(editor.review_revision, ROOT, true);
         assert!(editor.save(ROOT).is_ok());
         editor.replace(ROOT.into(), proposed(), "");
         assert_eq!(editor.save(ROOT), Err(Error::Checks));
