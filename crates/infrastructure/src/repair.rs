@@ -4,7 +4,7 @@ use crate::{history, planning, scheduler};
 use axiom_engine::{
     feature::Error,
     ids::{RequestId, RunId},
-    inspection::Finding,
+    inspection::{Candidate, Finding, Report},
     planning::{Generation, TaskId},
     scheduler::{Error as ScheduleError, Extension, Schedule},
 };
@@ -51,15 +51,21 @@ pub(super) async fn project(
 
 pub(super) async fn append(
     db: &mut Transaction<'_, Sqlite>,
-    run: RunId,
-    expected_sequence: i64,
     request: RequestId,
     findings: &[Finding],
+    candidate: &Candidate,
+    report: &Report,
+    prior_cycles: u16,
     root: &std::path::Path,
 ) -> Result<(), Error> {
-    extend(db, run, expected_sequence, request, Some(root), |s, g| {
-        Extension::repair(s, g, findings)
-    })
+    extend(
+        db,
+        candidate.run,
+        candidate.sequence,
+        request,
+        Some(root),
+        |s, g| Extension::repair(s, g, findings, candidate, report, prior_cycles),
+    )
     .await
 }
 

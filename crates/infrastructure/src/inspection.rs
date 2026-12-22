@@ -603,10 +603,11 @@ impl SqliteJournal {
             RepairOutcome::Granted { cycle } => {
                 repair::append(
                     &mut tx,
-                    run,
-                    review.candidate().sequence,
                     request,
                     &fixes,
+                    review.candidate(),
+                    review.report.as_ref().ok_or(Error::Stale)?,
+                    cycle.saturating_sub(1),
                     &root,
                 )
                 .await?;

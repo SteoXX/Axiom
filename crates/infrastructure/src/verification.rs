@@ -366,7 +366,15 @@ impl SqliteJournal {
             {
                 view.failure = Some(Failure::Uncertain);
             }
-            let diagnosis = Diagnosis::read(&mut tx, &g, &s, record, Some(&budget)).await?;
+            let diagnosis = Diagnosis::read(
+                &mut tx,
+                &g,
+                &s,
+                record,
+                &budget,
+                work.as_ref().and_then(|w| w.candidate.as_ref()),
+            )
+            .await?;
             view.attempts = diagnosis
                 .checks
                 .iter()
@@ -498,7 +506,8 @@ impl SqliteJournal {
         {
             return Err(Error::Stale);
         }
-        let evidence = Diagnosis::read(&mut tx, &g, &s, &record, None).await?;
+        let budget = quality::budget(&mut tx, run).await.map_err(storage)?;
+        let evidence = Diagnosis::read(&mut tx, &g, &s, &record, &budget, Some(&tip)).await?;
         if !evidence.failure.is_some_and(Failure::repairable) || evidence.problems.is_empty() {
             return Err(Error::InvalidCandidate);
         }

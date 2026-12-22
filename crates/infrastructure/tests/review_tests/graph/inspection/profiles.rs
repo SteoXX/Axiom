@@ -375,7 +375,15 @@ async fn criterion_prerequisites_run_in_the_consuming_copy_for_writers_and_verif
         assert_eq!(verifier.checks.len(), if writer_owns_check { 3 } else { 2 });
         if writer_owns_check {
             let prompt = axiom_engine::execution::request(&approved, &plan.tasks[0]).unwrap();
-            assert_eq!(prompt.criteria, approved.input.criteria.join("\n"));
+            let expected = approved
+                .input
+                .criteria
+                .iter()
+                .enumerate()
+                .map(|(index, text)| format!("Criterion {}: {text}", index + 1))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(prompt.criteria, expected);
         }
         assert!(plan.independent_control(&verifier.id, &verifier.checks[0]));
         assert!(!plan.independent_control(&verifier.id, &verifier.checks[1]));

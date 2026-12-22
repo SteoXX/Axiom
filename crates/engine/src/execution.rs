@@ -8,7 +8,7 @@ use crate::{
     planning::{Generation, Scope, Task},
     scheduler::{Launch, Observation},
 };
-use std::path::Path;
+use std::{collections::BTreeSet, fmt::Write, path::Path};
 
 /// A scheduled adapter binds every start to the pool that supplied the
 /// grant. An ordinary local feature adapter has no such launch authority.
@@ -115,6 +115,23 @@ fn render_repair_criteria(
         rows[0].base
     )
     .unwrap();
+    let first = &rows[0].report;
+    let shared_environment = rows.len() > 1
+        && rows
+            .iter()
+            .all(|row| row.report.environment == first.environment);
+    let shared_impact = rows.len() > 1 && rows.iter().all(|row| row.report.impact == first.impact);
+    if shared_environment {
+        write!(
+            brief,
+            "\nEnvironment for all defects: {:?}",
+            first.environment
+        )
+        .unwrap();
+    }
+    if shared_impact {
+        write!(brief, "\nImpact for all defects: {:?}", first.impact).unwrap();
+    }
     let mut acceptance = String::new();
     for row in rows {
         let report = &row.report;
@@ -122,17 +139,21 @@ fn render_repair_criteria(
             plan.assertions[&row.check.command].repair_expectation();
         write!(
             brief,
-            "\nDefect {} · Observation {} · {:?}\nTitle: {:?}\nBehavior: {:?}\nSteps: {:?}\nEnvironment: {:?}\nImpact: {:?}",
+            "\nDefect {} · Observation {} · {:?}\nTitle: {:?}\nBehavior: {:?}\nSteps: {:?}",
             row.defect,
             row.observation,
             report.severity,
             report.title,
             report.description,
             report.steps,
-            report.environment,
-            report.impact,
         )
         .unwrap();
+        if !shared_environment {
+            write!(brief, "\nEnvironment: {:?}", report.environment).unwrap();
+        }
+        if !shared_impact {
+            write!(brief, "\nImpact: {:?}", report.impact).unwrap();
+        }
         if report.evidence.trim().is_empty() {
             // Fixed plans require two matching reproduction receipts. The
             // assertion kind records which exit status confirmed the defect.
@@ -171,24 +192,46 @@ fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<R
         .iter()
         .find(|r| r.id == scope.repository)
         .ok_or(Error::InvalidInput)?;
-    let mut brief = format!(
-        "{guidance}Request context: {}\nTask {}: {}\n{}\nExpected output: {}\nConventions: {}\nRead only within: {}\nWrite only within: {}\nLeave all changes in the checkout. Axiom runs the checks independently.",
-        if g.plan().is_some_and(|p| p.tasks.len() == 1) {
-            g.input.brief.as_str()
-        } else {
-            "Implement only the selected task. Do not edit dependencies or other modules."
-        },
-        task.id,
-        task.title,
-        task.objective,
+    let plan = g.plan();
+    let fixed_repair = plan.is_some_and(|p| p.repair_criteria.is_some());
+    let legacy_repair = plan.is_some_and(|p| p.repair.is_some() && p.repair_criteria.is_none());
+    let single_task = plan.is_some_and(|p| p.tasks.len() == 1);
+    let mut brief = guidance.to_owned();
+    if legacy_repair {
+        // Keep the earlier request format and its original sizing behavior.
+        writeln!(
+            brief,
+            "Request context: {}",
+            if single_task {
+                g.input.brief.as_str()
+            } else {
+                "Implement only the selected task. Do not edit dependencies or other modules."
+            },
+        )
+        .unwrap();
+    } else if single_task
+        && !fixed_repair
+        && ![&task.title, &task.objective].contains(&&g.input.brief)
+        && !task.outputs.contains(&g.input.brief)
+        && !task.checks.iter().any(|c| {
+            g.input.criteria.get(usize::from(c.criterion.get() - 1)) == Some(&g.input.brief)
+        })
+    {
+        writeln!(brief, "Request context: {}", g.input.brief).unwrap();
+    }
+    write!(brief, "Task {}: {}", task.id, task.title).unwrap();
+    if legacy_repair || task.objective != task.title {
+        write!(brief, "\n{}", task.objective).unwrap();
+    }
+    write!(
+        brief,
+        "\nExpected output: {}\nConventions: {}\nRead only within: {}\nWrite only within: {}\nLeave all changes in the checkout. Axiom runs the checks independently.",
         task.outputs.join(", "),
         repo.conventions,
         scope.read.join(", "),
         scope.write.join(", "),
-    );
-    let legacy_repair = g
-        .plan()
-        .is_some_and(|plan| plan.repair.is_some() && plan.repair_criteria.is_none());
+    )
+    .unwrap();
     let criteria = match g
         .plan()
         .map(|plan| render_repair_criteria(plan, g, repo, &mut brief))
@@ -222,14 +265,18 @@ fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<R
         None => task
             .checks
             .iter()
-            .map(|check| {
-                g.input
+            .map(|check| check.criterion)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|id| {
+                let text = g
+                    .input
                     .criteria
-                    .get(usize::from(check.criterion.get() - 1))
-                    .map(String::as_str)
-                    .ok_or(Error::InvalidInput)
+                    .get(usize::from(id.get() - 1))
+                    .ok_or(Error::InvalidInput)?;
+                Ok(format!("Criterion {id}: {text}"))
             })
-            .collect::<Result<Vec<_>, _>>()?
+            .collect::<Result<Vec<_>, Error>>()?
             .join("\n"),
     };
     let mut request = Request {
@@ -277,7 +324,106 @@ fn compose(g: &Generation, task: &Task, guidance: &str, root: &Path) -> Result<R
             request.brief.push_str(DISPOSITIONS);
         }
     }
+    if !legacy_repair {
+        let terms = planning_hints(g, task, scope);
+        let mut candidate = scoped;
+        for term in terms {
+            let previous = candidate.brief.len();
+            candidate.brief.push_str(&term);
+            if candidate.fits() {
+                request.brief.push_str(&term);
+            } else {
+                candidate.brief.truncate(previous);
+            }
+        }
+    }
     Ok(request)
+}
+
+/// Suggestions come from the frozen profile and do not narrow the approved
+/// scopes. A broad write root cannot justify repeating the component inventory.
+fn planning_hints(g: &Generation, task: &Task, scope: &Scope) -> Vec<String> {
+    let Some(profile) = g.workspace.as_ref().and_then(|w| {
+        w.registrations
+            .iter()
+            .find(|r| r.id == scope.repository)?
+            .registration
+            .profile
+            .as_ref()
+    }) else {
+        return Vec::new();
+    };
+    let mut hints = Vec::new();
+    if let Some(check) = task.checks.first().and_then(|c| profile.lookup(&c.command))
+        && check.cwd != "."
+    {
+        // No command or check authority is granted here.
+        hints.push(format!(
+            "\nThe engine runs the writer check in {:?}.",
+            check.cwd
+        ));
+    }
+    for (component, dependencies) in profile
+        .components
+        .iter()
+        .filter(|(component, _)| {
+            component.as_str() != "."
+                && scope.write.iter().any(|path| {
+                    path != "."
+                        && (crate::planning::contains(component, path)
+                            || crate::planning::contains(path, component))
+                })
+        })
+        .take(3)
+    {
+        let mut line = format!("\nProfile component: {component:?}");
+        if !dependencies.is_empty() {
+            write!(
+                line,
+                " · local dependencies {:?}",
+                &dependencies[..dependencies.len().min(3)]
+            )
+            .unwrap();
+        }
+        if line.len() <= 240 {
+            hints.push(line);
+        }
+    }
+    hints
+}
+
+/// Show a bounded list of saved Git paths. The reviewer's complete diff
+/// and the worker's approved scope are independent of this orientation.
+pub fn append_changed_files<'a>(
+    text: &mut String,
+    label: &str,
+    files: impl IntoIterator<Item = &'a String>,
+) {
+    let files: BTreeSet<_> = files.into_iter().collect();
+    if files.is_empty() {
+        return;
+    }
+    let mut rendered = Vec::new();
+    let mut bytes = 0;
+    for file in files.iter().take(12) {
+        let path = format!("{file:?}");
+        if bytes + path.len() > 320 {
+            break;
+        }
+        bytes += path.len() + 2;
+        rendered.push(path);
+    }
+    write!(
+        text,
+        "\n{label}: {}{}",
+        rendered.join(", "),
+        if rendered.len() == files.len() {
+            String::new()
+        } else {
+            format!(" ({} more in Git)", files.len() - rendered.len())
+        },
+    )
+    .unwrap();
 }
 
 fn prerequisite(request: &mut Request, read: &Scope, revision: &str, path: &str) {
