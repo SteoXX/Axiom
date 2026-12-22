@@ -589,6 +589,8 @@ fn distinguishes_excluded_packages_and_nested_python_tests() {
         r#"{"workspaces":["apps/*","!apps/standalone"]}"#,
     );
     put(root, "node_modules/placeholder", "");
+    put(root, "src/app.csproj", "<Project/>");
+    put(root, "src/bin/Debug/generated.js", "throw Error();");
     for app in ["standalone", "member"] {
         put(
             root,
@@ -597,6 +599,12 @@ fn distinguishes_excluded_packages_and_nested_python_tests() {
         );
     }
     let report = scan(root, &false.into()).unwrap();
+    assert!(
+        report
+            .checks
+            .iter()
+            .all(|c| !c.command.contains("generated.js"))
+    );
     assert!(
         report
             .checks

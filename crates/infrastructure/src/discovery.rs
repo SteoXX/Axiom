@@ -289,7 +289,9 @@ impl Inventory {
                     if label == "node_modules" {
                         self.directories.insert(path);
                     } else if !skip_directory(label)
-                        || (label == "bin" && filename(relative) == "src")
+                        || (label == "bin"
+                            && filename(relative) == "src"
+                            && self.has(parent(relative), "Cargo.toml"))
                     {
                         if depth == MAX_DEPTH {
                             self.incomplete = true;
