@@ -4,7 +4,13 @@
 -- It owns no data. Recreate only this projection in the upgrade transaction.
 DROP VIEW IF EXISTS ai_reservations;
 CREATE VIEW ai_reservations AS
-WITH writers AS (
+WITH planning_owners AS (
+    -- Before v7 a planning UUID could also name a local clarification or
+    -- standalone implementation. Only its workflow owns this projection.
+    SELECT j.run_id AS storage_key, substr(j.run_id,-36) AS plan_run
+    FROM requests q JOIN runs j USING(request_id)
+    WHERE json_extract(q.intent,'$.workflow')='Planning'
+), writers AS (
     SELECT s.run_id, s.operation, s.sequence, s.recorded_at,
            json_type(p.state,'$.workspace.plan.repair')='text' AS fixed_repair,
            json_extract(t.value,'$.id') AS task,
@@ -38,7 +44,7 @@ WITH writers AS (
     JOIN clarifications c ON CASE WHEN json_valid(c.state) THEN json_extract(c.state,'$.id') END=substr(j.run_id,-36)
     WHERE json_extract(q.intent,'$.workflow')='Clarification'
 )
-SELECT p.run_id, 'Planning' AS role, NULL AS task, NULL AS operation,
+SELECT owner.storage_key AS run_id, 'Planning' AS role, NULL AS task, NULL AS operation,
        p.recorded_at, p.sequence AS ordinal,
        json_extract(p.state,'$.revision') AS plan_revision,
        json_extract(p.state,'$.model') AS model,
@@ -56,10 +62,11 @@ SELECT p.run_id, 'Planning' AS role, NULL AS task, NULL AS operation,
           AND coalesce(json_extract(n.state,'$.state') NOT IN ('Launching','Running','NativePending'),0)
         ) AS ended_at, json_extract(p.state,'$.prepared_prompt_bytes') AS prepared_bytes,
        p.recorded_at AS launched_at, NULL AS prepared_measurement
-FROM planning p WHERE json_extract(p.state,'$.state')='Launching'
+FROM planning p JOIN planning_owners owner ON owner.plan_run=p.run_id
+WHERE json_extract(p.state,'$.state')='Launching'
 
 UNION ALL
-SELECT w.run_id, CASE WHEN w.fix OR w.fixed_repair THEN 'Repair' ELSE 'Worker' END, w.task, w.operation,
+SELECT owner.storage_key, CASE WHEN w.fix OR w.fixed_repair THEN 'Repair' ELSE 'Worker' END, w.task, w.operation,
        w.recorded_at, w.sequence, NULL, json_extract(n.state,'$.profile'),
        json_object('Worker',json_object('operation',w.operation,'task',w.task,
                    'fix',json(CASE w.fix WHEN 1 THEN 'true' ELSE 'false' END))),
@@ -69,14 +76,14 @@ SELECT w.run_id, CASE WHEN w.fix OR w.fixed_repair THEN 'Repair' ELSE 'Worker' E
        json_extract(n.state,'$.prompt_bytes'),
        (SELECT min(launch.recorded_at) FROM worker_steps launch WHERE launch.operation=w.operation
         AND json_extract(launch.state,'$.phase')='Launching'), NULL
-FROM writers w
+FROM writers w JOIN planning_owners owner ON owner.plan_run=w.run_id
 LEFT JOIN worker_steps n ON n.operation=w.operation AND n.revision=(
     SELECT max(revision) FROM worker_steps WHERE operation=w.operation
 )
 WHERE w.fix OR w.original_writer
 
 UNION ALL
-SELECT r.run_id, 'Review', NULL, r.operation, r.recorded_at, r.revision, NULL,
+SELECT owner.storage_key, 'Review', NULL, r.operation, r.recorded_at, r.revision, NULL,
        json_extract(r.state,'$.requested_route'),
        json_object('Review',r.operation),
        (SELECT json_extract(n.state,'$.binding') FROM review_events n
@@ -95,7 +102,8 @@ SELECT r.run_id, 'Review', NULL, r.operation, r.recorded_at, r.revision, NULL,
           AND json_type(n.state,'$.binding')='object'
           AND json_extract(n.state,'$.stage') IN ('Reviewed','Failed','Stale','Exhausted')),
        json_extract(r.state,'$.job.context.input_bytes'), r.recorded_at, NULL
-FROM review_events r WHERE json_extract(r.state,'$.stage')='Launching'
+FROM review_events r JOIN planning_owners owner ON owner.plan_run=r.run_id
+WHERE json_extract(r.state,'$.stage')='Launching'
 
 UNION ALL
 SELECT f.run_id, 'Worker', NULL, NULL, f.recorded_at, f.revision, NULL, f.model,

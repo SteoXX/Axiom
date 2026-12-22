@@ -39,7 +39,7 @@ enum Key {
     Role(Role),
     Agent(Option<axiom_engine::ids::ProfileId>, Option<u32>),
     Feature(axiom_engine::ids::RequestId),
-    Imported(RunId),
+    Run(RunId),
     Model(Option<axiom_engine::planning::Model>),
 }
 
@@ -58,7 +58,7 @@ impl Selection {
             Axis::Feature => run
                 .request
                 .filter(|_| !run.request_alias)
-                .map_or(Key::Imported(run.run), Key::Feature),
+                .map_or(Key::Run(run.run), Key::Feature),
             Axis::Role => Key::Role(s.role),
             Axis::Model => Key::Model(s.requested),
             Axis::Observed => Key::Model(s.measurement.and_then(|m| m.observed)),
@@ -93,8 +93,28 @@ fn group_label(l: Language, key: Key, run: &Run, s: &Start) -> (String, String) 
             String::new(),
         ),
         Key::Feature(request) => (l.workflow(run.workflow).to_owned(), request.to_string()),
-        Key::Imported(id) => (l.workflow(run.workflow).to_owned(), id.to_string()),
+        Key::Run(id) => (
+            format!(
+                "{} · {}",
+                l.workflow(run.workflow),
+                l.translated("Run", "Esecuzione")
+            ),
+            id.to_string(),
+        ),
         Key::Role(value) => (role(l, value).to_owned(), String::new()),
+    }
+}
+
+fn retry_count(l: Language, values: impl Iterator<Item = Option<bool>>) -> String {
+    let (known, missing) = values.fold((0_usize, false), |(known, missing), v| {
+        (known + usize::from(v == Some(true)), missing || v.is_none())
+    });
+    if !missing {
+        known.to_string()
+    } else if known > 0 {
+        format!("{} {known}", l.translated("At least", "Almeno"))
+    } else {
+        l.unknown_metric().to_owned()
     }
 }
 
@@ -102,14 +122,7 @@ fn cells(l: Language, starts: &[&Start]) -> Element {
     let count = starts.iter().filter(|s| s.reserved).count();
     let bound = starts.iter().filter(|s| s.binding.is_some()).count();
     let corrections = starts.iter().filter(|s| s.role == Role::Repair).count();
-    let known = starts.iter().filter(|s| s.retry == Some(true)).count();
-    let retries = if starts.iter().all(|s| s.retry.is_some()) {
-        known.to_string()
-    } else if known > 0 {
-        format!("{} {known}", l.translated("At least", "Almeno"))
-    } else {
-        l.unknown_metric().to_owned()
-    };
+    let retries = retry_count(l, starts.iter().map(|s| s.retry));
     let coverage = starts
         .iter()
         .filter(|s| s.measurement.and_then(Measurement::tokens).is_some())
@@ -317,6 +330,28 @@ pub(super) fn detail(l: Language, run: &Run, selection: Option<Selection>) -> El
             }
             if run.starts.is_empty() { small {{l.translated("No recorded AI starts.","Nessun avvio IA registrato.")}} }
             for start in run.starts.iter().filter(|s|selection.is_none_or(|filter|Selection::new(filter.axis,run,s)==filter)) { {receipt(l,start)} }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn incomplete_retry_evidence_preserves_a_known_lower_bound() {
+        for (l, expected) in [
+            (Language::English, "At least 1"),
+            (Language::Italian, "Almeno 1"),
+        ] {
+            assert_eq!(
+                retry_count(l, [Some(false), None, Some(true)].into_iter()),
+                expected
+            );
+            assert_eq!(
+                retry_count(l, [Some(false), None].into_iter()),
+                l.unknown_metric()
+            );
+            assert_eq!(retry_count(l, [Some(false)].into_iter()), "0");
         }
     }
 }

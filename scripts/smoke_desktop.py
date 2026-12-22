@@ -65,6 +65,10 @@ def seed_inbox(directory):
                     "run": f"43000000-0000-4000-8000-{number:012d}",
                     "brief": f"Project {index} " + ("running" if active else "proposal"),
                 })
+                # Exercise a pre-v7 reuse of one public request UUID for
+                # two distinct intents within the same project.
+                if index == 3:
+                    request["request"] = "42000000-0000-4000-8000-000000000030"
                 repo = request["repositories"][0]
                 repo["project"] = project_id
                 repo["id"] = f"44000000-0000-4000-8000-{index:012d}"

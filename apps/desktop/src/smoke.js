@@ -892,6 +892,10 @@ for (const language of [initialLanguage, nextLanguage]) {
         if (groups.length !== (["observed", "feature"].includes(axis) ? 2 : 1)) throw new Error("Wrong usage group count");
         if (axis === "model" && !groups[0].textContent.includes("sol")) throw new Error("Lost requested model");
         if (axis === "feature") {
+            if (!groups[1].textContent.includes(language === "it" ? "Esecuzione" : "Run") ||
+                groups[1].querySelector("code").textContent === groups[0].querySelector("code").textContent) {
+                throw new Error("Ambiguous imported request");
+            }
             groups[0].focus();
             if (document.activeElement !== groups[0]) throw new Error("Cannot focus usage group");
             groups[0].click();

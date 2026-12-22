@@ -328,6 +328,28 @@ async fn real_v6_upgrade_preserves_unfinished_work_without_inventing_ownership_o
     assert_eq!(imported.entries.len(), 1);
     assert_eq!(imported.entries[0].request.id, pending.input.request);
     assert_eq!(imported.entries[0].run, other.input.run);
+    let report = db.analytics(other.input.project).await.unwrap();
+    let imported_run = &report.runs[0];
+    assert_eq!(imported_run.run, other.input.run);
+    assert_eq!(imported_run.request, Some(pending.input.request));
+    assert!(imported_run.request_alias);
+    assert_eq!(imported_run.starts.len(), 1);
+    assert_eq!(
+        imported_run.starts[0].role,
+        axiom_engine::analytics::Role::Planning
+    );
+    assert!(
+        db.analytics(a)
+            .await
+            .unwrap()
+            .runs
+            .iter()
+            .filter(|r| r.workflow == Workflow::Clarification)
+            .all(|r| r
+                .starts
+                .iter()
+                .all(|s| s.role == axiom_engine::analytics::Role::Clarification))
+    );
     assert_eq!(
         imported.entries[0].request.brief.as_ref(),
         Some(&other.input.brief)
