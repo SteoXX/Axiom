@@ -15,6 +15,8 @@ struct Trial {
     root: PathBuf,
 }
 
+mod context_measure;
+
 impl Trial {
     async fn start(path: &Path, extended: bool, cycles: u16) -> Self {
         Self::configured(path, extended, cycles, None).await
@@ -186,6 +188,7 @@ async fn three_defects_retain_history_through_regression_and_independent_review(
     t.owner.start_review(run, &reviewer).await.unwrap().unwrap();
     let result = t.owner.inspect_review(run, &reviewer).await.unwrap();
     assert!(result.clear());
+    context_measure::compare([&a, &b, &c], &result);
     assert_eq!(reviewer.0.starts.get(), 1);
     assert_eq!(
         result.candidate().vector.values().next().unwrap().as_str(),

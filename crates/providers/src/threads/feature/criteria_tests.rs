@@ -499,3 +499,5 @@ fn distinct_registered_diagnostics_keep_their_own_exact_command_keys() {
         );
     }
 }
+
+mod usage;

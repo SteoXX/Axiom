@@ -411,7 +411,10 @@ async fn repeated_defect_stops_after_two_new_revisions_and_reopening_does_not_du
     let dir = tempfile::tempdir().unwrap();
     let (db, run, _) = ready(dir.path()).await;
     let mut value = VERSION;
-    for next in ["filter-v1 first", "filter-v1 second", "unused"] {
+    for (prior_attempts, next) in ["filter-v1 first", "filter-v1 second", "unused"]
+        .into_iter()
+        .enumerate()
+    {
         let reviewer = Reviewer::reporting(value);
         db.start_review(run, &reviewer).await.unwrap().unwrap();
         let review = db.inspect_review(run, &reviewer).await.unwrap();
@@ -421,7 +424,11 @@ async fn repeated_defect_stops_after_two_new_revisions_and_reopening_does_not_du
             break;
         }
         db.repair_review(run, review.revision).await.unwrap();
-        writer(dir.path(), &db, next, true).await;
+        let fixed = writer(dir.path(), &db, next, true).await;
+        let prompt = fixed.implementation.as_ref().unwrap().request.prompt();
+        assert!(prompt.contains(&format!("prior consecutive attempts: {prior_attempts}")));
+        assert!(prompt.contains(&format!("{CONTRACT_CHECK:?}")));
+        assert!(prompt.contains("Preserve these passing checks on the reviewed revision"));
         value = next;
     }
     db.close().await;

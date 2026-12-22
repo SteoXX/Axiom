@@ -9,7 +9,7 @@ use crate::{
     ids::{RepositoryId, RunId},
     planning::{self, Capability, Generation, Scope, Task, TaskId, review::Disposition},
 };
-pub use extension::Extension;
+pub use extension::{Extension, RepairEvidence};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

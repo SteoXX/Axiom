@@ -40,7 +40,7 @@ impl ReviewThreads for ProbeReview {
             Fault::LongFinding => r.findings[0].description = "è".repeat(2000),
             Fault::Consumer => {
                 r.findings[0].repository = job.packet.candidate.input.repositories[1].id;
-                r.findings[0].description = "x".repeat(2997);
+                r.findings[0].description = "x".repeat(2770);
             }
             _ => unreachable!(),
         }
@@ -79,10 +79,10 @@ async fn oversized_fix_keeps_the_whole_finding_without_a_charge() {
     let assessed = db.inspect_review(run, &cli).await.unwrap();
     assert_eq!(assessed.findings[0].description.len(), 4000);
     let before = db.repair_budget(run).await.unwrap();
-    assert_eq!(
+    assert!(matches!(
         db.repair_review(run, assessed.revision).await,
         Err(feature::Error::RepairTooLarge)
-    );
+    ));
     assert_eq!(before, db.repair_budget(run).await.unwrap());
     assert_eq!(db.review(run).await.unwrap(), Some(assessed));
     assert!(db.reserve(&provider()).await.unwrap().is_none());
@@ -204,16 +204,34 @@ async fn cross_repository_repair_counts_the_full_checkout_before_charging() {
     let assessed = db.inspect_review(run, &cli).await.unwrap();
     let mut schedule = db.schedule(run, &provider()).await.unwrap().unwrap();
     let mut g = db.generation(run).await.unwrap().unwrap();
-    let batch = Extension::repair(&schedule, &g, &assessed.findings).unwrap();
+    let charged = axiom_engine::quality::RepairBudget {
+        cycles: 1,
+        attempts: assessed
+            .findings
+            .iter()
+            .map(|f| (f.key.clone(), 1))
+            .collect(),
+    };
+    let batch = Extension::repair(
+        &schedule,
+        &g,
+        &assessed.findings,
+        axiom_engine::scheduler::RepairEvidence {
+            candidate: assessed.candidate(),
+            report: assessed.report.as_ref().unwrap(),
+            charged: &charged,
+        },
+    )
+    .unwrap();
     // With only the filename and full hash this would have been accepted.
     batch
         .enqueue(&mut schedule, &mut g, Some(Path::new("")))
         .unwrap();
     let before = db.repair_budget(run).await.unwrap();
-    assert_eq!(
+    assert!(matches!(
         db.repair_review(run, assessed.revision).await,
         Err(feature::Error::RepairTooLarge)
-    );
+    ));
     assert_eq!(before, db.repair_budget(run).await.unwrap());
     assert_eq!(db.review(run).await.unwrap(), Some(assessed));
     assert!(db.reserve(&provider()).await.unwrap().is_none());

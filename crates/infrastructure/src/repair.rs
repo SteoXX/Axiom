@@ -6,7 +6,7 @@ use axiom_engine::{
     ids::{RequestId, RunId},
     inspection::Finding,
     planning::{Generation, TaskId},
-    scheduler::{Error as ScheduleError, Extension, Schedule},
+    scheduler::{Error as ScheduleError, Extension, RepairEvidence, Schedule},
 };
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 use std::collections::BTreeSet;
@@ -51,15 +51,19 @@ pub(super) async fn project(
 
 pub(super) async fn append(
     db: &mut Transaction<'_, Sqlite>,
-    run: RunId,
-    expected_sequence: i64,
     request: RequestId,
     findings: &[Finding],
+    evidence: RepairEvidence<'_>,
     root: &std::path::Path,
 ) -> Result<(), Error> {
-    extend(db, run, expected_sequence, request, Some(root), |s, g| {
-        Extension::repair(s, g, findings)
-    })
+    extend(
+        db,
+        evidence.candidate.run,
+        evidence.candidate.sequence,
+        request,
+        Some(root),
+        |s, g| Extension::repair(s, g, findings, evidence),
+    )
     .await
 }
 
