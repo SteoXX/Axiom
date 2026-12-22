@@ -508,6 +508,7 @@ mod tests {
             repository: Repository {
                 id: repo,
                 registration: Registration {
+                    profile: None,
                     target: Target::Local(dir.path().into()),
                     base: "main".into(),
                     checks: vec!["cart".into()],

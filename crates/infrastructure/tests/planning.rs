@@ -467,6 +467,7 @@ mod review_tests {
                 Change::Attach(
                     id,
                     Registration {
+                        profile: None,
                         target: Target::Local(local),
                         base: "main".into(),
                         checks: vec!["cargo test".into()],
@@ -843,6 +844,7 @@ mod review_tests {
                 Change::Attach(
                     project.id,
                     Registration {
+                        profile: None,
                         target: Target::Local(other),
                         base: "main".into(),
                         checks: vec!["cargo check".into()],

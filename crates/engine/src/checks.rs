@@ -47,6 +47,9 @@ pub struct Definition {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
+    /// Assigned by the catalog, so revoking and restoring never revives a grant.
+    #[serde(default)]
+    pub revision: i64,
     pub technologies: Vec<String>,
     /// Repository-relative component root to its direct local dependencies.
     pub components: BTreeMap<String, Vec<String>>,
@@ -63,5 +66,46 @@ impl Profile {
             .filter(|c| c.approved)
             .map(|c| c.command.clone())
             .collect()
+    }
+}
+
+impl Profile {
+    /// Command text remains the key used by existing plans and receipts.
+    /// Reject ambiguous lookups and require a topological execution order.
+    pub fn valid(&self) -> bool {
+        use crate::{implementation::TestCommand, planning::area};
+        use std::collections::BTreeSet;
+        let mut ids = BTreeSet::new();
+        let mut approved = BTreeSet::new();
+        let mut commands = BTreeSet::new();
+        let mut invocations = BTreeSet::new();
+        for c in &self.checks {
+            if c.id.0.trim().is_empty() || !ids.insert(&c.id) {
+                return false;
+            }
+            if !c.approved {
+                continue;
+            }
+            let Ok(command) = TestCommand::parse(&c.command) else {
+                return false;
+            };
+            if !area(&c.cwd)
+                || !(1..=300).contains(&c.timeout_secs)
+                || c.name.trim().is_empty()
+                || !commands.insert(&c.command)
+                || !invocations.insert((&c.cwd, command.program, command.args))
+                || !c.dependencies.iter().all(|id| approved.contains(id))
+            {
+                return false;
+            }
+            approved.insert(&c.id);
+        }
+        (1..=32).contains(&approved.len())
+    }
+
+    pub fn lookup(&self, command: &str) -> Option<&Definition> {
+        self.checks
+            .iter()
+            .find(|c| c.approved && c.command == command)
     }
 }

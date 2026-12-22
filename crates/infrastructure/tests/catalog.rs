@@ -45,6 +45,7 @@ fn repo(root: &Path, name: &str) -> PathBuf {
 
 fn local(root: &Path) -> Registration {
     Registration {
+        profile: None,
         target: Target::Local(root.to_owned()),
         base: "main".into(),
         checks: vec!["cargo test --locked".into(), "cargo fmt --check".into()],
@@ -183,6 +184,7 @@ async fn linked_reference_is_opaque_and_never_opens_a_local_checkout() {
         .projects[0]
         .id;
     let linked = Registration {
+        profile: None,
         target: Target::T3(source.to_str().unwrap().into()),
         ..local(&source)
     };

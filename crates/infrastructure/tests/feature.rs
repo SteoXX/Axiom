@@ -688,6 +688,7 @@ async fn only_current_independent_test_evidence_survives_restart_as_passed() {
                 Change::Attach(
                     owner,
                     Registration {
+                        profile: None,
                         target: Target::Local(dunce::canonicalize(&repo.main).unwrap()),
                         base: "main".into(),
                         checks: vec!["cargo test".into()],

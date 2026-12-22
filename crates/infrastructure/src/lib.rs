@@ -116,7 +116,7 @@ pub struct SqliteJournal {
     input: Option<analytics::Receipt>,
 }
 
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 
 impl SqliteJournal {
     /// The profile lock holder and all its journal clones share this identity.
@@ -373,6 +373,13 @@ impl SqliteJournal {
         }
         if version < 28 {
             sqlx::raw_sql(include_str!("../migrations/0028_verification.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
+        if version < 29 {
+            // Older readers would drop profile constraints from the catalog JSON.
+            sqlx::query("PRAGMA user_version=29")
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| Error::Storage)?;

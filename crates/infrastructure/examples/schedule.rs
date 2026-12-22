@@ -101,6 +101,7 @@ async fn main() -> Result<(), String> {
                         Change::Attach(
                             owner,
                             Registration {
+                                profile: None,
                                 target: Target::Local(repo.path),
                                 base: "main".into(),
                                 checks: repo.checks,

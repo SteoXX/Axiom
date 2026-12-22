@@ -365,6 +365,7 @@ async fn planning_registration_is_scoped_and_never_repeated_on_a_lost_receipt() 
                 Change::Attach(
                     project,
                     Registration {
+                        profile: None,
                         target: Target::Local(checkout.clone()),
                         base: "main".into(),
                         checks: vec!["git status".into()],

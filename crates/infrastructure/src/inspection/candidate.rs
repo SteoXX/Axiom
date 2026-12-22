@@ -488,6 +488,7 @@ mod tests {
         let pin = parallel::pin(&Repository {
             id: RepositoryId::new(),
             registration: Registration {
+                profile: None,
                 target: Target::Local(path.clone()),
                 base: "main".into(),
                 checks: vec!["git ls-files".into()],

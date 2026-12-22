@@ -49,6 +49,7 @@ pub(super) async fn project(dir: &Path, db: &SqliteJournal, name: &str) -> Proje
         Change::Attach(
             id,
             Registration {
+                profile: None,
                 target: Target::Local(path),
                 base: "main".into(),
                 checks: vec!["cargo test".into()],
@@ -1484,7 +1485,7 @@ async fn v10_upgrade_keeps_the_existing_grant_and_fences_old_capacity_readers() 
         .fetch_one(&mut after)
         .await
         .unwrap();
-    assert_eq!(version, 28);
+    assert_eq!(version, 29);
 }
 
 #[tokio::test]

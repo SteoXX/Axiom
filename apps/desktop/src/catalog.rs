@@ -80,6 +80,7 @@ impl Draft {
         if self.registering {
             let project = self.project.ok_or(Error::Stale)?;
             let reg = Registration {
+                profile: None,
                 target: if self.linked {
                     Target::T3(self.location.clone())
                 } else {

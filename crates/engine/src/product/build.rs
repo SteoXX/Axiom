@@ -266,6 +266,7 @@ impl Product {
             .into_iter()
             .collect();
         let registration = Registration {
+            profile: None,
             target: crate::catalog::Target::Local(directory),
             base: "main".into(),
             checks,

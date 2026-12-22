@@ -18,6 +18,7 @@ impl Engine {
 }
 pub mod analytics;
 pub mod catalog;
+pub mod checks;
 pub mod clarification;
 pub mod decisions;
 pub mod defects;
@@ -39,4 +40,3 @@ pub mod routing;
 pub mod scheduler;
 pub mod settings;
 pub mod verification;
-pub mod checks;

@@ -384,6 +384,7 @@ mod tests {
         let local = |path: &str| Repository {
             id: RepositoryId::new(),
             registration: Registration {
+                profile: None,
                 target: Target::Local(path.into()),
                 base: "main".into(),
                 checks: vec!["cargo test".into()],
@@ -411,6 +412,7 @@ mod tests {
         let repo = |name: &str| Repository {
             id: RepositoryId::new(),
             registration: Registration {
+                profile: None,
                 target: Target::T3(name.into()),
                 base: "main".into(),
                 checks: vec!["cargo test".into()],

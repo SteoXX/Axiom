@@ -17,6 +17,8 @@ pub enum Target {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Registration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::checks::Profile>,
     pub target: Target,
     pub base: String,
     pub checks: Vec<String>,
@@ -47,7 +49,9 @@ impl Registration {
         {
             return Err(Error::Base);
         }
-        if self.checks.is_empty()
+        if self.profile.as_ref().is_some_and(|p| {
+            !matches!(self.target, Target::Local(_)) || !p.valid() || self.checks != p.commands()
+        }) || self.checks.is_empty()
             || self.checks.len() > 32
             || self
                 .checks
@@ -363,6 +367,7 @@ mod tests {
     #[test]
     fn profiles_accept_multiple_commands_and_reject_invalid_refs_or_empty_checks() {
         let mut registration = Registration {
+            profile: None,
             target: Target::T3("opaque/α".into()),
             base: "release/2026".into(),
             checks: vec!["cargo test".into(), "cargo fmt --check".into()],
