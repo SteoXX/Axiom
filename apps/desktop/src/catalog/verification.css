@@ -1,0 +1,49 @@
+.verification-profile,
+.verification-checks,
+.verification-check,
+.verification-fields {
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.verification-profile h3 { margin: 0; }
+.verification-profile p { margin: 0; }
+.verification-profile li,
+.verification-profile code,
+.verification-profile small { overflow-wrap: anywhere; }
+.verification-profile summary, .verification-manual summary {
+  cursor: pointer;
+  padding: 0.35rem 0;
+}
+.verification-profile .catalog-option { align-items: start; }
+.verification-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.verification-inventory {
+  background: #22262d;
+  border: 1px solid #393e47;
+  padding: 0.65rem;
+  border-radius: 0.5rem;
+}
+.verification-profile ul { padding-inline-start: 1.15rem; }
+.verification-check {
+  gap: 0.25rem;
+  border: 1px solid #393e47;
+  border-radius: 0.5rem;
+  padding: 0.65rem;
+}
+.verification-command {
+  background: #17191e;
+  border-radius: 0.3rem;
+  padding: 0.4rem 0.5rem;
+  white-space: pre-wrap;
+}
+.verification-fields label:not(.catalog-option),
+.verification-manual { display: grid; gap: 0.25rem; }
+.verification-fields input:not([type=checkbox]) { min-width: 0; width: 100%; }
+.verification-approve {
+  border-inline-start: 2px solid #9faeff;
+  padding-inline-start: 0.55rem;
+}

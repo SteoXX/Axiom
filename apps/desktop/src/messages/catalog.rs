@@ -121,3 +121,145 @@ impl Language {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct VerificationProfileMessages {
+    pub title: &'static str,
+    pub hint: &'static str,
+    pub discover: &'static str,
+    pub rescan: &'static str,
+    pub scanning: &'static str,
+    pub scan_failed: &'static str,
+    pub wrong_source: &'static str,
+    pub components: &'static str,
+    pub unknown: &'static str,
+    pub partial: &'static str,
+    pub selected: &'static str,
+    pub recommend: &'static str,
+    pub undiscovered: &'static str,
+    pub invalid: &'static str,
+    pub no_checks: &'static str,
+    pub approve: &'static str,
+    pub saved: &'static str,
+    pub available: &'static str,
+    pub suggested: &'static str,
+    pub missing: &'static str,
+    pub required: &'static str,
+    pub optional: &'static str,
+    pub origin: &'static str,
+    pub cwd: &'static str,
+    pub scope: &'static str,
+    pub prerequisites: &'static str,
+    pub platforms: &'static str,
+    pub dependencies: &'static str,
+    pub advanced: &'static str,
+    pub custom: &'static str,
+    pub add: &'static str,
+    pub remove: &'static str,
+    pub kind: &'static str,
+    pub path_list: &'static str,
+    pub unnamed: &'static str,
+    pub name: &'static str,
+    pub command: &'static str,
+    pub timeout: &'static str,
+}
+
+impl Language {
+    pub(crate) fn verification_profile(self) -> VerificationProfileMessages {
+        let tr = |en, it| self.translated(en, it);
+        VerificationProfileMessages {
+            title: tr("Verification profile", "Profilo di verifica"),
+            hint: tr(
+                "Axiom can propose checks from local files without running repository code.",
+                "Axiom può proporre verifiche leggendo file locali senza eseguire il codice del repository.",
+            ),
+            discover: tr("Analyze checkout", "Analizza checkout"),
+            rescan: tr("Scan again", "Ripeti analisi"),
+            scanning: tr(
+                "Reading repository configuration…",
+                "Lettura della configurazione del repository…",
+            ),
+            scan_failed: tr(
+                "Analysis unavailable. Check that the path points to the root of a Git checkout.",
+                "Analisi non disponibile. Verifica che il percorso corrisponda alla radice di un checkout Git.",
+            ),
+            wrong_source: tr(
+                "The path changed. Analyze this checkout before saving its profile.",
+                "Il percorso è cambiato. Analizza questo checkout prima di salvarne il profilo.",
+            ),
+            components: tr(
+                "Components and configuration",
+                "Componenti e configurazione",
+            ),
+            unknown: tr(
+                "No supported technology detected",
+                "Nessuna tecnologia supportata rilevata",
+            ),
+            partial: tr("Partial analysis", "Analisi parziale"),
+            selected: tr("Selected checks", "Verifiche selezionate"),
+            recommend: tr("Select available checks", "Seleziona verifiche disponibili"),
+            undiscovered: tr(
+                "Some previously selected checks were not found. Review the retained suggestions before approving.",
+                "L’analisi non ha ritrovato alcune verifiche già selezionate. Esamina i suggerimenti conservati prima di approvarli.",
+            ),
+            invalid: tr(
+                "Use 1–32 unique commands with names, valid directories and timeouts. Select prerequisite checks in execution order.",
+                "Usa da 1 a 32 comandi univoci con nome, directory e timeout validi. Seleziona le verifiche da cui dipendono in ordine di esecuzione.",
+            ),
+            no_checks: tr(
+                "No checks found. Add a custom check if you have one.",
+                "Nessuna verifica trovata. Puoi aggiungere un controllo personalizzato.",
+            ),
+            approve: tr(
+                "I approve the selected commands for future verification. They will run with my local permissions.",
+                "Approvo i comandi selezionati per le verifiche future. Verranno eseguiti con i miei permessi locali.",
+            ),
+            saved: tr(
+                "Saved approval. Scan again to review changes to the checkout.",
+                "Approvazione salvata. Ripeti l’analisi per controllare le modifiche al checkout.",
+            ),
+            available: tr("Available", "Disponibile"),
+            suggested: tr("Suggested", "Suggerita"),
+            missing: tr("Missing prerequisite", "Prerequisito mancante"),
+            required: tr("Required", "Obbligatoria"),
+            optional: tr("Optional", "Facoltativa"),
+            origin: tr("Source", "Fonte"),
+            cwd: tr("Working directory", "Directory di lavoro"),
+            scope: tr("Affected paths", "Percorsi interessati"),
+            prerequisites: tr("Prerequisites", "Prerequisiti"),
+            platforms: tr("Platforms", "Piattaforme"),
+            dependencies: tr("Runs after", "Viene eseguita dopo"),
+            advanced: tr("Details and editing", "Dettagli e modifiche"),
+            custom: tr("Custom checks", "Verifiche personalizzate"),
+            add: tr("Add check", "Aggiungi verifica"),
+            remove: tr("Remove check", "Rimuovi verifica"),
+            kind: tr("Type", "Tipo"),
+            path_list: tr(
+                "Affected paths, one per line",
+                "Percorsi interessati, uno per riga",
+            ),
+            unnamed: tr("New check", "Nuova verifica"),
+            name: tr("Name", "Nome"),
+            command: tr("Command and arguments", "Comando e argomenti"),
+            timeout: tr("Timeout in seconds", "Timeout in secondi"),
+        }
+    }
+
+    pub(crate) fn check_kind(self, kind: axiom_engine::checks::Kind) -> &'static str {
+        use axiom_engine::checks::Kind::*;
+        let tr = |en, it| self.translated(en, it);
+        match kind {
+            Formatting => tr("Formatting", "Formattazione"),
+            Lint => tr("Lint", "Lint"),
+            StaticAnalysis => tr("Static analysis", "Analisi statica"),
+            Compilation => tr("Compilation", "Compilazione"),
+            Unit => tr("Unit tests", "Test unitari"),
+            Integration => tr("Integration tests", "Test di integrazione"),
+            Functional => tr("Functional tests", "Test funzionali"),
+            Ui => tr("UI tests", "Test dell’interfaccia"),
+            NativeSmoke => tr("Native smoke", "Smoke test nativo"),
+            Documentation => tr("Documentation", "Documentazione"),
+            Custom => tr("Custom", "Personalizzata"),
+        }
+    }
+}
