@@ -260,17 +260,20 @@ pub(crate) fn localized_plan(
         if !original
             .tasks
             .iter()
-            .any(|task| original.supplemental(&task.id))
+            .any(|task| original.generated(&task.id))
         {
             return None;
         }
         let mut plan = original.clone();
         for task in &mut plan.tasks {
-            if original.supplemental(&task.id) {
+            if original.generated(&task.id) {
                 task.title = language.profile_control_title(&task.id).into();
-                task.objective =
+                task.objective = if original.has_setup(&task.id) {
+                    "Esegui i prerequisiti e verifica i criteri previsti nella stessa copia."
+                } else {
                     "Esegui i controlli approvati separatamente dalle verifiche dei criteri."
-                        .into();
+                }
+                .into();
                 task.outputs = vec!["Ricevute di verifica".into()];
             }
         }

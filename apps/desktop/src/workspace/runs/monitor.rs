@@ -134,7 +134,7 @@ async fn read(provider: Provider) -> Result<Vec<Activity>, Error> {
                             .map(|t| t.title.clone())
                             .unwrap_or_else(|| task.id.to_string());
                         work.tasks.push(MonitoredTask {
-                            supplemental: g.plan().is_some_and(|p| p.supplemental(&task.id)),
+                            supplemental: g.plan().is_some_and(|p| p.generated(&task.id)),
                             id: task.id,
                             name,
                             state: task.state,

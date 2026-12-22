@@ -5,6 +5,10 @@ use crate::checks::{Availability, Selection, Stage};
 
 impl Plan {
     pub fn supplemental(&self, id: &TaskId) -> bool {
+        self.generated(id) && !self.has_setup(id)
+    }
+
+    pub fn generated(&self, id: &TaskId) -> bool {
         self.controls.contains(id)
     }
 
@@ -84,7 +88,11 @@ impl Plan {
                     scope.write.clear();
                 }
                 let consumer = self.add_control(vec![owner.clone()], read, expanded, false)?;
-                self.controls.remove(&consumer);
+                if let Some(task) = self.tasks.last_mut() {
+                    task.objective =
+                        "Run prerequisites and verify the planned acceptance checks in one copy."
+                            .into();
+                }
                 self.tasks[index].checks = vec![first.clone()];
                 self.setup.insert(owner.clone(), vec![first]);
                 for dependent in &mut self.tasks[..count] {

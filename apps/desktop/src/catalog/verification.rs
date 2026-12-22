@@ -664,6 +664,29 @@ mod tests {
     }
 
     #[test]
+    fn identical_custom_commands_in_different_directories_keep_distinct_receipts() {
+        let mut editor = Editor::default();
+        editor.replace(ROOT.into(), proposed(), "");
+        editor.edit(|p| {
+            for c in p.checks.iter_mut().take(2) {
+                c.command = "pytest".into();
+                c.cwd = c.name.clone();
+            }
+        });
+        editor.consent(editor.review_revision, ROOT, true);
+        let saved = editor.save(ROOT).unwrap().unwrap();
+        assert_ne!(saved.commands()[0], saved.commands()[1]);
+        for key in saved.commands() {
+            assert_eq!(
+                axiom_engine::implementation::TestCommand::parse(&key)
+                    .unwrap()
+                    .program,
+                "pytest"
+            );
+        }
+    }
+
+    #[test]
     fn saves_legacy_commands_before_explicit_profile_adoption() {
         let mut draft = super::super::Draft::repository(
             ProjectId::parse("41000000-0000-4000-8000-000000000001").unwrap(),
