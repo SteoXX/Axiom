@@ -355,7 +355,12 @@ pub(super) fn VerificationEditor(
                 }
                 div { class: "verification-checks",
                     for check in &profile.checks {
-                        CheckRow { key: "{editor.scan_revision}-{check.id.0}", language, state, check: check.clone(), disabled: editing_disabled }
+                        CheckRow { key: "{editor.scan_revision}-{check.id.0}", language, state, check: check.clone(), disabled: editing_disabled,
+                            dependencies: check.dependencies.iter().map(|id| {
+                                profile.checks.iter().find(|c| c.id == *id)
+                                    .map_or(id.0.as_str(), |c| language.profile_check_name(c))
+                            }).collect::<Vec<_>>().join(", ")
+                        }
                     }
                 }
                 details { class: "verification-custom",
@@ -413,14 +418,14 @@ fn inventory(language: Language, profile: &Profile) -> Element {
                                 if !dependencies.is_empty() { small { " → " {dependencies.join(", ")} } }
                             }
                         }
-                        for signal in &profile.signals { li { "{signal}" } }
+                        for signal in &profile.signals { li { {language.discovery_detail(signal).into_owned()} } }
                     }
                 }
             }
             if !profile.partial.is_empty() {
                 details { class: "notice",
                     summary { {messages.partial} " · {profile.partial.len()}" }
-                    ul { for reason in &profile.partial { li { "{reason}" } } }
+                    ul { for reason in &profile.partial { li { {language.discovery_detail(reason).into_owned()} } } }
                 }
             }
         }
@@ -441,14 +446,14 @@ fn CheckRow(
     state: Signal<State>,
     check: Definition,
     disabled: bool,
+    dependencies: String,
 ) -> Element {
     let messages = language.verification_profile();
-    let title = if !check.name.is_empty() {
-        &check.name
-    } else if !check.command.is_empty() {
-        &check.command
-    } else {
+    let title = language.profile_check_name(&check);
+    let title = if title.is_empty() {
         messages.unnamed
+    } else {
+        title
     };
     let origin = if check.origin == OPERATOR {
         messages.custom
@@ -483,10 +488,10 @@ fn CheckRow(
             small { {language.check_kind(check.kind)} " · {summary} · {required}" }
             small { {messages.cwd} " " code { "{check.cwd}" } " · {check.timeout_secs} s" }
             if !check.prerequisites.is_empty() {
-                small { {messages.prerequisites} " " {check.prerequisites.join(", ")} }
+                small { {messages.prerequisites} " " {check.prerequisites.iter().map(|value| language.profile_prerequisite(value)).collect::<Vec<_>>().join(", ")} }
             }
             if let Availability::Missing(tools) = &check.availability {
-                small { class: "notice", {messages.missing} " " {tools.join(", ")} }
+                small { class: "notice", {messages.missing} " " {tools.iter().map(|value| language.profile_prerequisite(value)).collect::<Vec<_>>().join(", ")} }
             }
             if !check.platforms.is_empty() {
                 small { {messages.platforms} " " {check.platforms.join(", ")} }
@@ -499,7 +504,7 @@ fn CheckRow(
                 }
                 if !check.dependencies.is_empty() {
                     small { {messages.dependencies} " "
-                        {check.dependencies.iter().map(|id| id.0.as_str()).collect::<Vec<_>>().join(", ")}
+                        "{dependencies}"
                     }
                 }
                 CheckFields { language, state, check: check.clone(), disabled }

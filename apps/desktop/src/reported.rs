@@ -253,9 +253,28 @@ pub(crate) fn localized_plan(
 ) -> Option<axiom_engine::planning::review::Plan> {
     use axiom_engine::planning::Role;
     let original = generation.plan()?;
-    original.repair?;
     if language == Language::English {
         return None;
+    }
+    if original.repair.is_none() {
+        if !original
+            .tasks
+            .iter()
+            .any(|task| original.supplemental(&task.id))
+        {
+            return None;
+        }
+        let mut plan = original.clone();
+        for task in &mut plan.tasks {
+            if original.supplemental(&task.id) {
+                task.title = language.profile_control_title(&task.id).into();
+                task.objective =
+                    "Esegui i controlli approvati separatamente dalle verifiche dei criteri."
+                        .into();
+                task.outputs = vec!["Ricevute di verifica".into()];
+            }
+        }
+        return Some(plan);
     }
     let mut plan = original.clone();
     plan.rationale = "Errore riprodotto due volte sulla revisione indicata. Ripeti la verifica e l’intera suite prima della revisione indipendente.".into();

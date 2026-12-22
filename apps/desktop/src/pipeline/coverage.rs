@@ -187,8 +187,8 @@ pub(crate) fn Panel(language: Language, run: RunId) -> Element {
                             if report.ui_gap {
                                 p { class: "notice",
                                     strong { {status(language,Coverage::Insufficient)} " · " }
-                                    {tr("No approved functional or native UI check was found for this scope.",
-                                        "L’ambito non ha verifiche approvate per il comportamento funzionale o l’interfaccia nativa.")}
+                                    {tr("No current successful functional or native UI check covers this scope.",
+                                        "Nessuna verifica funzionale o dell’interfaccia nativa con esito positivo e ancora valida copre questo ambito.")}
                                 }
                             }
                             if report.incomplete {
@@ -242,11 +242,7 @@ fn counts(report: &Report) -> Counts {
 fn check(language: Language, row: &Row, criteria: &[String]) -> Element {
     let tr = |en, it| language.translated(en, it);
     let check = &row.check;
-    let label = if check.name.is_empty() {
-        &check.command
-    } else {
-        &check.name
-    };
+    let label = language.profile_check_name(check);
     let warning = matches!(
         row.status,
         Coverage::Failed
@@ -267,7 +263,7 @@ fn check(language: Language, row: &Row, criteria: &[String]) -> Element {
                 " · " {tr("Working directory","Directory di lavoro")} " {check.cwd} · " {tr("Timeout","Timeout")} " {check.timeout_secs} s"
             }
             if let Availability::Missing(missing) = &check.availability {
-                p { class: "notice", {status(language,Coverage::MissingPrerequisite)} " · " {missing.join(", ")} }
+                p { class: "notice", {status(language,Coverage::MissingPrerequisite)} " · " {missing.iter().map(|value| language.profile_prerequisite(value)).collect::<Vec<_>>().join(", ")} }
             }
             dl { class: "coverage-reasons",
                 for (label, (selected, why)) in stage_labels(language).into_iter().zip([row.preflight, row.feedback, row.integrated]) {
