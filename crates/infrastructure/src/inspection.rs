@@ -468,7 +468,7 @@ impl SqliteJournal {
         if review
             .binding
             .as_ref()
-            .is_some_and(|saved| *saved != binding)
+            .is_some_and(|saved| !saved.same_turn(&binding))
         {
             return Err(Error::Uncertain);
         }
@@ -476,8 +476,9 @@ impl SqliteJournal {
         if recovering && !matches!(result, ReviewResult::Completed(_)) {
             return Err(Error::InvalidCandidate);
         }
+        let binding = binding.with_previous(review.binding.as_ref());
         if result == ReviewResult::Running
-            && review.binding.is_some()
+            && review.binding.as_ref() == Some(&binding)
             && review.observed_route == route
         {
             return Ok(review);

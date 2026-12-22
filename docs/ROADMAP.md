@@ -177,6 +177,10 @@ The [assisted M10 recovery](m12d3.md) retained the generated commits locally. Ad
 
 [Verification specification](VERIFICATION.md) builds on the [zero-exit recovery correction](https://github.com/SteoXX/Axiom/issues/105). [Static discovery](https://github.com/SteoXX/Axiom/issues/106) supplies proposals for [approved profiles](https://github.com/SteoXX/Axiom/issues/107) and [selection and coverage](https://github.com/SteoXX/Axiom/issues/108). [Offline qualification and measurements](m12f2.md) cover all three for [#109](https://github.com/SteoXX/Axiom/issues/109). [ADR 033](adr/033-verification-profiles.md) binds approval to the existing execution and review gates. No live AI turns, change to Projects, M9 activation, benchmark or release. M12F.3 remains separate.
 
+### M12F.3 · AI usage, context efficiency and bounded execution
+
+[Accounting and limits](https://github.com/SteoXX/Axiom/issues/118) and [worker and repair context](https://github.com/SteoXX/Axiom/issues/119) build on M12F.2. [Desktop and offline qualification](https://github.com/SteoXX/Axiom/issues/120) integrates both. [ADR 034](adr/034-turn-usage.md) distinguishes reservations, turn observations and unavailable usage. Keep M9 on hold and leave the Projects exercise, live ledgers and release gates unchanged.
+
 ## Closing a milestone
 
 Check all issue criteria, reproduce the milestone demonstration and link evidence to the tested commit. Explicitly record unresolved gaps. Reopen or split unfinished scope rather than declaring success from simulated runs. Update this map if the dependency structure changes.

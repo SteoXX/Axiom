@@ -436,6 +436,7 @@ async fn planning_and_original_local_tools_reserve_the_same_global_capacity() {
     first.sequence += 1;
     first.state = State::NativePending;
     first.binding = Some(planning::Binding {
+        measurement: None,
         thread: clarification::ThreadId::try_from(
             "mcp:82f3adb5-10a2-4aa3-88dc-cfe364151c28".to_owned(),
         )

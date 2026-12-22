@@ -35,5 +35,6 @@
 | [030 · Bind repair criteria to saved observations](030-repair-criteria.md) | Proposed |
 | [031 · Continue a failed fixed repair on its retained candidate](031-verification-recovery.md) | Proposed |
 | [033 · Freeze local verification choices with the reviewed plan](033-verification-profiles.md) | Proposed |
+| [034 · Measure one original AI operation at a time](034-turn-usage.md) | Proposed |
 
 Add a numbered file for changes to a durable architectural boundary. Include status, context, decision, consequences, verification and the older decision it supersedes. Keep superseded records accessible.

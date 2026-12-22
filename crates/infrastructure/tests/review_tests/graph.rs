@@ -104,6 +104,7 @@ impl FeatureThreads for &Threads<'_> {
     async fn find(&self, run: &Run) -> Result<Option<feature::Binding>, ProviderError> {
         assert_eq!(self.starts.get(), 1);
         Ok(Some(feature::Binding {
+            measurement: None,
             project: run.project.unwrap(),
             thread: binding().thread,
             turn: TurnId(run.id.to_string()),

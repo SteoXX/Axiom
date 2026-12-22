@@ -30,6 +30,8 @@ pub enum AgentStatus {
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Binding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement: Option<crate::analytics::Measurement>,
     pub project: ProjectId,
     pub thread: ThreadId,
     pub turn: TurnId,
@@ -41,6 +43,8 @@ pub struct Binding {
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_bytes: Option<u64>,
     pub id: Uuid,
     pub profile: Profile,
     pub revision: i64,
@@ -57,6 +61,16 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn prompt(&self, brief: &str) -> String {
+        format!(
+            "{}\nBefore editing, verify the current Git branch is {} and HEAD is {}. Stop on mismatch. Work only in this checkout. Do not commit, create another worktree, push, publish, delegate or change branches.\n{}",
+            format_args!("Axiom feature {}", self.id),
+            self.branch,
+            self.base,
+            brief
+        )
+    }
+
     pub fn permits_replacement(&self) -> bool {
         if self.delivery.as_ref().is_some_and(Delivery::pending) {
             return false;
@@ -97,6 +111,9 @@ impl Run {
         {
             next.dispositions.clone_from(&old.dispositions);
         }
+        let mut measurement = self.binding.as_ref().and_then(|b| b.measurement);
+        crate::analytics::Measurement::enrich(&mut measurement, next.measurement);
+        next.measurement = measurement;
         self.binding = Some(next);
         self.phase = Phase::Bound;
         Ok(())
@@ -281,10 +298,12 @@ impl<J: Journal, G: Worktrees, P: FeatureThreads> Feature<J, G, P> {
             phase: Phase::Preparing,
             project: None,
             binding: None,
+            prompt_bytes: None,
             implementation,
             delivery: None,
             cancelled: false,
         };
+        run.prompt_bytes = Some(run.prompt(brief).len() as u64);
         self.save(&mut run, Phase::Preparing).await?;
         match self.git.create(&run).await {
             Err(Error::Collision) => {

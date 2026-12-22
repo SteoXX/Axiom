@@ -57,6 +57,7 @@ fn server(path: &Path) -> Process {
     command
         .arg("--axiom-engine")
         .arg(path)
+        .env("AXIOM_SIMULATED_T3", "1")
         .env("AXIOM_T3_PATH", path.join("fixture"))
         .env("T3CODE_HOME", path);
     command
@@ -452,6 +453,8 @@ async fn discovery_failure_invalidates_only_confirmed_original_turns() {
         project,
         thread: Some(thread),
         first: Some(turn.clone()),
+        first_measurement: None,
+        second_measurement: None,
         answer_key: None,
         second: None,
         phase: Phase::Asking,
@@ -517,6 +520,7 @@ async fn discovery_failure_invalidates_only_confirmed_original_turns() {
         protocol: planning::Protocol::V2,
         workspace: None,
         binding: Some(planning::Binding {
+            measurement: None,
             thread,
             turn: turn.clone(),
         }),
@@ -536,12 +540,14 @@ async fn discovery_failure_invalidates_only_confirmed_original_turns() {
         cancelled: false,
         project: Some(project),
         binding: Some(feature::Binding {
+            measurement: None,
             project,
             thread,
             turn,
             status: feature::AgentStatus::Running,
             dispositions: Default::default(),
         }),
+        prompt_bytes: None,
         implementation: None,
         delivery: None,
     };

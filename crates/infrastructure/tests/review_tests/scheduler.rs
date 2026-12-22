@@ -1725,6 +1725,7 @@ mod integration {
         worker.phase = feature::Phase::Bound;
         worker.project = Some(project.id);
         worker.binding = Some(feature::Binding {
+            measurement: None,
             project: project.id,
             thread: binding().thread,
             turn: binding().turn,

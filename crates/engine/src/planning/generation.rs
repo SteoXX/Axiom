@@ -21,8 +21,25 @@ pub enum Model {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Binding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement: Option<crate::analytics::Measurement>,
     pub thread: ThreadId,
     pub turn: TurnId,
+}
+
+impl Binding {
+    pub fn same_turn(&self, other: &Self) -> bool {
+        self.thread == other.thread && self.turn == other.turn
+    }
+
+    pub fn with_previous(mut self, previous: Option<&Self>) -> Self {
+        let mut measurement = previous
+            .filter(|b| b.same_turn(&self))
+            .and_then(|b| b.measurement);
+        crate::analytics::Measurement::enrich(&mut measurement, self.measurement);
+        self.measurement = measurement;
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,8 +361,8 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
             return Err(decisions::Error::Invalid);
         }
         let observed = self.observe(generation).await;
-        // A still-pending observation does not append. Recheck its sequence
-        // even on failure, so an expired question takes precedence.
+        // A new measurement may have advanced the sequence. Check that the
+        // snapshot this inspection returned is still the latest question.
         if observed.is_err()
             || observed
                 .as_ref()
@@ -356,7 +373,13 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
                 .generation(run)
                 .await?
                 .ok_or(decisions::Error::Stale)?;
-            expected.current(&latest)?;
+            if let Ok(ref refreshed) = observed {
+                if refreshed != &latest {
+                    return Err(decisions::Error::Replaced);
+                }
+            } else {
+                expected.current(&latest)?;
+            }
         }
         observed.map_err(Into::into)
     }
@@ -371,10 +394,14 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
             .await
             .map_err(Error::from)
             .and_then(|(binding, observed)| {
-                if generation.binding.as_ref().is_some_and(|b| b != &binding) {
+                if generation
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| !b.same_turn(&binding))
+                {
                     Err(Error::Stale)
                 } else {
-                    Ok((binding, observed))
+                    Ok((binding.with_previous(generation.binding.as_ref()), observed))
                 }
             });
         if generation.state == State::Running {
@@ -415,7 +442,7 @@ impl<J: Journal, P: PlanningThreads> Planner<J, P> {
                 },
             },
         };
-        if generation.state != state {
+        if generation.state != state || generation.binding.as_ref() != Some(&binding) {
             generation.binding = Some(binding);
             generation.state = state;
             generation.sequence = generation.sequence.checked_add(1).ok_or(Error::Stale)?;

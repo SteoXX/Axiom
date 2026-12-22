@@ -232,6 +232,7 @@ async fn existing_active_work_survives_v4_migration_restart_and_missing_source()
         cancelled: false,
         project: None,
         binding: None,
+        prompt_bytes: None,
         implementation: None,
         delivery: None,
     };
@@ -243,6 +244,8 @@ async fn existing_active_work_survives_v4_migration_restart_and_missing_source()
         thread: None,
         first: None,
         second: None,
+        first_measurement: None,
+        second_measurement: None,
         answer_key: None,
         phase: clarification::Phase::Launching,
     };

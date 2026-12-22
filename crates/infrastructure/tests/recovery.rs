@@ -42,6 +42,8 @@ async fn v17_profile_keeps_original_turn_and_engine_pause_with_stable_notices() 
             ThreadId::try_from("82f3adb5-10a2-4aa3-88dc-cfe364151c28".to_owned()).unwrap(),
         ),
         first: Some(TurnId("original".into())),
+        first_measurement: None,
+        second_measurement: None,
         answer_key: Some(RunId::new().to_string().parse().unwrap()),
         second: None,
         phase: Phase::Sending,

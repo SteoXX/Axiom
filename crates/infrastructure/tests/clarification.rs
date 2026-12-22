@@ -57,11 +57,13 @@ impl LocalThreads for &Fixture {
         }
         if run.answer_key.is_some() {
             Ok(Observation {
+                measurement: None,
                 turn: turn(2),
                 status: Status::Reply("fixture-output".into()),
             })
         } else {
             Ok(Observation {
+                measurement: None,
                 turn: turn(1),
                 status: if self.invalid_reply.get() {
                     Status::InvalidReply

@@ -23,7 +23,8 @@ WITH scope AS (
             json_extract(after,'$.revision')>json_extract(before,'$.revision')
             OR json_extract(after,'$.workspace.plan.disposition')='Declined'))
         OR (previous='NativePending' AND json_type(before,'$.binding')='object'
-            AND json_extract(before,'$.binding')=json_extract(after,'$.binding')
+            AND json_extract(before,'$.binding.thread')=json_extract(after,'$.binding.thread')
+            AND json_extract(before,'$.binding.turn')=json_extract(after,'$.binding.turn')
             AND json_extract(before,'$.revision')=json_extract(after,'$.revision')
             AND (current IN ('Running','Review') OR json_type(after,'$.state.Product') IS NOT NULL
                  OR json_type(after,'$.state.NonExecutable') IS NOT NULL

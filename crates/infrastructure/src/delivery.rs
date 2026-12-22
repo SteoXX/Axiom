@@ -384,6 +384,7 @@ mod tests {
             cancelled: false,
             project: None,
             binding: None,
+            prompt_bytes: None,
             implementation: None,
             delivery: Some(delivery.clone()),
         };

@@ -1,5 +1,6 @@
 //! Public host CLI v0.1.16. No linked targets and no fallback provider.
 use super::{Reply, T3, cli, discover};
+use axiom_engine::analytics::Measurement;
 use axiom_engine::{
     clarification::{
         Error, LocalThreads, Observation, Profile, ProjectId, Run, Status, ThreadId, TurnId,
@@ -52,8 +53,15 @@ fn title(run: &Run) -> String {
     format!("Axiom {}", run.id)
 }
 
-fn marker(run: &Run) -> String {
-    format!("Axiom {}\n", run.answer_key.unwrap_or(run.id))
+fn prepared(text: &str) -> Measurement {
+    Measurement {
+        simulated: simulated(),
+        ..Measurement::prompt(text)
+    }
+}
+
+fn simulated() -> bool {
+    cfg!(test) || std::env::var_os("AXIOM_SIMULATED_T3").is_some_and(|v| v == "1")
 }
 
 fn decode<T: serde::de::DeserializeOwned>(data: &str) -> Result<T, Error> {
@@ -309,6 +317,33 @@ struct ResultMessage {
 }
 
 impl Report {
+    // Only call after validating thread, project, route and the one user
+    // message for this run. A streaming fragment is not a final answer.
+    fn measurement(&self, turn: &TurnId) -> Measurement {
+        let bytes = |role: &str| {
+            self.messages
+                .iter()
+                .rfind(|m| m.run_id.as_ref() == Some(turn) && m.role == role)
+                .map(|m| m.text.len() as u64)
+        };
+        Measurement {
+            simulated: simulated(),
+            echoed: true,
+            prompt_bytes: bytes("user"),
+            response_bytes: if !self.pending()
+                && self.thread.active_run_id.is_none()
+                && matches!(
+                    self.thread.status.as_str(),
+                    "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back"
+                ) {
+                bytes("assistant")
+            } else {
+                None
+            },
+            ..Measurement::default()
+        }
+    }
+
     fn check(
         &self,
         project: ProjectId,
@@ -371,10 +406,17 @@ impl Report {
             .iter()
             .filter(|msg| msg.run_id.as_ref() == Some(&turn));
         let mut sent = current.clone().filter(|msg| msg.role == "user");
-        if !sent
-            .next()
-            .is_some_and(|msg| msg.text.starts_with(&marker(run)))
-            || sent.next().is_some()
+        let prepared = if answering {
+            run.second_measurement
+        } else {
+            run.first_measurement
+        };
+        if !sent.next().is_some_and(|msg| {
+            msg.text.starts_with(&run.marker())
+                && prepared
+                    .and_then(|m| m.prompt_bytes)
+                    .is_none_or(|n| n == msg.text.len() as u64)
+        }) || sent.next().is_some()
         {
             return Err(Error::Uncertain);
         }
@@ -406,7 +448,14 @@ impl Report {
             }
             _ => return Err(Error::Unexpected),
         };
-        Ok(Observation { turn, status })
+        Ok(Observation {
+            // Do not rotate a legacy reference-only clarification revision on
+            // a poll that has no answer. It carries the recovery confidence.
+            measurement: (!matches!(status, Status::Running) || prepared.is_some())
+                .then(|| self.measurement(&turn)),
+            turn,
+            status,
+        })
     }
 }
 
@@ -459,10 +508,7 @@ impl LocalThreads for LocalCli {
     }
 
     async fn launch(&self, run: &Run, brief: &str) -> Result<(ThreadId, TurnId), Error> {
-        let prompt = format!(
-            "{}Use no tools and change no files. Ignore the tracking ID. In the language of the request, ask one short question about a missing decision, then stop. Return only JSON: {{\"question\":\"...\"}}. Do not invoke a native question tool. After my answer return only JSON: {{\"result\":\"...\"}}.\nRequest:\n{brief}",
-            marker(run)
-        );
+        let prompt = run.prompt(brief);
         self.start_turn(
             run.project,
             &title(run),
@@ -492,10 +538,7 @@ impl LocalThreads for LocalCli {
     }
 
     async fn send(&self, run: &Run, thread: ThreadId, answer: &str) -> Result<TurnId, Error> {
-        let prompt = format!(
-            "{}Use no tools and change no files. Ignore the tracking ID. Use my answer and return only JSON: {{\"result\":\"...\"}}.\nAnswer:\n{answer}",
-            marker(run)
-        );
+        let prompt = run.prompt(answer);
         let reply: Receipt = self
             .call(
                 &["thread", "send", &thread.to_string(), "-", "--json"],

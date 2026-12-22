@@ -164,3 +164,11 @@ On Ubuntu x64 with T3 0.1.16, Codex CLI 0.178.0 and `gpt-6.2-sol` medium, the [e
 A fresh worker grant carries the qualified server identity in memory and the admitted capacity in its lease. The worker rechecks both against the live receipt during preflight and immediately before dispatch. A changed instance or capacity rejects that start. Existing sessions remain bound to the original project, thread and turn. This check is local to the client. The T3 CLI offers no atomic conditional start, so keep the dedicated profile exclusive during dispatch.
 
 A proven launch failure before creating the CLI process is a known rejection. Ambiguous process setup, a lost reply or an invalid launch receipt still requires reconciliation. Never infer absence from an empty listing alone after a possible dispatch.
+
+## Usage observations
+
+The qualified [T3 Code 0.1.16 host CLI](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/cli/thread.ts#L1212-L1328) returns thread state, role, run ID and message text through `thread show --json`. A read of `thread configure --json` without changes can verify model and reasoning selection. Existing routes that do not require this check leave the pair unknown. Configuration does not establish which model actually served a request. Axiom sends no new inspection just to fill a metric.
+
+For clarification and standalone turns without a saved request, compare the existing unique marker or prefix and, for new turns, the exact prepared byte count. This does not prove equal contents of equal length. Keep conversation text out of those records. The explicit test flag `AXIOM_SIMULATED_T3=1` identifies scripted CLI responses. The separate automation marker describes who operated the desktop and cannot classify provider activity.
+
+The [separate MCP read contract](https://github.com/pingdotgg/t3code/blob/v0.1.16/packages/contracts/src/orchestratorMcp.ts#L569-L614) includes recent run timestamps, an optional executed model and paged activity. The CLI omits those arrays. Neither read contract provides complete per-turn input, output, cached, reasoning and tool token counters. Internal provider projections and diagnostic traces are outside this adapter contract. The dedicated worker policy remains unchanged. [ADR 034](adr/034-turn-usage.md) describes the optional receipt boundary.

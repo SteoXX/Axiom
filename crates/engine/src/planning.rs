@@ -1,5 +1,7 @@
 //! Model proposals are untrusted. Validating a plan never authorizes a worker.
 mod generation;
+mod prompt;
+pub use prompt::{MAX_PLAN_BYTES, MAX_STANDARD_BYTES};
 pub mod review;
 mod validate;
 pub use crate::ids::PlanId;
