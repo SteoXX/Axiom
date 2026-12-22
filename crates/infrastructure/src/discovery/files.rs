@@ -186,9 +186,13 @@ pub enum Kind {
 
 /// Resolve a known repository-relative script one component at a time.
 pub fn file_at(root: &Path, path: &str) -> io::Result<File> {
+    let parts = Path::new(path).components();
+    if path.len() > super::MAX_PATH || parts.clone().count() > super::MAX_DEPTH + 1 {
+        return Err(io::Error::other("verification input path limit"));
+    }
     let root = Directory::open(root)?;
     let mut directories = vec![root];
-    let mut parts = Path::new(path).components().peekable();
+    let mut parts = parts.peekable();
     while let Some(std::path::Component::Normal(part)) = parts.next() {
         let part = Path::new(part);
         let directory = directories
@@ -196,6 +200,9 @@ pub fn file_at(root: &Path, path: &str) -> io::Result<File> {
             .ok_or_else(|| io::Error::other("repository boundary"))?;
         if parts.peek().is_none() {
             return directory.file(part);
+        }
+        if part.to_str().is_none_or(super::skip_directory) {
+            return Err(io::Error::other("excluded directory"));
         }
         let directory = directory.directory(part)?;
         // Do not open files inside a nested checkout or submodule.

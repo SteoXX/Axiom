@@ -69,6 +69,15 @@ pub(super) fn inspect(builder: &mut Builder<'_>) -> Result<(), Error> {
                 builder.signal(path, "lockfile");
             }
             "tsconfig.json" => builder.technology(cwd, "TypeScript"),
+            _ if python_test(path) => {
+                let root =
+                    std::iter::successors(Some(cwd), |path| (*path != ".").then(|| parent(path)))
+                        .find(|path| matches!(filename(path), "tests" | "test"))
+                        .map(parent)
+                        .unwrap_or(cwd);
+                builder.technology(root, "Python");
+                python.insert(root);
+            }
             _ => {}
         }
     }
@@ -464,26 +473,21 @@ fn package_checks(builder: &mut Builder<'_>, packages: &BTreeMap<&str, (&str, Js
             .find(|(_, lock)| inventory.has(path, lock))
             .map(|(manager, _)| (*manager, *path))
         });
-        let (manager, root) = package_manager.unwrap_or(("npm", cwd));
+        let (manager, _) = package_manager.unwrap_or(("npm", cwd));
         builder.technology(cwd, manager);
         if value.get("workspaces").is_some() || inventory.has(cwd, "pnpm-workspace.yaml") {
             builder.signal(origin, "JavaScript workspace");
         }
-        let deps: Vec<_> = [
-            "dependencies",
-            "devDependencies",
-            "peerDependencies",
-            "optionalDependencies",
-        ]
-        .iter()
-        .flat_map(|key| {
-            value
-                .get(key)
-                .and_then(Json::as_object)
-                .into_iter()
-                .flat_map(|deps| deps.iter())
-        })
-        .collect();
+        let deps: Vec<_> = PACKAGE_DEPENDENCIES
+            .iter()
+            .flat_map(|key| {
+                value
+                    .get(key)
+                    .and_then(Json::as_object)
+                    .into_iter()
+                    .flat_map(|deps| deps.iter())
+            })
+            .collect();
         let mut local = BTreeSet::new();
         for (name, version) in &deps {
             match name.as_str() {
@@ -547,16 +551,92 @@ fn package_checks(builder: &mut Builder<'_>, packages: &BTreeMap<&str, (&str, Js
             let args = [manager, "run", name];
             let mut proposal = Proposal::new(name, origin, cwd, kind, &args);
             proposal.configured = package_manager.is_some();
-            if !deps.is_empty()
-                && !inventory.has(cwd, "node_modules")
-                && !inventory.has(root, "node_modules")
-                && !inventory.has(root, ".pnp.cjs")
-            {
+            if needs_package_dependencies(inventory, cwd, manager, value) {
                 proposal.prerequisites.push("package dependencies".into());
             }
             builder.propose(proposal);
         }
     }
+}
+
+const PACKAGE_DEPENDENCIES: [&str; 4] = [
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+];
+
+fn workspace_member(manifest: &Json, root: &str, cwd: &str) -> bool {
+    let Some(workspace) = manifest.get("workspaces") else {
+        return false;
+    };
+    let Some(patterns) = workspace.get("packages").unwrap_or(workspace).as_array() else {
+        return false;
+    };
+    let relative = if root == "." {
+        cwd
+    } else {
+        let Some(path) = cwd.strip_prefix(root).and_then(|p| p.strip_prefix('/')) else {
+            return false;
+        };
+        path
+    };
+    let mut matched = false;
+    for pattern in patterns {
+        let Some(text) = pattern.as_str() else {
+            return false;
+        };
+        let Ok(glob) = glob::Pattern::new(text.trim_start_matches('!')) else {
+            return false;
+        };
+        if glob.matches_with(
+            relative,
+            glob::MatchOptions {
+                require_literal_separator: true,
+                ..Default::default()
+            },
+        ) {
+            if text.starts_with('!') {
+                return false;
+            }
+            matched = true;
+        }
+    }
+    matched
+}
+
+pub(super) fn needs_package_dependencies(
+    inventory: &Inventory,
+    cwd: &str,
+    manager: &str,
+    manifest: &Json,
+) -> bool {
+    let declared = PACKAGE_DEPENDENCIES.iter().any(|key| {
+        manifest
+            .get(key)
+            .and_then(Json::as_object)
+            .is_some_and(|group| !group.is_empty())
+    });
+    declared
+        && !std::iter::successors(Some(cwd), |path| (*path != ".").then(|| parent(path))).any(
+            |path| {
+                let workspace = path == cwd
+                    || manager != "pnpm"
+                        && inventory
+                            .configs
+                            .get(&path_join(path, "package.json"))
+                            .and_then(|text| serde_json::from_str::<Json>(text).ok())
+                            .is_some_and(|manifest| workspace_member(&manifest, path, cwd));
+                workspace
+                    && (inventory.has(path, "node_modules")
+                        || manager == "yarn" && inventory.has(path, ".pnp.cjs"))
+            },
+        )
+}
+
+fn python_test(path: &str) -> bool {
+    path.ends_with(".py")
+        && (filename(path).starts_with("test_") || filename(path).ends_with("_test.py"))
 }
 
 pub(super) fn script_kind(name: &str) -> Option<Kind> {
@@ -607,7 +687,6 @@ fn python_checks(builder: &mut Builder<'_>, roots: &BTreeSet<&str>) {
     let inventory = builder.inventory;
     for &cwd in roots {
         let pyproject = path_join(cwd, "pyproject.toml");
-        let setup = path_join(cwd, "setup.cfg");
         let pytest = [
             ("pytest.ini", ""),
             ("pyproject.toml", "[tool.pytest"),
@@ -621,36 +700,34 @@ fn python_checks(builder: &mut Builder<'_>, roots: &BTreeSet<&str>) {
                 .get(&path_join(cwd, file))
                 .is_some_and(|text| text.contains(marker))
         });
-        let test_file = inventory.files.iter().any(|file| {
+        let test_file = inventory.files.iter().find(|file| {
             (cwd == "."
                 || file
                     .strip_prefix(cwd)
                     .is_some_and(|suffix| suffix.starts_with('/')))
-                && (filename(file).starts_with("test_") || filename(file).ends_with("_test.py"))
-                && file.ends_with(".py")
+                && python_test(file)
         });
         if let Some((file, _)) = pytest {
             let origin = path_join(cwd, file);
             let mut proposal = Proposal::new("pytest", &origin, cwd, Kind::Unit, &["pytest"]);
             proposal.configured = true;
             builder.propose(proposal);
-        } else if test_file {
-            let python = if cfg!(windows) { "python" } else { "python3" };
-            let mut args = vec![python, "-m", "unittest", "discover"];
-            if inventory.has(cwd, "tests") {
-                args.extend(["-s", "tests"]);
-            }
-            let origin = if inventory.has(cwd, "pyproject.toml") {
-                &pyproject
-            } else {
-                &setup
-            };
+        } else if let Some(origin) = test_file
+            && !builder.profile.checks.iter().any(|check| {
+                check.command == "pytest"
+                    && check.cwd != cwd
+                    && (check.cwd == "."
+                        || cwd
+                            .strip_prefix(&check.cwd)
+                            .is_some_and(|suffix| suffix.starts_with('/')))
+            })
+        {
             builder.propose(Proposal::new(
-                "Python unittest",
+                "pytest",
                 origin,
                 cwd,
                 Kind::Unit,
-                &args,
+                &["pytest"],
             ));
         }
         if inventory

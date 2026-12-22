@@ -17,6 +17,7 @@ use std::{
 };
 
 const MAX_ENTRIES: usize = 12_000;
+const MAX_PATH: usize = 1024;
 const MAX_DEPTH: usize = 16;
 const MAX_FILE_BYTES: usize = 384 * 1024;
 const MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
@@ -277,7 +278,7 @@ impl Inventory {
             if label == ".git" {
                 continue;
             }
-            if path.len() > 1024 {
+            if path.len() > MAX_PATH {
                 self.incomplete = true;
                 self.partial.insert(format!("{relative}: path limit"));
                 continue;
@@ -287,7 +288,9 @@ impl Inventory {
                     // Record skipped dependency directories as install signals only.
                     if label == "node_modules" {
                         self.directories.insert(path);
-                    } else if !skip_directory(label) {
+                    } else if !skip_directory(label)
+                        || (label == "bin" && filename(relative) == "src")
+                    {
                         if depth == MAX_DEPTH {
                             self.incomplete = true;
                             self.partial.insert(format!("{path}: depth limit"));
@@ -661,7 +664,7 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
     let mut profile = builder.profile;
     profile.incomplete |= inventory.incomplete;
     profile.inputs = inventory.inputs;
-    for check in &profile.checks {
+    for check in &mut profile.checks {
         cancellation(cancelled)?;
         if let Err(Error::Input(path)) = bind_definition(
             &root,
@@ -671,13 +674,17 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
             cancelled,
         ) {
             profile.incomplete = true;
-            profile
-                .partial
-                .push(format!("{path}: unavailable verification input"));
+            let missing = format!("{path}: unavailable verification input");
+            profile.partial.push(missing.clone());
+            check.availability =
+                merge_availability(&check.availability, Availability::Missing(vec![missing]));
         }
     }
     cancellation(cancelled)?;
     profile.partial.extend(inventory.partial);
+    if profile.checks.is_empty() {
+        profile.partial.push(".: no local checks identified".into());
+    }
     for values in [
         &mut profile.technologies,
         &mut profile.signals,
