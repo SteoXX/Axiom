@@ -179,7 +179,7 @@ The [assisted M10 recovery](m12d3.md) retained the generated commits locally. Ad
 
 ### M12F.3 · AI usage, context efficiency and bounded execution
 
-[Accounting and limits](https://github.com/SteoXX/Axiom/issues/118) and [worker and repair context](https://github.com/SteoXX/Axiom/issues/119) build on M12F.2. [Desktop and offline qualification](https://github.com/SteoXX/Axiom/issues/120) integrates both. [ADR 034](adr/034-turn-usage.md) distinguishes reservations, turn observations and unavailable usage. Keep M9 on hold and leave the Projects exercise, live ledgers and release gates unchanged.
+[Accounting and limits](https://github.com/SteoXX/Axiom/issues/118) and [worker and repair context](https://github.com/SteoXX/Axiom/issues/119) build on M12F.2. [Desktop and offline qualification](m12f3.md) integrates both for [#120](https://github.com/SteoXX/Axiom/issues/120). [ADR 034](adr/034-turn-usage.md) distinguishes reservations, turn observations and unavailable usage. Keep M9 on hold and leave the Projects exercise, live ledgers and release gates unchanged.
 
 ## Closing a milestone
 

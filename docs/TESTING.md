@@ -37,6 +37,34 @@ python3 scripts/check_docs.py
 
 Use Nextest for parallel suites once installed and retain doctest coverage separately. Tests that require live accounts must be explicit, isolated and excluded from routine PR jobs.
 
+## Offline AI usage and context
+
+Run the workspace checks above and the [JavaScript checks](#offline-verification-profiles) below. For the [M12F.3 comparison and native captures](m12f3.md), use a Unix checkout containing commit `55803f51077a16f8cc541d6ff72f366e48297585`, cached Cargo dependencies, Python 3.12 or newer and Git. The driver extracts the pinned tree into a temporary directory and runs both sets of fixtures offline. No provider, qualification directory or private profile is needed.
+
+```sh
+python3 -B scripts/m12f3/compare_context.py
+cargo test --locked -p axiom-engine multi_file_reviews -- --nocapture
+cargo test --locked -p axiom-infrastructure --test planning review_tests::analytics
+cargo test --locked -p axiom-infrastructure --test history real_v6_upgrade
+python3 -B scripts/m5/test_fixture.py
+python3 -B scripts/m7c/test_gate.py
+for suite in m8 m10 m11 m12b m12d m12d2 m12d3; do
+    python3 -B "scripts/$suite/test_qualify_t3.py" || exit 1
+done
+```
+
+Compare corresponding `CONTEXT` lines. Keep criteria, required checks and independent review starts fixed. Count UTF-8 bytes at the scripted adapter and repeated nonblank lines separately. The wide review must keep the entire patch or reject it. These cases measure no live tokens.
+
+On Linux with Xvfb, run the built desktop against the disposable smoke fixture.
+
+```sh
+GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+    xvfb-run -a python3 -B scripts/smoke_desktop.py \
+    "${CARGO_TARGET_DIR:-target}/debug/axiom-desktop" linux/x86_64
+```
+
+Check both languages, project override inheritance, feature selection, imported run labels, incomplete totals and the expanded receipt. For a keyboard check, focus the feature row and press Space. Focus the launch summary and press Enter. Verify that focus stays visible and only matching runs appear.
+
 ## Offline verification profiles
 
 Use the [M12F.2 fixtures and measurements](m12f2.md) with Node 22 or newer, Git, Python 3 and cached Rust dependencies. The WebView fixture needs a native Node executable on PATH. The desktop smoke uses a disposable checkout with a build-script sentinel. A fresh profile must present the command preview and wait for approval in both languages.
