@@ -13,10 +13,12 @@ barrier() {
   fi
 }
 case "$*" in
-  *"rev-parse --absolute-git-dir")
-    admin=$(git "$@")
+  *" --absolute-git-dir")
+    # Keep the full response, including the root in the paired ownership query.
+    paths=$(git "$@")
+    admin=$(printf '%s\n' "$paths" | tail -n 1)
     if test -d "$admin/axiom-$(basename "$PWD")"; then barrier preparing; fi
-    echo "$admin";;
+    printf '%s\n' "$paths";;
   *"update-ref --no-deref refs/heads/axiom/"*)
     git "$@"
     barrier committing;;
