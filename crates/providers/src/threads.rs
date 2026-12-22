@@ -53,6 +53,13 @@ fn title(run: &Run) -> String {
     format!("Axiom {}", run.id)
 }
 
+fn prepared(text: &str) -> Measurement {
+    Measurement {
+        simulated: simulated(),
+        ..Measurement::prompt(text)
+    }
+}
+
 fn simulated() -> bool {
     cfg!(test) || std::env::var_os("AXIOM_SIMULATED_T3").is_some_and(|v| v == "1")
 }
@@ -442,7 +449,10 @@ impl Report {
             _ => return Err(Error::Unexpected),
         };
         Ok(Observation {
-            measurement: Some(self.measurement(&turn)),
+            // Do not rotate a legacy reference-only clarification revision on
+            // a poll that has no answer. It carries the recovery confidence.
+            measurement: (!matches!(status, Status::Running) || prepared.is_some())
+                .then(|| self.measurement(&turn)),
             turn,
             status,
         })

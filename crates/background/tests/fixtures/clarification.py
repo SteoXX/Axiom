@@ -58,7 +58,7 @@ elif args[:2] == ["thread", "start"]:
     if (root / "checkout").exists():
         checkout = Path((root / "checkout").read_text())
         (checkout / "candidate.txt").write_text("ok")
-        (root / "prompt").write_text(prompt)
+    (root / "prompt").write_text(prompt)
     with (root / "starts").open("a") as out:
         print(title, file=out)
     if (root / "lose-start-receipt").is_file():
@@ -106,6 +106,7 @@ elif args[:2] == ["thread", "show"]:
     if (root / "checkout").exists():
         thread["branch"] = "axiom/" + Path((root / "checkout").read_text()).name
         thread["worktreePath"] = None
+    if (root / "prompt").is_file():
         report["messages"][0]["text"] = (root / "prompt").read_text()
     print(json.dumps(report))
 else:

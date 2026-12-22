@@ -157,7 +157,7 @@ impl ReviewThreads for LocalCli {
             return Err(LaunchError::PossiblySent(Error::Uncertain));
         }
         Ok(Binding {
-            measurement: Some(super::Measurement::prompt(&text)),
+            measurement: Some(super::prepared(&text)),
             thread,
             turn,
         })

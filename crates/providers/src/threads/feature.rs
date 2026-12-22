@@ -200,7 +200,7 @@ impl LocalCli {
             )
             .await?;
         Ok(Binding {
-            measurement: Some(super::Measurement::prompt(&text)),
+            measurement: Some(super::prepared(&text)),
             project,
             thread,
             turn,
