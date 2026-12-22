@@ -615,6 +615,14 @@ fn resolve(cwd: &str, name: &str) -> Option<String> {
 /// Inspect the selected local root. Run this blocking call on an owned worker.
 /// Paths and reads are bounded independently of repository size.
 pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
+    scan_for(root, cancelled, None)
+}
+
+pub(crate) fn scan_for(
+    root: &Path,
+    cancelled: &AtomicBool,
+    saved: Option<&Profile>,
+) -> Result<Profile, Error> {
     cancellation(cancelled)?;
     let root = dunce::canonicalize(root).map_err(|_| Error::Root)?;
     let directory = Directory::open(&root).map_err(|_| Error::Root)?;
@@ -634,7 +642,7 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
     let mut profile = builder.profile;
     profile.distinguish_directories();
     profile.incomplete |= inventory.incomplete;
-    profile.inputs = inventory.inputs;
+    profile.inputs = std::mem::take(&mut inventory.inputs);
     for check in &mut profile.checks {
         cancellation(cancelled)?;
         if let Err(Error::Input(path)) = bind_definition(
@@ -652,6 +660,9 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
         }
     }
     cancellation(cancelled)?;
+    if let Some(saved) = saved {
+        recheck(&inventory, &mut profile, saved);
+    }
     profile.partial.extend(inventory.partial);
     if profile.checks.is_empty() {
         profile.partial.push(".: no local checks identified".into());
@@ -666,6 +677,41 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
         values.truncate(128);
     }
     Ok(profile)
+}
+
+/// Re-evaluate the selected invocation itself, including operator-added scripts
+/// which need not have appeared among the original suggestions.
+fn recheck(inventory: &Inventory, fresh: &mut Profile, saved: &Profile) {
+    let scanned = std::mem::replace(&mut fresh.checks, saved.checks.clone());
+    for check in &mut fresh.checks {
+        let Ok(cmd) = TestCommand::parse(&check.command) else {
+            continue;
+        };
+        if let Some(proposal) = scanned
+            .iter()
+            .find(|c| c.cwd == check.cwd && TestCommand::parse(&c.command).as_ref() == Ok(&cmd))
+            && matches!(proposal.availability, Availability::Missing(_))
+        {
+            check.availability.clone_from(&proposal.availability);
+        }
+        if matches!(cmd.program.as_str(), "npm" | "pnpm" | "yarn" | "bun")
+            && let Some(manifest) = inventory
+                .configs
+                .get(&path_join(&check.cwd, "package.json"))
+            && let Ok(manifest) = serde_json::from_str(manifest)
+            && ecosystems::needs_package_dependencies(
+                inventory,
+                &check.cwd,
+                &cmd.program,
+                &manifest,
+            )
+        {
+            check.availability = merge_availability(
+                &check.availability,
+                Availability::Missing(vec!["package dependencies".into()]),
+            );
+        }
+    }
 }
 
 /// Bind explicit local executables and identifiable interpreter script

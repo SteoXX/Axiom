@@ -641,3 +641,41 @@ async fn a_disappearing_dependency_directory_invalidates_saved_readiness() {
         Err(feature::Error::TestUnavailable)
     );
 }
+
+#[tokio::test]
+async fn custom_package_commands_check_dependencies_even_without_discovered_scripts() {
+    use axiom_engine::checks::{Availability, CheckId, Definition, Kind};
+    use axiom_infrastructure::{check_profiles, discovery};
+    let temp = tempfile::tempdir().unwrap();
+    let source = repo(temp.path(), "custom");
+    fs::write(
+        source.join("package.json"),
+        r#"{"scripts":{"validate":"vitest"},"dependencies":{"vitest":"1"}}"#,
+    )
+    .unwrap();
+    fs::create_dir(source.join("node_modules")).unwrap();
+    let mut profile = discovery::scan(&source, &false.into()).unwrap();
+    assert!(profile.checks.is_empty());
+    profile.checks.push(Definition {
+        id: CheckId("custom".into()),
+        name: "validation".into(),
+        origin: "operator".into(),
+        command: "npm run validate".into(),
+        cwd: ".".into(),
+        paths: vec![],
+        prerequisites: vec![],
+        platforms: vec![],
+        kind: Kind::Custom,
+        dependencies: vec![],
+        timeout_secs: 5,
+        approved: true,
+        required: true,
+        availability: Availability::Suggested,
+    });
+    check_profiles::current(&source, &profile).await.unwrap();
+    fs::remove_dir(source.join("node_modules")).unwrap();
+    assert_eq!(
+        check_profiles::current(&source, &profile).await,
+        Err(feature::Error::TestUnavailable)
+    );
+}

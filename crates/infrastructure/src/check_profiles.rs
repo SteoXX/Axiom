@@ -10,7 +10,8 @@ use axiom_engine::{
 use std::{path::Path, sync::atomic::AtomicBool};
 
 fn compare(root: &Path, profile: &Profile, saving: bool) -> Result<Profile, Error> {
-    let mut current = discovery::scan(root, &AtomicBool::new(false)).map_err(|_| Error::Stale)?;
+    let mut current = discovery::scan_for(root, &AtomicBool::new(false), Some(profile))
+        .map_err(|_| Error::Stale)?;
     if profile.incomplete || current.incomplete {
         return Err(Error::Stale);
     }
@@ -21,22 +22,6 @@ fn compare(root: &Path, profile: &Profile, saving: bool) -> Result<Profile, Erro
         .any(|(path, hash)| expected.get(path) != Some(hash))
     {
         return Err(Error::Stale);
-    }
-    let scanned = std::mem::replace(&mut current.checks, profile.checks.clone());
-    // An ignored installation directory or a tool can disappear without
-    // changing a single tracked byte. Never overwrite this with saved readiness.
-    for check in &mut current.checks {
-        let command = TestCommand::parse(&check.command);
-        if command.as_ref().is_ok_and(|cmd| matches!(cmd.program.as_str(),"npm"|"pnpm"|"yarn"|"bun"))
-            && scanned.iter().any(|c| c.cwd == check.cwd && matches!(&c.availability,Availability::Missing(items) if items.iter().any(|item|item=="package dependencies"))) {
-            check.availability=Availability::Missing(vec!["package dependencies".into()]);
-        } else if let Some(fresh) = scanned.iter().find(|c| {
-            c.cwd == check.cwd
-                && TestCommand::parse(&c.command) == command
-        }) && matches!(fresh.availability, Availability::Missing(_))
-        {
-            check.availability.clone_from(&fresh.availability);
-        }
     }
     discovery::bind(root, &mut current).map_err(|_| Error::Stale)?;
     if expected
