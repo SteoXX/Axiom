@@ -37,7 +37,8 @@ struct Inventory {
     inputs: BTreeMap<String, String>,
     partial: BTreeSet<String>,
     visited: usize,
-    bytes: usize,
+    budget: ReadBudget,
+    incomplete: bool,
 }
 
 fn path_join(parent: &str, name: &str) -> String {
@@ -176,14 +177,44 @@ fn config(path: &str) -> bool {
         || path.starts_with(".github/actions/") && matches!(name, "action.yml" | "action.yaml")
 }
 
-fn read(file: std::fs::File, limit: usize) -> std::io::Result<(Vec<u8>, String)> {
-    let mut bytes = Vec::new();
-    file.take((limit + 1) as u64).read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(std::io::Error::other("file budget"));
+struct ReadBudget(usize);
+
+impl Default for ReadBudget {
+    fn default() -> Self {
+        Self(MAX_TOTAL_BYTES)
     }
-    let digest = format!("{:x}", Sha256::digest(&bytes));
-    Ok((bytes, digest))
+}
+
+impl ReadBudget {
+    fn read(
+        &mut self,
+        mut file: std::fs::File,
+        cancelled: &AtomicBool,
+    ) -> std::io::Result<(Vec<u8>, String)> {
+        let limit = MAX_FILE_BYTES.min(self.0);
+        if file.metadata()?.len() > limit as u64 {
+            return Err(std::io::Error::other("file budget"));
+        }
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 8 * 1024];
+        while bytes.len() < limit {
+            cancellation(cancelled).map_err(|_| std::io::Error::other("cancelled"))?;
+            let next = chunk.len().min(limit - bytes.len());
+            let count = file.read(&mut chunk[..next])?;
+            self.0 -= count;
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        // Avoid a read past the shared limit, including if a file grows
+        // while it is being scanned.
+        if bytes.len() == limit && file.metadata()?.len() != limit as u64 {
+            return Err(std::io::Error::other("file budget"));
+        }
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        Ok((bytes, digest))
+    }
 }
 
 fn cancellation(cancelled: &AtomicBool) -> Result<(), Error> {
@@ -209,6 +240,7 @@ impl Inventory {
             return Ok(());
         }
         let Ok(entries) = directory.entries() else {
+            self.incomplete = true;
             self.partial
                 .insert(format!("{relative}: unreadable directory"));
             return Ok(());
@@ -217,6 +249,7 @@ impl Inventory {
         for entry in entries {
             cancellation(cancelled)?;
             if self.visited == MAX_ENTRIES {
+                self.incomplete = true;
                 self.partial.insert(format!("{relative}: entry limit"));
                 return Ok(());
             }
@@ -224,6 +257,7 @@ impl Inventory {
             match entry {
                 Ok(name) => names.push(name),
                 Err(_) => {
+                    self.incomplete = true;
                     self.partial
                         .insert(format!("{relative}: unreadable directory entry"));
                     break;
@@ -240,7 +274,12 @@ impl Inventory {
                 continue;
             };
             let path = path_join(relative, label);
-            if label == ".git" || path.len() > 1024 {
+            if label == ".git" {
+                continue;
+            }
+            if path.len() > 1024 {
+                self.incomplete = true;
+                self.partial.insert(format!("{relative}: path limit"));
                 continue;
             }
             match directory.kind(&name) {
@@ -250,11 +289,13 @@ impl Inventory {
                         self.directories.insert(path);
                     } else if !skip_directory(label) {
                         if depth == MAX_DEPTH {
+                            self.incomplete = true;
                             self.partial.insert(format!("{path}: depth limit"));
                         } else if let Ok(child) = directory.directory(&name) {
                             self.directories.insert(path.clone());
                             self.walk(&child, &path, depth + 1, cancelled)?;
                         } else {
+                            self.incomplete = true;
                             self.partial
                                 .insert(format!("{path}: unavailable directory"));
                         }
@@ -262,15 +303,17 @@ impl Inventory {
                 }
                 Ok(files::Kind::File) => {
                     if config(&path) {
-                        self.capture(directory, &name, &path);
+                        self.capture(directory, &name, &path, cancelled);
                     }
                     self.files.insert(path);
                 }
                 Ok(files::Kind::Other) => {
+                    self.incomplete |= config(&path);
                     self.partial
                         .insert(format!("{path}: symlink or special file"));
                 }
                 Err(_) => {
+                    self.incomplete = true;
                     self.partial.insert(format!("{path}: unavailable entry"));
                 }
                 _ => {}
@@ -279,14 +322,16 @@ impl Inventory {
         Ok(())
     }
 
-    fn capture(&mut self, directory: &Directory, name: &Path, path: &str) {
-        let limit = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - self.bytes);
-        let Ok((bytes, digest)) = directory.file(name).and_then(|file| read(file, limit)) else {
+    fn capture(&mut self, directory: &Directory, name: &Path, path: &str, cancelled: &AtomicBool) {
+        let Ok((bytes, digest)) = directory
+            .file(name)
+            .and_then(|file| self.budget.read(file, cancelled))
+        else {
+            self.incomplete = true;
             self.partial
                 .insert(format!("{path}: unreadable or oversized input"));
             return;
         };
-        self.bytes += bytes.len();
         self.inputs.insert(path.into(), digest);
         if matches!(filename(path), "bun.lockb") {
             return;
@@ -313,7 +358,7 @@ struct Builder<'a> {
     root: &'a Path,
     profile: Profile,
     keys: BTreeMap<(String, String), usize>,
-    tools: BTreeMap<String, bool>,
+    tools: BTreeMap<String, ToolLocation>,
 }
 
 struct Proposal<'a> {
@@ -326,6 +371,7 @@ struct Proposal<'a> {
     paths: Vec<String>,
     prerequisites: Vec<String>,
     platforms: Vec<String>,
+    dependencies: Vec<CheckId>,
 }
 
 impl<'a> Proposal<'a> {
@@ -340,6 +386,7 @@ impl<'a> Proposal<'a> {
             paths: vec![cwd.into()],
             prerequisites: vec![],
             platforms: vec![],
+            dependencies: vec![],
         }
     }
 }
@@ -369,6 +416,7 @@ impl Builder<'_> {
             paths,
             prerequisites,
             platforms,
+            dependencies,
         } = proposal;
         if self.cancelled.load(Ordering::Relaxed) {
             return;
@@ -391,12 +439,16 @@ impl Builder<'_> {
         let mut prerequisites = prerequisites;
         for tool in tools {
             prerequisites.push(tool.into());
-            if !*self
+            match *self
                 .tools
                 .entry(tool.into())
                 .or_insert_with(|| installed(self.root, tool))
             {
-                missing.push(tool.into());
+                ToolLocation::Native => {}
+                ToolLocation::ShellShim => missing.push(format!(
+                    "{tool} (native executable required; shell shim found)"
+                )),
+                ToolLocation::Absent => missing.push(tool.into()),
             }
         }
         let availability = if !missing.is_empty() {
@@ -408,23 +460,27 @@ impl Builder<'_> {
         };
         if let Some(position) = self.keys.get(&key) {
             let previous = &mut self.profile.checks[*position];
-            if configured && previous.origin != origin {
+            if !previous.origin.split(", ").any(|value| value == origin) {
                 previous.origin.push_str(", ");
                 previous.origin.push_str(origin);
-                previous.availability = availability;
-                if !previous.platforms.is_empty() {
-                    if platforms.is_empty() {
-                        previous.platforms.clear();
-                    } else {
-                        previous.platforms.extend(platforms);
-                        previous.platforms.sort();
-                        previous.platforms.dedup();
-                    }
+            }
+            previous.prerequisites.extend(prerequisites);
+            previous.prerequisites.sort();
+            previous.prerequisites.dedup();
+            previous.availability = merge_availability(&previous.availability, availability);
+            if !previous.platforms.is_empty() {
+                if platforms.is_empty() {
+                    previous.platforms.clear();
+                } else {
+                    previous.platforms.extend(platforms);
+                    previous.platforms.sort();
+                    previous.platforms.dedup();
                 }
             }
             return;
         }
         if self.profile.checks.len() == MAX_PROPOSALS {
+            self.profile.incomplete = true;
             self.partial(".", "proposal limit");
             return;
         }
@@ -472,7 +528,7 @@ impl Builder<'_> {
             prerequisites,
             platforms,
             kind,
-            dependencies: vec![],
+            dependencies,
             timeout_secs: 300,
             approved: false,
             required: false,
@@ -481,32 +537,79 @@ impl Builder<'_> {
     }
 }
 
-fn installed(root: &Path, tool: &str) -> bool {
+fn merge_availability(current: &Availability, new: Availability) -> Availability {
+    match (current, new) {
+        (Availability::Missing(current), Availability::Missing(mut new)) => {
+            new.extend(current.iter().cloned());
+            new.sort();
+            new.dedup();
+            Availability::Missing(new)
+        }
+        (Availability::Missing(_), _) => current.clone(),
+        (_, missing @ Availability::Missing(_)) => missing,
+        (Availability::Available, _) | (_, Availability::Available) => Availability::Available,
+        _ => Availability::Suggested,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolLocation {
+    Native,
+    ShellShim,
+    Absent,
+}
+
+fn installed(root: &Path, tool: &str) -> ToolLocation {
     let Some(paths) = std::env::var_os("PATH") else {
-        return false;
+        return ToolLocation::Absent;
     };
-    let tool = if cfg!(windows) {
+    find_tool(root, tool, std::env::split_paths(&paths), cfg!(windows))
+}
+
+fn find_tool(
+    root: &Path,
+    tool: &str,
+    paths: impl IntoIterator<Item = std::path::PathBuf>,
+    windows: bool,
+) -> ToolLocation {
+    let native = if windows {
         format!("{tool}.exe")
     } else {
         tool.into()
     };
-    std::env::split_paths(&paths)
-        .filter(|path| path.is_absolute())
-        .any(|path| {
-            let file = path.join(&tool);
+    let mut shim = false;
+    for directory in paths.into_iter().filter(|path| path.is_absolute()) {
+        let available = |name: &str| {
+            let file = directory.join(name);
             let Ok(metadata) = file.metadata() else {
                 return false;
             };
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if metadata.permissions().mode() & 0o111 == 0 {
+                if !windows && metadata.permissions().mode() & 0o111 == 0 {
                     return false;
                 }
             }
             metadata.is_file()
                 && dunce::canonicalize(file).is_ok_and(|path| !path.starts_with(root))
-        })
+        };
+        if available(&native) {
+            return ToolLocation::Native;
+        }
+        if windows
+            && ["cmd", "bat"]
+                .iter()
+                .any(|extension| available(&format!("{tool}.{extension}")))
+        {
+            shim = true;
+        }
+    }
+    if shim {
+        ToolLocation::ShellShim
+    } else {
+        ToolLocation::Absent
+    }
 }
 
 /// Relative paths may contain interior parent components when resolving
@@ -556,14 +659,24 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
     workflows::inspect(&mut builder)?;
     cancellation(cancelled)?;
     let mut profile = builder.profile;
+    profile.incomplete |= inventory.incomplete;
     profile.inputs = inventory.inputs;
     for check in &profile.checks {
-        if let Err(Error::Input(path)) = bind_definition(&root, check, &mut profile.inputs) {
+        cancellation(cancelled)?;
+        if let Err(Error::Input(path)) = bind_definition(
+            &root,
+            check,
+            &mut profile.inputs,
+            &mut inventory.budget,
+            cancelled,
+        ) {
+            profile.incomplete = true;
             profile
                 .partial
                 .push(format!("{path}: unavailable verification input"));
         }
     }
+    cancellation(cancelled)?;
     profile.partial.extend(inventory.partial);
     for values in [
         &mut profile.technologies,
@@ -582,8 +695,10 @@ pub fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Profile, Error> {
 /// are candidate inputs whose freshness is carried by the candidate SHA.
 pub fn bind(root: &Path, profile: &mut Profile) -> Result<(), Error> {
     let root = dunce::canonicalize(root).map_err(|_| Error::Root)?;
+    let mut budget = ReadBudget::default();
+    let cancelled = AtomicBool::new(false);
     for check in profile.checks.iter().filter(|check| check.approved) {
-        bind_definition(&root, check, &mut profile.inputs)?;
+        bind_definition(&root, check, &mut profile.inputs, &mut budget, &cancelled)?;
     }
     Ok(())
 }
@@ -592,6 +707,8 @@ fn bind_definition(
     root: &Path,
     check: &Definition,
     inputs: &mut BTreeMap<String, String>,
+    budget: &mut ReadBudget,
+    cancelled: &AtomicBool,
 ) -> Result<(), Error> {
     let command =
         TestCommand::parse(&check.command).map_err(|_| Error::Input(check.command.clone()))?;
@@ -605,7 +722,7 @@ fn bind_definition(
         if let Some(script) = script {
             let path = path_join(&check.cwd, "package.json");
             let (bytes, digest) = files::file_at(root, &path)
-                .and_then(|file| read(file, MAX_FILE_BYTES))
+                .and_then(|file| budget.read(file, cancelled))
                 .map_err(|_| Error::Input(path.clone()))?;
             let value: serde_json::Value =
                 serde_json::from_slice(&bytes).map_err(|_| Error::Input(path.clone()))?;
@@ -622,13 +739,13 @@ fn bind_definition(
                     && let Ok(command) = TestCommand::parse(body)
                     && !body.contains([';', '$', '`', '&', '|', '>', '<'])
                 {
-                    bind_script(root, &check.cwd, &command, inputs)?;
+                    bind_script(root, &check.cwd, &command, inputs, budget, cancelled)?;
                 }
             }
         }
         return Ok(());
     }
-    bind_script(root, &check.cwd, &command, inputs)
+    bind_script(root, &check.cwd, &command, inputs, budget, cancelled)
 }
 
 fn bind_script(
@@ -636,6 +753,8 @@ fn bind_script(
     cwd: &str,
     command: &TestCommand,
     inputs: &mut BTreeMap<String, String>,
+    budget: &mut ReadBudget,
+    cancelled: &AtomicBool,
 ) -> Result<(), Error> {
     let program = command.program.as_str();
     let (program, args) =
@@ -669,9 +788,26 @@ fn bind_script(
     if let Some(file) = file {
         let path = resolve(cwd, file).ok_or_else(|| Error::Input(file.into()))?;
         let (_, digest) = files::file_at(root, &path)
-            .and_then(|file| read(file, MAX_FILE_BYTES))
+            .and_then(|file| budget.read(file, cancelled))
             .map_err(|_| Error::Input(path.clone()))?;
         inputs.insert(path, digest);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_windows_shims_from_native_executables() {
+        let repo = tempfile::tempdir().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let find = || find_tool(repo.path(), "npm", [tools.path().to_owned()], true);
+        assert!(find() == ToolLocation::Absent);
+        std::fs::write(tools.path().join("npm.cmd"), "@echo fixture").unwrap();
+        assert!(find() == ToolLocation::ShellShim);
+        std::fs::write(tools.path().join("npm.exe"), "fixture").unwrap();
+        assert!(find() == ToolLocation::Native);
+    }
 }
